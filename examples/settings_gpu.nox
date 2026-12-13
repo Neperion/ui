@@ -1,0 +1,153 @@
+// The demo UI in a window, drawn by the GPU (nox-gpu; media and
+// nox-gpu sit next to nox-ui).
+//
+//     nox run examples/settings_gpu.nox WGPU_FLAGS           (close the window to quit)
+//     nox run examples/settings_gpu.nox WGPU_FLAGS -- 100    (stops after 100 frames)
+//
+// WGPU_FLAGS: wgpu-native's, as in nox-gpu's README.
+std := import("std.nox");
+using std.prelude;
+media := import("../../media/media.nox");
+gpu := import("../../nox-gpu/gpu.nox");
+ui := import("../ui.nox");
+ui_gpu := import("../ui_gpu.nox");
+demo := import("demo.nox");
+
+App := struct {
+    win: media.Window,
+    instance: gpu.Instance,
+    surface: gpu.Surface,
+    adapter: gpu.Adapter,
+    device: gpu.Device,
+    format: gpu.TextureFormat,
+    renderer: ui_gpu.Renderer,
+    u: ui.Ui,
+    d: demo.Demo = .{ },
+    size: [2]u32,
+    frame: usize = 0,
+    stop_after: usize = 0,
+    drawn: bool = false,
+};
+
+// The plain format of an sRGB one: the UI then looks as the processor draws it.
+plain := proc(f: gpu.TextureFormat) -> gpu.TextureFormat {
+    if f == .bgra8unorm_srgb { return .bgra8unorm }
+    if f == .rgba8unorm_srgb { return .rgba8unorm }
+    return f;
+};
+
+App.new := proc(win: media.Window, stop_after: usize) -> Result(gpu.Error, Self) {
+    s := std.Stream.blocking();
+    a := std.heap.allocator;
+    instance := gpu.Instance.new();
+    surface := try instance.surface(win&.handle());
+    adapter := try instance.adapter(s, .{ .surface = surface });
+    device := try adapter.device(s, .{ .label = "nox-ui"& });
+    format := plain(surface.preferred_format(adapter));
+    size := win&.size();
+    surface.configure(device, .{ .format = format, .width = size[0], .height = size[1] });
+    return Self{
+        .win = win,
+        .instance = instance,
+        .surface = surface,
+        .adapter = adapter,
+        .device = device,
+        .format = format,
+        .renderer = ui_gpu.Renderer.new(a, device, format),
+        .u = ui.Ui.new(a, ui.Theme.dark()),
+        .size = size,
+        .stop_after = stop_after,
+    };
+};
+
+App.step := proc(this: *mut Self) -> bool {
+    events: [64]media.Event = undefined;
+    got := this*.win mut&.poll(events mut&[..]);
+    for e: in got {
+        switch e* {
+            .quit do { return this.finish() }
+            .resized => size: do { this.resize(size) }
+            else { }
+        }
+    }
+    u := this*.u mut&;
+    // only draw again when something happened
+    if got.len > 0 or !this*.drawn or u.busy() {
+        switch this*.surface.current_texture() {
+            .ok => texture: do {
+                defer texture.drop();
+                view := texture.view();
+                defer view.drop();
+                u.begin(this*.size, got);
+                this*.d mut&.describe(u);
+                list := u.end();
+                encoder := this*.device.encoder("frame"&);
+                this*.renderer mut&.draw(list, u*.fonts mut&, encoder, view, this*.size[0], this*.size[1], u*.theme.background);
+                this*.device.queue.submit([encoder.finish()]&);
+                this*.surface.present();
+                this*.drawn = true;
+            }
+            .err => e: do {
+                if e == .outdated or e == .lost { this.resize(this*.win&.size()) }
+            }
+        }
+    } else {
+        _ = std.time.sleep(std.Stream.blocking(), 8_000_000);
+    }
+    this*.frame += 1;
+    if this*.stop_after > 0 and this*.frame >= this*.stop_after {
+        return this.finish();
+    }
+    return true;
+};
+
+App.resize := proc(this: *mut Self, size: [2]u32) {
+    if size[0] > 0 and size[1] > 0 { // (not while minimized)
+        this*.size = size;
+        this*.surface.configure(this*.device, .{ .format = this*.format, .width = size[0], .height = size[1] });
+        this*.drawn = false;
+    }
+};
+
+App.finish := proc(this: *mut Self) -> bool {
+    println(f"{this*.frame} frames, GPU errors: {this*.device.errors()}");
+    this*.u mut&.drop();
+    this*.d mut&.drop(std.heap.allocator);
+    this*.renderer mut&.drop();
+    this*.device.drop();
+    this*.adapter.drop();
+    this*.surface.drop();
+    this*.instance.drop();
+    this*.win mut&.close();
+    return false;
+};
+
+// The program's state lives as long as the program: in a page, `main`
+// returns before the first frame.
+static app: App = undefined;
+
+main := proc() -> i32 {
+    stop_after: usize = 0;
+    args := std.process.args();
+    if args.len >= 2 { stop_after = usize.parse(args[1]*, 10).ok orelse 0 }
+    switch media.Window.open(.{ .title = "nox-ui on the GPU"&, .size = [720, 440], .scaled = true }) {
+        .ok => win: do {
+            switch App.new(win, stop_after) {
+                .ok => a: do { app = a }
+                .err => why: do {
+                    println(f"no GPU: {why.describe()}");
+                    return 1;
+                }
+            }
+        }
+        .err => why: do {
+            println(f"no window: {why.describe()}");
+            return 1;
+        }
+    }
+    app.u.clipboard = ui.Clipboard.window(app.win mut&);     // app is static: it stays put
+    app.u.scale = app.win&.scale();     // a high-DPI screen: 1.5, 2 (its `.scale` events change it)
+    _ = app.d.name mut&.append(std.heap.allocator, "Otus"&);
+    media.run(app mut&, App.step);
+    return 0;
+};

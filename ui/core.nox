@@ -1,0 +1,1195 @@
+// The Ui: what a frame records (elements, their text), the input of the
+// frame, widget memory by id, the layout and the draw list.
+//
+// A frame: `u.begin(size, events)`, then the program describes its whole
+// UI (boxes, labels, buttons... each call adds an element under the box
+// that is open), then `u.end()` solves the layout and returns the draw
+// list. Clicks are tested against the boxes of the frame before.
+std := import("std.nox");
+using std.prelude;
+math := std.math;
+types := import("types.nox");
+fonts_mod := import("font.nox");
+theme_mod := import("theme.nox");
+media := import("../../media/platform/types.nox");
+
+Color := types.Color;
+Rect := types.Rect;
+Box := types.Box;
+Align := types.Align;
+Font := types.Font;
+Cmd := types.Cmd;
+DrawList := types.DrawList;
+Fonts := fonts_mod.Fonts;
+Theme := theme_mod.Theme;
+
+export {
+    Ui,
+    Element,
+    Memory,
+    Input,
+    Deco,
+    Clipboard,
+    TextRun,
+    NONE,
+    hash_bytes,
+    hash_u64,
+}
+
+NONE: u32 = 0xffff_ffff;
+
+// Text an element shows: bytes of the frame's text.
+TextRun := struct {
+    start: u32 = 0,
+    len: u32 = 0,
+    font: Font = .regular,
+    color: Color = types.CLEAR,
+    wrap: bool = false,         // break lines to fit the element's width
+    dx: f32 = 0.0,              // shifted left or right (a text field scrolled)
+};
+
+// A rectangle drawn with an element, placed against its final box:
+// x = box.x + fx * box.w + px, w = fw * box.w + pw (the same for y, h).
+// For what depends on a size known only after the layout (a slider's
+// knob, a check mark, a text cursor).
+Deco := struct {
+    element: u32,
+    fx: f32 = 0.0,
+    fy: f32 = 0.0,
+    fw: f32 = 0.0,
+    fh: f32 = 0.0,
+    px: f32 = 0.0,
+    py: f32 = 0.0,
+    pw: f32 = 0.0,
+    ph: f32 = 0.0,
+    fill: Color,
+    radius: f32 = 0.0,
+    border: f32 = 0.0,
+    border_color: Color = types.CLEAR,
+    over: bool = false,         // drawn after the children
+};
+
+Interact := union {
+    none:,
+    click:,                     // takes clicks and hovering
+    scroll:,                    // takes the wheel
+    block:,                     // a floating box: nothing under it is hovered
+};
+
+Element := struct {
+    id: u64,
+    parent: u32,
+    first: u32 = NONE,
+    last: u32 = NONE,
+    next: u32 = NONE,
+    children: u32 = 0,
+    floats: u32 = 0,            // children that float
+    box: Box,
+    text: TextRun = .{ },
+    has_text: bool = false,
+    interact: Interact = .none,
+    context: bool = false,      // has a context menu (`Ui.context_menu`)
+    popup: u64 = 0,             // the pop-up it is in (0: none)
+    // the layout's results
+    min_w: f32 = 0.0,
+    min_h: f32 = 0.0,
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    content_h: f32 = 0.0,
+    scroll_y: f32 = 0.0,
+};
+
+// What the Ui keeps for an id from one frame to the next.
+Memory := struct {
+    seen: u64 = 0,              // the last frame that used it
+    rect: Rect = .{ },          // its box in that frame
+    scroll: f32 = 0.0,          // a scroll area's offset
+    content: f32 = 0.0,         // a scroll area's content height
+    cursor: usize = 0,          // a text field's cursor (a byte offset)
+    anchor: usize = 0,          // where its selection starts (the cursor: none)
+    text_scroll: f32 = 0.0,     // a text field's text, shifted left
+    had_focus: bool = false,    // it had the keyboard last frame
+    open: bool = false,         // a tree node's
+    size: f32 = 0.0,            // a split's first pane, a column's width (0: not set yet)
+    point: [2]f32 = [0.0, 0.0], // where a context menu was asked for
+    keep: bool = false,         // kept when unused (an open tree node's children may hide it)
+};
+
+Hit := struct {
+    id: u64,
+    rect: Rect,                 // cut by the boxes that clip it
+    interact: Interact,
+    context: bool,              // has a context menu
+    on_float: bool,             // a floating box or in one
+    popup: u64,                 // the pop-up it is in (0: none)
+};
+
+// An open pop-up: a menu, a context menu. They open in a chain (a menu,
+// its submenu...); the ones not described in a frame close.
+Popup := struct {
+    id: u64,
+    seen: u64,                  // the last frame that described it open
+};
+
+MAX_CHARS := 64;
+MAX_KEYS := 32;
+
+// The input of one frame, from its events.
+Input := struct {
+    mouse: [2]f32 = [-1.0e9, -1.0e9],
+    moved: bool = false,                            // the pointer moved this frame
+    down: [3]bool = [false, false, false],          // left, middle, right
+    pressed: [3]bool = [false, false, false],       // went down this frame
+    released: [3]bool = [false, false, false],      // went up this frame
+    wheel: [2]f32 = [0.0, 0.0],
+    chars: [MAX_CHARS]u32 = undefined,
+    nchars: usize = 0,
+    keys: [MAX_KEYS]media.KeyEvent = undefined,     // keys that went down (or repeat)
+    nkeys: usize = 0,
+    mods: media.Mods = .{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 },
+};
+
+Input.key := proc(this: *Self, k: media.Key) -> bool {
+    for e: in this*.keys&[0..this*.nkeys] {
+        if e*.key == k { return true }
+    }
+    return false;
+};
+
+Ui := struct {
+    a: Allocator,
+    fonts: Fonts,
+    theme: Theme,
+    size: [2]f32 = [0.0, 0.0],
+    frame: u64 = 0,
+    elements: List(Element) = .{ },
+    stack: List(u32) = .{ },            // the open elements, the root first
+    text: List(u8) = .{ },
+    decos: List(Deco) = .{ },
+    cmds: List(Cmd) = .{ },
+    hits: List(Hit) = .{ },             // this frame's, in draw order
+    last_hits: List(Hit) = .{ },        // the frame before's
+    memory: HashMap(u64, Memory) = .{ },
+    gone: List(u64) = .{ },
+    input: Input = .{ },
+    hovered: u64 = 0,                   // what the pointer is over (last frame's boxes)
+    hovered_scroll: u64 = 0,            // the scroll area the pointer is over
+    active: u64 = 0,                    // pressed and not released yet
+    focus: u64 = 0,                     // takes the keyboard
+    focus_seen: bool = false,
+    focus_claimed: bool = false,
+    focusables: List(u64) = .{ },
+    changed: bool = true,               // something changed: draw again
+    salt: u64 = 0,                      // mixed into ids (`Ui.scope`)
+    scale: f32 = 1.0,                   // device pixels a layout pixel (a high DPI screen: 1.5, 2)
+    clipboard: ?Clipboard = null,       // null: copies stay inside the Ui
+    copied: List(u8) = .{ },            // the last copy or paste
+    floating: List(u32) = .{ },         // floating boxes, drawn after the rest
+    in_float: bool = false,             // drawing them
+    over_float: bool = false,           // the pointer is over one (last frame's boxes)
+    context_target: u64 = 0,            // the box with a context menu under the pointer
+    popups: List(Popup) = .{ },         // the open chain of pop-ups
+    popup_depth: usize = 0,             // pop-ups around what is being described
+    popup_claimed: bool = false,        // a press this frame opened or used a pop-up
+    popup: u64 = 0,                     // the pop-up being described (0: none)
+    popup_closed: bool = false,         // a pop-up closed this frame
+};
+
+// Where copies go and pastes come from. `Clipboard.window(win)`
+// (ui/clipboard.nox) makes one for a media window; another program can
+// give its own: `get` returns the text allocated with `a` (null when there
+// is none), `ctx` is passed back to both.
+Clipboard := struct {
+    ctx: usize,
+    set: *proc(ctx: usize, text: *[]u8),
+    get: *proc(ctx: usize, a: Allocator) -> ?*mut []u8,
+};
+
+Ui.new := proc(a: Allocator, theme: Theme) -> Self {
+    return .{ .a = a, .fonts = Fonts.builtin(a), .theme = theme };
+};
+
+Ui.drop := proc(this: *mut Self) {
+    a := this*.a;
+    this*.elements mut&.drop(a);
+    this*.stack mut&.drop(a);
+    this*.text mut&.drop(a);
+    this*.decos mut&.drop(a);
+    this*.cmds mut&.drop(a);
+    this*.hits mut&.drop(a);
+    this*.last_hits mut&.drop(a);
+    this*.memory mut&.drop(a);
+    this*.gone mut&.drop(a);
+    this*.focusables mut&.drop(a);
+    this*.copied mut&.drop(a);
+    this*.floating mut&.drop(a);
+    this*.popups mut&.drop(a);
+    this*.fonts mut&.drop();
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("nox-ui: out of memory") }
+};
+
+// ---------------------------------------------------------------- clipboard
+
+// Puts `text` (UTF-8) on the clipboard.
+Ui.copy := proc(this: *mut Self, text: *[]u8) {
+    this*.copied mut&.clear();
+    oom(this*.copied mut&.extend(this*.a, text));
+    if this*.clipboard? => c: { c.set*(c.ctx, text) }
+};
+
+// The clipboard's text, null when it holds none. It stays until the next
+// `copy` or `paste`.
+Ui.paste := proc(this: *mut Self) -> ?*[]u8 {
+    if this*.clipboard? => c: {
+        this*.copied mut&.clear();
+        got := c.get*(c.ctx, this*.a)? orelse return null;
+        oom(this*.copied mut&.extend(this*.a, got));
+        this*.a.free(got);
+    }
+    if this*.copied.elems.len == 0 { return null }
+    return this*.copied.elems;
+};
+
+// ---------------------------------------------------------------- ids
+
+// FNV-1a, 64 bits.
+hash_bytes := proc(seed: u64, bytes: *[]u8) -> u64 {
+    h: u64 = seed ^ 0xcbf29ce484222325;
+    using u64.wrapping;
+    for b: in bytes { h = mul(h ^ u64.from(b*), 0x100000001b3) }
+    return h if h != 0 else 1;
+};
+
+hash_u64 := proc(seed: u64, v: u64) -> u64 {
+    bytes: [8]u8;
+    for b: in bytes mut&, i: u6 in 0.. { b* = u8.truncate(v >> (u64.from(i) * 8)) }
+    return hash_bytes(seed, bytes&[..]);
+};
+
+// The id of the next element under the open box, from `key` (a label, a name).
+Ui.id_of := proc(this: *Self, key: *[]u8) -> u64 {
+    parent := this*.elements.elems[usize.from(this.top())]*.id;
+    return hash_bytes(parent ^ this*.salt, key);
+};
+
+// The id of the next element under the open box, from its position.
+Ui.id_next := proc(this: *Self) -> u64 {
+    p := this*.elements.elems[usize.from(this.top())];
+    return hash_u64(p*.id ^ this*.salt, u64.from(p*.children) + 0x9e3779b9);
+};
+
+Ui.top := proc(this: *Self) -> u32 {
+    return this*.stack.elems[this*.stack.elems.len - 1]*;
+};
+
+// This frame's memory of an id (a copy: write it back with `remember`).
+Ui.recall := proc(this: *mut Self, id: u64) -> Memory {
+    if this*.memory&.get(id)? => m: {
+        return m;
+    }
+    return .{ };
+};
+
+Ui.remember := proc(this: *mut Self, id: u64, m: Memory) {
+    copy := m;
+    copy.seen = this*.frame;
+    oom(this*.memory mut&.put(this*.a, id, copy));
+};
+
+// ---------------------------------------------------------------- frame
+
+// Starts a frame for a window of `size` pixels, with the events since the
+// last frame. The layout is in layout pixels, `scale` device pixels each:
+// sizes, the theme's measures and font sizes are layout pixels; the window,
+// its events and the draw list are device pixels. Set `scale` to the
+// window's at the start (`u.scale = win&.scale()`); its `.scale` events
+// change it.
+Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
+    this*.frame += 1;
+    if !(this*.scale > 0.0) { this*.scale = 1.0 }
+    k := this*.scale;
+    this*.elements mut&.clear();
+    this*.stack mut&.clear();
+    this*.text mut&.clear();
+    this*.decos mut&.clear();
+    this*.cmds mut&.clear();
+    this*.focusables mut&.clear();
+    this*.focus_seen = false;
+    this*.focus_claimed = false;
+    this*.popup_claimed = false;
+    this*.popup_depth = 0;
+    this*.popup = 0;
+    this*.popup_closed = false;
+    // the last frame's boxes become what clicks are tested against
+    (this*.hits, this*.last_hits) = (this*.last_hits, this*.hits);
+    this*.hits mut&.clear();
+
+    input := this*.input mut&;
+    input*.pressed = [false, false, false];
+    input*.released = [false, false, false];
+    input*.wheel = [0.0, 0.0];
+    input*.moved = false;
+    input*.nchars = 0;
+    input*.nkeys = 0;
+    this*.changed = events.len > 0;
+    for e: in events {
+        switch e* {
+            .motion => m: do {
+                input*.mouse = [m.x / k, m.y / k];
+                input*.moved = true;
+            }
+            .button => b: do {
+                input*.mouse = [b.x / k, b.y / k];
+                i: usize = 0;
+                switch b.button {
+                    .left do { i = 0 }
+                    .middle do { i = 1 }
+                    .right do { i = 2 }
+                    else { i = 3 }
+                }
+                if i < 3 {
+                    if b.down {
+                        input*.down[i] = true;
+                        input*.pressed[i] = true;
+                    } else {
+                        input*.down[i] = false;
+                        input*.released[i] = true;
+                    }
+                }
+            }
+            .wheel => w: do {
+                input*.wheel[0] += w.dx;
+                input*.wheel[1] += w.dy;
+            }
+            .text => ch: do {
+                if input*.nchars < MAX_CHARS {
+                    input*.chars[input*.nchars] = ch;
+                    input*.nchars += 1;
+                }
+            }
+            .key => k: do {
+                input*.mods = k.mods;
+                if k.down and input*.nkeys < MAX_KEYS {
+                    input*.keys[input*.nkeys] = k;
+                    input*.nkeys += 1;
+                }
+            }
+            .focus => on: do {
+                if !on { input*.down = [false, false, false] }
+            }
+            .scale => v: do {
+                if v > 0.0 { k = v }
+                this*.scale = k;
+            }
+            else { }
+        }
+    }
+    this*.fonts.scale = k;
+    this*.size = [f32.from(size[0]) / k, f32.from(size[1]) / k];
+
+    // what the pointer is over: the last box drawn that holds it; nothing
+    // under a floating box
+    this*.hovered = 0;
+    this*.hovered_scroll = 0;
+    this*.context_target = 0;
+    this*.over_float = false;
+    mx := input*.mouse[0];
+    my := input*.mouse[1];
+    first := true;
+    blocked := false;
+    with i := this*.last_hits.elems.len while i > 0 and !blocked {
+        i -= 1;
+        h := this*.last_hits.elems[i];
+        if h*.rect.contains(mx, my) {
+            if first {
+                this*.over_float = h*.on_float;
+                first = false;
+            }
+            if h*.context and this*.context_target == 0 { this*.context_target = h*.id }
+            switch h*.interact {
+                .click do { if this*.hovered == 0 { this*.hovered = h*.id } }
+                .scroll do { if this*.hovered_scroll == 0 { this*.hovered_scroll = h*.id } }
+                .block do {
+                    if this*.hovered == 0 { this*.hovered = h*.id }
+                    blocked = true;
+                }
+                .none do { }
+            }
+        }
+    }
+
+    // a left press outside the open pop-ups closes them, and only that
+    if this*.popups.elems.len > 0 and input*.pressed[0] and !this*.over_float {
+        this.close_popups(0);
+        input*.pressed[0] = false;
+        input*.down[0] = false;
+        this*.popup_claimed = true;
+    }
+
+    // the root: the whole window
+    root := Element{
+        .id = 0x6e6f782d7569,
+        .parent = NONE,
+        .box = .{ .width = .{ .fixed = this*.size[0] }, .height = .{ .fixed = this*.size[1] }, .fill = this*.theme.background, .clip = true },
+    };
+    oom(this*.elements mut&.append(this*.a, root));
+    oom(this*.stack mut&.append(this*.a, 0));
+};
+
+// Ends the frame: solves the layout and returns what to draw (valid until
+// the next `begin`).
+Ui.end := proc(this: *mut Self) -> DrawList {
+    assert(this*.stack.elems.len == 1);   // every box closed
+    this.layout();
+    this.draw();
+    // a click that no focusable widget took takes the focus away; Tab moves it
+    if this*.input.pressed[0] and !this*.focus_claimed and !this*.over_float { this*.focus = 0 }
+    if !this*.focus_seen { this*.focus = 0 }
+    if this*.input&.key(.tab) and this*.focusables.elems.len > 0 {
+        n := this*.focusables.elems.len;
+        at: usize = n;
+        for f: in this*.focusables.elems, i: in 0.. {
+            if f* == this*.focus { at = i }
+        }
+        back := this*.input.mods.shift;
+        next: usize = 0;
+        if at == n {
+            next = n - 1 if back else 0;
+        } else if back {
+            next = at - 1 if at > 0 else n - 1;
+        } else {
+            next = at + 1 if at + 1 < n else 0;
+        }
+        this*.focus = this*.focusables.elems[next]*;
+        this*.changed = true;
+    }
+    if this*.input.released[0] { this*.active = 0 }
+    end_popups(this);
+    // what closed pop-ups drew this frame takes no clicks in the next
+    if this*.popup_closed {
+        kept: usize = 0;
+        for h: in this*.hits.elems {
+            if h*.popup == 0 or this.popup_open(h*.popup) {
+                this*.hits.elems[kept]* = h*;
+                kept += 1;
+            }
+        }
+        this*.hits mut&.truncate(kept);
+    }
+    // forget the ids this frame didn't use
+    this*.gone mut&.clear();
+    with it := this*.memory&.iterator() while it mut&.next()? => e: {
+        if e.value*.seen + 1 < this*.frame and !e.value*.keep { oom(this*.gone mut&.append(this*.a, e.key*)) }
+    }
+    for id: in this*.gone.elems { _ = this*.memory mut&.remove(id*) }
+    return .{ .cmds = this*.cmds.elems, .text = this*.text.elems };
+};
+
+// ---------------------------------------------------------------- pop-ups
+
+// Whether the pop-up `id` is open at `depth` (0: opened from outside any
+// pop-up); it stays open while a frame asks this.
+Ui.popup_is_open := proc(this: *mut Self, depth: usize, id: u64) -> bool {
+    if depth < this*.popups.elems.len {
+        p := this*.popups.elems[depth];
+        if p*.id == id {
+            p*.seen = this*.frame;
+            return true;
+        }
+    }
+    return false;
+};
+
+// Whether the pop-up `id` is open, at any depth.
+Ui.popup_open := proc(this: *Self, id: u64) -> bool {
+    for p: in this*.popups.elems {
+        if p*.id == id { return true }
+    }
+    return false;
+};
+
+// Opens the pop-up `id` at `depth`, closing the ones open there and beyond.
+Ui.open_popup := proc(this: *mut Self, depth: usize, id: u64) {
+    this.close_popups(depth);
+    oom(this*.popups mut&.append(this*.a, Popup{ .id = id, .seen = this*.frame }));
+    this*.popup_claimed = true;
+    this*.changed = true;
+};
+
+// Closes the pop-ups open at `depth` and beyond (0: all of them).
+Ui.close_popups := proc(this: *mut Self, depth: usize) {
+    if depth < this*.popups.elems.len {
+        this*.popups mut&.truncate(depth);
+        this*.changed = true;
+        this*.popup_closed = true;
+    }
+};
+
+end_popups := proc(this: *mut Ui) {
+    // the ones this frame didn't describe close, with those they opened
+    for p: in this*.popups.elems, i: in 0.. {
+        if p*.seen != this*.frame {
+            this.close_popups(i);
+            break;
+        }
+    }
+    // a press outside them closes them all; Escape the last one
+    pressed := this*.input.pressed[0] or this*.input.pressed[1] or this*.input.pressed[2];
+    if pressed and !this*.over_float and !this*.popup_claimed { this.close_popups(0) }
+    if this*.input&.key(.escape) and this*.popups.elems.len > 0 {
+        this.close_popups(this*.popups.elems.len - 1);
+    }
+};
+
+// Whether the frame showed something moving or that input changed: when
+// false, a program that only redraws on input can wait for the next event.
+Ui.busy := proc(this: *Self) -> bool {
+    return this*.changed or this*.active != 0;
+};
+
+// ---------------------------------------------------------------- elements
+
+// Adds an element under the open box and opens it; `close` ends it.
+Ui.open := proc(this: *mut Self, id: u64, box: Box) -> u32 {
+    parent := this.top();
+    index := u32.from(this*.elements.elems.len);
+    oom(this*.elements mut&.append(this*.a, Element{ .id = id, .parent = parent, .box = box, .popup = this*.popup }));
+    p := this*.elements.elems[usize.from(parent)];
+    if p*.last == NONE {
+        p*.first = index;
+    } else {
+        this*.elements.elems[usize.from(p*.last)]*.next = index;
+    }
+    p*.last = index;
+    p*.children += 1;
+    if box.float != null { p*.floats += 1 }
+    oom(this*.stack mut&.append(this*.a, index));
+    return index;
+};
+
+Ui.close := proc(this: *mut Self) {
+    assert(this*.stack.elems.len > 1);
+    _ = this*.stack mut&.pop();
+};
+
+// An element with no children.
+Ui.leaf := proc(this: *mut Self, id: u64, box: Box) -> u32 {
+    i := this.open(id, box);
+    this.close();
+    return i;
+};
+
+Ui.element := proc(this: *Self, i: u32) -> *mut Element {
+    return this*.elements.elems[usize.from(i)];
+};
+
+// Copies text into the frame and returns where it is.
+Ui.keep_text := proc(this: *mut Self, text: *[]u8) -> (u32, u32) {
+    start := u32.from(this*.text.elems.len);
+    oom(this*.text mut&.extend(this*.a, text));
+    return (start, u32.from(text.len));
+};
+
+// Formats into the frame's text.
+Ui.keep_format := proc(this: *mut Self, f: Format) -> (u32, u32) {
+    start := this*.text.elems.len;
+    state := Sink{ .list = this*.text mut&, .a = this*.a };
+    if !builtin.write_format(f, usize.from(state mut&), sink&) { panic("nox-ui: out of memory") }
+    return (u32.from(start), u32.from(this*.text.elems.len - start));
+};
+
+builtin := import("builtin");
+Sink := struct { list: *mut List(u8), a: Allocator };
+
+sink := proc(ctx: usize, bytes: *[]u8) -> bool {
+    s := (*mut Sink).from(ctx);
+    return s*.list.extend(s*.a, bytes) == .ok;
+};
+
+Ui.text_of := proc(this: *Self, run: TextRun) -> *[]u8 {
+    return this*.text.elems[usize.from(run.start)..usize.from(run.start + run.len)];
+};
+
+// Sets an element's text.
+Ui.set_text := proc(this: *mut Self, i: u32, start: u32, len: u32, font: Font, color: Color, wrap: bool) {
+    e := this.element(i);
+    e*.text = .{ .start = start, .len = len, .font = font, .color = color, .wrap = wrap };
+    e*.has_text = true;
+};
+
+Ui.deco := proc(this: *mut Self, d: Deco) {
+    oom(this*.decos mut&.append(this*.a, d));
+};
+
+// Whether the element `id` is under the pointer (by last frame's boxes).
+Ui.hovering := proc(this: *Self, id: u64) -> bool {
+    return this*.hovered == id;
+};
+
+// Where the element showing `text` was in the frame just ended (for tests
+// and tools that drive a UI from outside).
+Ui.rect_of_text := proc(this: *Self, text: *str) -> ?Rect {
+    for e: in this*.elements.elems {
+        if e*.has_text and this.text_of(e*.text).eq(text) {
+            return rect_of(e);
+        }
+    }
+    return null;
+};
+
+// ---------------------------------------------------------------- layout
+
+line_height := proc(this: *Ui, f: Font) -> f32 {
+    return this*.fonts&.get(f)*.line_height;
+};
+
+// The widest word of a text (what it can't be narrower than when wrapped).
+widest_word := proc(this: *Ui, run: TextRun) -> f32 {
+    text := this.text_of(run);
+    font := this*.fonts&.get(run.font);
+    widest: f32 = 0.0;
+    start: usize = 0;
+    for i: in 0..=text.len {
+        if i == text.len or text[i]* == ' ' or text[i]* == '\n' {
+            w := font.measure(text[start..i]);
+            if w > widest { widest = w }
+            start = i + 1;
+        }
+    }
+    return widest;
+};
+
+// Lines of `text` broken to fit `width`: calls `line(start, end)` for each.
+// Breaks at spaces and at '\n'; a word wider than the width is a line of
+// its own.
+break_lines := proc(font: *fonts_mod.Face, text: *[]u8, width: f32, line: proc(usize, usize)) {
+    start: usize = 0;
+    while start <= text.len {
+        // the longest piece from start that fits, ending before a space
+        end := start;
+        fit := start;
+        found := false;
+        i := start;
+        while i <= text.len {
+            if i == text.len or text[i]* == ' ' or text[i]* == '\n' {
+                if !found or font.measure(text[start..i]) <= width {
+                    fit = i;
+                    found = true;
+                } else {
+                    break;
+                }
+                if i == text.len or text[i]* == '\n' { break }
+            }
+            i += 1;
+        }
+        end = fit;
+        line(start, end);
+        if end >= text.len { break }
+        start = end + 1;
+    }
+};
+
+count_lines := proc(this: *Ui, run: TextRun, width: f32) -> u32 {
+    n: u32 = 0;
+    break_lines(this*.fonts&.get(run.font), this.text_of(run), width, proc(s: usize, e: usize) { n += 1 });
+    return n;
+};
+
+sum_or_max := proc(main: bool, total: f32, v: f32) -> f32 {
+    if main { return total + v }
+    return v if v > total else total;
+};
+
+clampf := proc(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v;
+};
+
+Ui.layout := proc(this: *mut Self) {
+    es := this*.elements.elems;
+    n := es.len;
+    // 1. widths the content needs, children before parents
+    with i := n while i > 0 {
+        i -= 1;
+        e := es[i];
+        b := e*.box;
+        content: f32 = 0.0;
+        least: f32 = 0.0;
+        if e*.has_text {
+            content = this*.fonts&.get(e*.text.font).measure(this.text_of(e*.text));
+            least = widest_word(this, e*.text) if e*.text.wrap else content;
+        }
+        row := b.direction == .row;
+        flow := e*.children - e*.floats;
+        gaps := b.gap * f32.from(flow - 1) if row and flow > 1 else 0.0;
+        with c := e*.first while c != NONE {
+            ch := es[usize.from(c)];
+            if ch*.box.float == null {
+                content = sum_or_max(row, content, ch*.w);
+                least = sum_or_max(row, least, ch*.min_w);
+            }
+            c = ch*.next;
+        }
+        pad := b.padding.left + b.padding.right;
+        content += gaps + pad;
+        least += gaps + pad;
+        if b.clip or b.scroll { least = pad }
+        switch b.width {
+            .fixed => px: do { e*.w = px; e*.min_w = px }
+            .fit do { e*.w = clampf(content, b.min_width, b.max_width); e*.min_w = clampf(least, b.min_width, b.max_width) }
+            .grow do { e*.w = clampf(content, b.min_width, b.max_width); e*.min_w = clampf(least, b.min_width, b.max_width) }
+            .percent do { e*.w = 0.0; e*.min_w = b.min_width }
+        }
+    }
+    // 2. widths from parents: shares of the room left, or less when too narrow
+    for i: in 0..n {
+        e := es[i];
+        if e*.box.float != null { fit_float(this, e, true) }
+        if e*.first != NONE { fit_children(this, e, true) }
+    }
+    // 3. heights the content needs (text wrapped to its width), children first
+    with i := n while i > 0 {
+        i -= 1;
+        e := es[i];
+        b := e*.box;
+        content: f32 = 0.0;
+        if e*.has_text {
+            lh := line_height(this, e*.text.font);
+            inner := e*.w - b.padding.left - b.padding.right;
+            lines: u32 = 1;
+            if e*.text.wrap { lines = count_lines(this, e*.text, inner) }
+            content = lh * f32.from(lines);
+        }
+        column := b.direction == .column;
+        flow := e*.children - e*.floats;
+        gaps := b.gap * f32.from(flow - 1) if column and flow > 1 else 0.0;
+        least := content;
+        with c := e*.first while c != NONE {
+            ch := es[usize.from(c)];
+            if ch*.box.float == null {
+                content = sum_or_max(column, content, ch*.h);
+                least = sum_or_max(column, least, ch*.min_h);
+            }
+            c = ch*.next;
+        }
+        pad := b.padding.top + b.padding.bottom;
+        content += gaps + pad;
+        least += gaps + pad;
+        e*.content_h = content;
+        if b.clip or b.scroll { least = pad }
+        switch b.height {
+            .fixed => px: do { e*.h = px; e*.min_h = px }
+            .fit do { e*.h = clampf(content, b.min_height, b.max_height); e*.min_h = clampf(least, b.min_height, b.max_height) }
+            .grow do { e*.h = clampf(content, b.min_height, b.max_height); e*.min_h = clampf(least, b.min_height, b.max_height) }
+            .percent do { e*.h = 0.0; e*.min_h = b.min_height }
+        }
+    }
+    // 4. heights from parents
+    for i: in 0..n {
+        e := es[i];
+        if e*.box.float != null { fit_float(this, e, false) }
+        if e*.first != NONE { fit_children(this, e, false) }
+    }
+    // 5. positions, parents first
+    root := es[0];
+    root*.x = 0.0;
+    root*.y = 0.0;
+    for i: in 0..n {
+        e := es[i];
+        if e*.first != NONE { place_children(this, e) }
+    }
+};
+
+// A floating box's size along one axis: its content's (or fixed, or a
+// percent of the window), no bigger than the window.
+fit_float := proc(this: *mut Ui, e: *mut Element, horizontal: bool) {
+    size := e*.box.width if horizontal else e*.box.height;
+    window := this*.size[0] if horizontal else this*.size[1];
+    v := e*.w if horizontal else e*.h;
+    if size.percent => p: { v = window * p }
+    if v > window { v = window }
+    if horizontal { e*.w = v } else { e*.h = v }
+};
+
+// The next child from `c` on that doesn't float.
+flow_from := proc(es: *mut []Element, c: u32) -> u32 {
+    at := c;
+    while at != NONE and es[usize.from(at)]*.box.float != null { at = es[usize.from(at)]*.next }
+    return at;
+};
+
+// Sizes the children of `e` along one axis (x when `horizontal`): along the
+// direction of `e`, they share its inner size; across, they take all of it
+// when they grow, and no more than it.
+fit_children := proc(this: *mut Ui, e: *mut Element, horizontal: bool) {
+    es := this*.elements.elems;
+    b := e*.box;
+    inner := e*.w - b.padding.left - b.padding.right if horizontal else e*.h - b.padding.top - b.padding.bottom;
+    if inner < 0.0 { inner = 0.0 }
+    along := (b.direction == .row) == horizontal and b.direction != .stack;
+    scrolls := b.scroll and !horizontal;
+    // percents first
+    with c := flow_from(es, e*.first) while c != NONE {
+        ch := es[usize.from(c)];
+        size := ch*.box.width if horizontal else ch*.box.height;
+        if size.percent => p: {
+            v := clampf(inner * p, ch*.box.min_width if horizontal else ch*.box.min_height, ch*.box.max_width if horizontal else ch*.box.max_height);
+            if horizontal { ch*.w = v } else { ch*.h = v }
+        }
+        c = flow_from(es, ch*.next);
+    }
+    if !along {
+        with c := flow_from(es, e*.first) while c != NONE {
+            ch := es[usize.from(c)];
+            size := ch*.box.width if horizontal else ch*.box.height;
+            least := ch*.min_w if horizontal else ch*.min_h;
+            most := ch*.box.max_width if horizontal else ch*.box.max_height;
+            v := ch*.w if horizontal else ch*.h;
+            if size == .grow { v = clampf(inner, least, most) }
+            if v > inner and !scrolls and size != .fixed { v = inner if inner > least else least }
+            if horizontal { ch*.w = v } else { ch*.h = v }
+            c = flow_from(es, ch*.next);
+        }
+        return;
+    }
+    flow := e*.children - e*.floats;
+    gaps := b.gap * f32.from(flow - 1) if flow > 1 else 0.0;
+    used := gaps;
+    growing: u32 = 0;
+    with c := flow_from(es, e*.first) while c != NONE {
+        ch := es[usize.from(c)];
+        used += ch*.w if horizontal else ch*.h;
+        size := ch*.box.width if horizontal else ch*.box.height;
+        if size == .grow { growing += 1 }
+        c = flow_from(es, ch*.next);
+    }
+    left := inner - used;
+    if left > 0.0 and growing > 0 {
+        // the room left goes to the growing children, the smallest first, so
+        // they end the same size where their maximums allow
+        rounds: u32 = 0;
+        while left > 0.01 and rounds < 64 {
+            rounds += 1;
+            smallest: f32 = 1.0e30;
+            second: f32 = 1.0e30;
+            count: u32 = 0;
+            with c := flow_from(es, e*.first) while c != NONE {
+                ch := es[usize.from(c)];
+                size := ch*.box.width if horizontal else ch*.box.height;
+                v := ch*.w if horizontal else ch*.h;
+                most := ch*.box.max_width if horizontal else ch*.box.max_height;
+                if size == .grow and v < most {
+                    if v < smallest - 0.001 {
+                        second = smallest;
+                        smallest = v;
+                        count = 1;
+                    } else if v <= smallest + 0.001 {
+                        count += 1;
+                    } else if v < second {
+                        second = v;
+                    }
+                }
+                c = flow_from(es, ch*.next);
+            }
+            if count == 0 { break }
+            step := left / f32.from(count);
+            if second - smallest < step { step = second - smallest }
+            with c := flow_from(es, e*.first) while c != NONE {
+                ch := es[usize.from(c)];
+                size := ch*.box.width if horizontal else ch*.box.height;
+                v := ch*.w if horizontal else ch*.h;
+                most := ch*.box.max_width if horizontal else ch*.box.max_height;
+                if size == .grow and v < most and v <= smallest + 0.001 {
+                    grown := v + step if v + step < most else most;
+                    left -= grown - v;
+                    if horizontal { ch*.w = grown } else { ch*.h = grown }
+                }
+                c = flow_from(es, ch*.next);
+            }
+        }
+    } else if left < 0.0 and !scrolls {
+        // too little room: the widest children shrink first, toward their
+        // minimum, so they end the same size where their minimums allow
+        rounds: u32 = 0;
+        while left < -0.01 and rounds < 64 {
+            rounds += 1;
+            largest: f32 = -1.0;
+            second: f32 = -1.0;
+            count: u32 = 0;
+            with c := flow_from(es, e*.first) while c != NONE {
+                ch := es[usize.from(c)];
+                size := ch*.box.width if horizontal else ch*.box.height;
+                v := ch*.w if horizontal else ch*.h;
+                least := ch*.min_w if horizontal else ch*.min_h;
+                if size != .fixed and v > least + 0.001 {
+                    if v > largest + 0.001 {
+                        second = largest;
+                        largest = v;
+                        count = 1;
+                    } else if v >= largest - 0.001 {
+                        count += 1;
+                    } else if v > second {
+                        second = v;
+                    }
+                }
+                c = flow_from(es, ch*.next);
+            }
+            if count == 0 { break }
+            step := -left / f32.from(count);
+            if second >= 0.0 and largest - second < step { step = largest - second }
+            with c := flow_from(es, e*.first) while c != NONE {
+                ch := es[usize.from(c)];
+                size := ch*.box.width if horizontal else ch*.box.height;
+                v := ch*.w if horizontal else ch*.h;
+                least := ch*.min_w if horizontal else ch*.min_h;
+                if size != .fixed and v > least + 0.001 and v >= largest - 0.001 {
+                    shrunk := v - step if v - step > least else least;
+                    left += v - shrunk;
+                    if horizontal { ch*.w = shrunk } else { ch*.h = shrunk }
+                }
+                c = flow_from(es, ch*.next);
+            }
+        }
+    }
+};
+
+offset_for := proc(a: Align, room: f32) -> f32 {
+    if room <= 0.0 { return 0.0 }
+    switch a {
+        .start do { return 0.0 }
+        .center do { return room / 2.0 }
+        .end do { return room }
+    }
+};
+
+place_children := proc(this: *mut Ui, e: *mut Element) {
+    es := this*.elements.elems;
+    b := e*.box;
+    inner_w := e*.w - b.padding.left - b.padding.right;
+    inner_h := e*.h - b.padding.top - b.padding.bottom;
+    // how much the children take along the direction
+    flow := e*.children - e*.floats;
+    total: f32 = b.gap * f32.from(flow - 1) if flow > 1 else 0.0;
+    with c := flow_from(es, e*.first) while c != NONE {
+        ch := es[usize.from(c)];
+        switch b.direction {
+            .row do { total += ch*.w }
+            .column do { total += ch*.h }
+            .stack do { }
+        }
+        c = flow_from(es, ch*.next);
+    }
+    if b.scroll {
+        m := this.recall(e*.id);
+        e*.content_h = total + b.padding.top + b.padding.bottom;
+        e*.scroll_y = clampf(m.scroll, 0.0, e*.content_h - e*.h if e*.content_h > e*.h else 0.0);
+    }
+    x := e*.x + b.padding.left;
+    y := e*.y + b.padding.top - e*.scroll_y;
+    switch b.direction {
+        .row do { x += offset_for(b.align_x, inner_w - total) }
+        .column do { if !b.scroll { y += offset_for(b.align_y, inner_h - total) } }
+        .stack do { }
+    }
+    with c := flow_from(es, e*.first) while c != NONE {
+        ch := es[usize.from(c)];
+        switch b.direction {
+            .row do {
+                ch*.x = x;
+                ch*.y = y + offset_for(b.align_y, inner_h - ch*.h);
+                x += ch*.w + b.gap;
+            }
+            .column do {
+                ch*.x = x + offset_for(b.align_x, inner_w - ch*.w);
+                ch*.y = y;
+                y += ch*.h + b.gap;
+            }
+            .stack do {
+                ch*.x = x + offset_for(b.align_x, inner_w - ch*.w);
+                ch*.y = y + offset_for(b.align_y, inner_h - ch*.h);
+            }
+        }
+        c = flow_from(es, ch*.next);
+    }
+    if e*.floats > 0 { place_floats(this, e) }
+};
+
+// Places the floating children of `e`, inside the window.
+place_floats := proc(this: *mut Ui, e: *mut Element) {
+    es := this*.elements.elems;
+    with c := e*.first while c != NONE {
+        ch := es[usize.from(c)];
+        if ch*.box.float? => f: {
+            x := f.x;
+            y := f.y;
+            if !f.window {
+                x += e*.x + f.fx * e*.w;
+                y += e*.y + f.fy * e*.h;
+            }
+            if x + ch*.w > this*.size[0] { x = this*.size[0] - ch*.w }
+            if y + ch*.h > this*.size[1] { y = this*.size[1] - ch*.h }
+            ch*.x = x if x > 0.0 else 0.0;
+            ch*.y = y if y > 0.0 else 0.0;
+        }
+        c = ch*.next;
+    }
+};
+
+// ---------------------------------------------------------------- draw list
+
+// Adds a draw command, from layout pixels to device pixels.
+Ui.cmd := proc(this: *mut Self, c: Cmd) {
+    k := this*.scale;
+    out := c;
+    if k != 1.0 {
+        switch c {
+            .rect => r: do {
+                border := r.border;
+                if border > 0.0 {
+                    // whole device pixels: a line stays sharp at any scale
+                    border = f32.from(math.floor(f64.from(border * k) + 0.5));
+                    if border < 1.0 { border = 1.0 }
+                }
+                out = .{ .rect = .{ .rect = scaled(r.rect, k), .fill = r.fill, .radius = r.radius * k, .border = border, .border_color = r.border_color } };
+            }
+            .text => t: do {
+                tt := t;
+                tt.x = t.x * k;
+                tt.baseline = t.baseline * k;
+                out = .{ .text = tt };
+            }
+            .clip => r: do { out = .{ .clip = scaled(r, k) } }
+        }
+    }
+    oom(this*.cmds mut&.append(this*.a, out));
+};
+
+scaled := proc(r: Rect, k: f32) -> Rect {
+    return .{ .x = r.x * k, .y = r.y * k, .w = r.w * k, .h = r.h * k };
+};
+
+// Uses other fonts from now on (the ones before are dropped).
+Ui.set_fonts := proc(this: *mut Self, fonts: Fonts) {
+    this*.fonts mut&.drop();
+    this*.fonts = fonts;
+};
+
+Ui.draw := proc(this: *mut Self) {
+    full := Rect{ .x = 0.0, .y = 0.0, .w = this*.size[0], .h = this*.size[1] };
+    this*.floating mut&.clear();
+    this*.in_float = false;
+    this.cmd(.{ .clip = full });
+    draw_element(this, 0, full);
+    // then the floating boxes, in the order they were made (the ones in
+    // them after them), each cut only by the window
+    this*.in_float = true;
+    i: usize = 0;
+    while i < this*.floating.elems.len {
+        this.cmd(.{ .clip = full });
+        draw_element(this, this*.floating.elems[i]*, full);
+        i += 1;
+    }
+    this*.in_float = false;
+};
+
+rect_of := proc(e: *Element) -> Rect {
+    return .{ .x = e*.x, .y = e*.y, .w = e*.w, .h = e*.h };
+};
+
+draw_decos := proc(this: *mut Ui, index: u32, over: bool) {
+    e := this.element(index);
+    for d: in this*.decos.elems {
+        if d*.element == index and d*.over == over {
+            r := Rect{
+                .x = e*.x + d*.fx * e*.w + d*.px,
+                .y = e*.y + d*.fy * e*.h + d*.py,
+                .w = d*.fw * e*.w + d*.pw,
+                .h = d*.fh * e*.h + d*.ph,
+            };
+            this.cmd(.{ .rect = .{ .rect = r, .fill = d*.fill, .radius = d*.radius, .border = d*.border, .border_color = d*.border_color } });
+        }
+    }
+};
+
+draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
+    e := this.element(index);
+    b := e*.box;
+    rect := rect_of(e);
+    visible := rect.intersect(clip);
+    // remember where it is, for the next frame's clicks
+    interact := e*.interact;
+    if b.float != null and interact == .none { interact = .block }
+    if (interact != .none or e*.context) and visible.w > 0.0 and visible.h > 0.0 {
+        oom(this*.hits mut&.append(this*.a, Hit{ .id = e*.id, .rect = visible, .interact = interact, .context = e*.context, .on_float = this*.in_float, .popup = e*.popup }));
+    }
+    if this*.memory&.get_ptr(e*.id)? => m: {
+        m*.rect = rect;
+        if b.scroll { m*.content = e*.content_h }
+    }
+    if visible.w <= 0.0 or visible.h <= 0.0 { return }
+    if b.fill.a > 0 or (b.border > 0.0 and b.border_color.a > 0) {
+        this.cmd(.{ .rect = .{ .rect = rect, .fill = b.fill, .radius = b.radius, .border = b.border, .border_color = b.border_color } });
+    }
+    clips := b.clip or b.scroll or e*.has_text and e*.text.dx != 0.0;
+    inner_clip := clip;
+    if clips {
+        inner_clip = rect.intersect(clip);
+        this.cmd(.{ .clip = inner_clip });
+    }
+    draw_decos(this, index, false);     // cut by the box when it clips
+    if e*.has_text { draw_text(this, e) }
+    with c := e*.first while c != NONE {
+        if this.element(c)*.box.float == null {
+            draw_element(this, c, inner_clip);
+        } else {
+            oom(this*.floating mut&.append(this*.a, c));
+        }
+        c = this.element(c)*.next;
+    }
+    if b.scroll and e*.content_h > e*.h {
+        // the scroll bar
+        t := this*.theme;
+        track := e*.h - 4.0;
+        thumb := track * e*.h / e*.content_h;
+        if thumb < 20.0 { thumb = 20.0 }
+        at := (track - thumb) * e*.scroll_y / (e*.content_h - e*.h);
+        r := Rect{ .x = e*.x + e*.w - t.scrollbar - 2.0, .y = e*.y + 2.0 + at, .w = t.scrollbar, .h = thumb };
+        this.cmd(.{ .rect = .{ .rect = r, .fill = t.text_dim.fade(0.5), .radius = t.scrollbar / 2.0 } });
+    }
+    draw_decos(this, index, true);
+    if clips { this.cmd(.{ .clip = clip }) }
+};
+
+draw_text := proc(this: *mut Ui, e: *mut Element) {
+    b := e*.box;
+    run := e*.text;
+    font := this*.fonts&.get(run.font);
+    inner_w := e*.w - b.padding.left - b.padding.right;
+    inner_h := e*.h - b.padding.top - b.padding.bottom;
+    lh := font*.line_height;
+    text := this.text_of(run);
+    lines: u32 = 1;
+    if run.wrap { lines = count_lines(this, run, inner_w) }
+    y := e*.y + b.padding.top + offset_for(b.align_y, inner_h - lh * f32.from(lines));
+    // the baseline sits in the middle of the line's height
+    base_off := (lh - (font*.ascent + font*.descent)) / 2.0 + font*.ascent;
+    if !run.wrap {
+        w := font.measure(text);
+        x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - w) - run.dx;
+        this.cmd(.{ .text = .{ .x = x, .baseline = y + base_off, .start = run.start, .len = run.len, .font = run.font, .color = run.color } });
+        return;
+    }
+    line_y := y;
+    break_lines(font, text, inner_w, proc(s: usize, end: usize) {
+        w := font.measure(text[s..end]);
+        x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - w);
+        this.cmd(.{ .text = .{ .x = x, .baseline = line_y + base_off, .start = run.start + u32.from(s), .len = u32.from(end - s), .font = run.font, .color = run.color } });
+        line_y += lh;
+    });
+};

@@ -1,0 +1,371 @@
+// Draws a draw list with the GPU, through nox-gpu: one pipeline, a quad a
+// rectangle or a glyph. Rounded boxes and borders are worked out per pixel
+// as render_cpu.nox does it; glyphs come from an atlas texture the renderer
+// fills as they are first drawn. Clips are scissor rectangles.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+math := std.math;
+gpu := import("../../nox-gpu/gpu.nox");
+types := import("types.nox");
+fonts_mod := import("font.nox");
+
+Color := types.Color;
+Rect := types.Rect;
+RectCmd := types.RectCmd;
+TextCmd := types.TextCmd;
+DrawList := types.DrawList;
+Fonts := fonts_mod.Fonts;
+
+export {
+    Renderer,
+}
+
+SHADER := builtin.read_file("render_gpu.wgsl");
+ATLAS: u32 = 1024;
+
+// One rectangle or glyph, as the shader reads it (an instance).
+Quad := struct.ordered {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    u: f32,
+    v: f32,
+    radius: f32,
+    border: f32,
+    fill: u32,              // RGBA, a byte each
+    border_color: u32,
+    kind: u32,              // 0 a box, 1 a glyph
+    _pad: u32 = 0,
+};
+
+// Where a glyph is in the atlas.
+Slot := struct { face: u64, code: u32, x: u32, y: u32 };
+
+// Quads drawn with one scissor rectangle.
+Span := struct { first: u32, count: u32, clip: Area };
+
+// A rectangle of whole pixels: x0, y0 in it, x1, y1 just past it.
+Area := struct { x0: i32, y0: i32, x1: i32, y1: i32 };
+
+snap := proc(v: f32) -> i32 {
+    return i32.from(math.floor(v + 0.5));
+};
+
+Area.of := proc(r: Rect) -> Self {
+    return .{ .x0 = snap(r.x), .y0 = snap(r.y), .x1 = snap(r.x + r.w), .y1 = snap(r.y + r.h) };
+};
+
+Area.cut := proc(self: Self, other: Self) -> Self {
+    return .{
+        .x0 = self.x0 if self.x0 > other.x0 else other.x0,
+        .y0 = self.y0 if self.y0 > other.y0 else other.y0,
+        .x1 = self.x1 if self.x1 < other.x1 else other.x1,
+        .y1 = self.y1 if self.y1 < other.y1 else other.y1,
+    };
+};
+
+Area.empty := proc(self: Self) -> bool {
+    return self.x0 >= self.x1 or self.y0 >= self.y1;
+};
+
+pack := proc(c: Color) -> u32 {
+    return u32.from(c.r) | u32.from(c.g) << 8 | u32.from(c.b) << 16 | u32.from(c.a) << 24;
+};
+
+is_srgb := proc(f: gpu.TextureFormat) -> bool {
+    return f == .rgba8unorm_srgb or f == .bgra8unorm_srgb;
+};
+
+// Draws Ui frames into textures of one format.
+Renderer := struct {
+    a: Allocator,
+    device: gpu.Device,
+    format: gpu.TextureFormat,
+    pipeline: gpu.RenderPipeline,
+    view: gpu.Buffer,                   // the target's size, for the shader
+    atlas: gpu.Texture,
+    atlas_view: gpu.TextureView,
+    group: gpu.BindGroup,
+    instances: ?gpu.Buffer = null,
+    capacity: usize = 0,                // quads `instances` holds
+    quads: List(Quad) = .{ },
+    spans: List(Span) = .{ },
+    slots: HashMap(u64, Slot) = .{ },
+    shelf_x: u32 = 0,                   // where the next glyph goes in the atlas
+    shelf_y: u32 = 0,
+    shelf_h: u32 = 0,
+    full: bool = false,                 // a glyph didn't fit this frame
+};
+
+// A renderer for textures of `format` (a surface's, say). With an sRGB
+// format, blending happens on linear colours, so edges and text look a
+// little different from the processor's drawing; the plain format of the
+// same texture (`.bgra8unorm` for `.bgra8unorm_srgb`) draws the same.
+Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat) -> Self {
+    module := device.shader("nox-ui"&, SHADER&);
+    defer module.drop();
+    attributes := [
+        gpu.VertexAttribute{ .format = .float32x4, .offset = 0, .location = 0 },
+        gpu.VertexAttribute{ .format = .float32x2, .offset = 16, .location = 1 },
+        gpu.VertexAttribute{ .format = .float32x2, .offset = 24, .location = 2 },
+        gpu.VertexAttribute{ .format = .unorm8x4, .offset = 32, .location = 3 },
+        gpu.VertexAttribute{ .format = .unorm8x4, .offset = 36, .location = 4 },
+        gpu.VertexAttribute{ .format = .uint32, .offset = 40, .location = 5 },
+    ];
+    over := gpu.BlendComponent{ .src = .one, .dst = .one_minus_src_alpha };     // premultiplied
+    pipeline := device.render_pipeline(.{
+        .label = "nox-ui"&,
+        .vertex = .{
+            .module = module,
+            .entry = "vertex"&,
+            .buffers = [gpu.VertexBufferLayout{ .stride = Quad.size, .step = .instance, .attributes = attributes[..]& }]&,
+        },
+        .fragment = .{
+            .module = module,
+            .entry = "fragment"&,
+            .targets = [gpu.ColorTarget{ .format = format, .blend = gpu.BlendState{ .color = over, .alpha = over } }]&,
+        },
+    });
+    view := device.buffer(.{ .label = "nox-ui view"&, .size = 16, .usage = .{ .uniform = true, .copy_dst = true } });
+    atlas := device.texture(.{
+        .label = "nox-ui glyphs"&,
+        .size = .{ .width = ATLAS, .height = ATLAS },
+        .format = .r8unorm,
+        .usage = .{ .texture_binding = true, .copy_dst = true },
+    });
+    atlas_view := atlas.view();
+    layout := pipeline.bind_group_layout(0);
+    defer layout.drop();
+    group := device.bind_group("nox-ui"&, layout, [
+        gpu.BindGroupEntry.buffer(0, view),
+        gpu.BindGroupEntry.view(1, atlas_view),
+    ]&);
+    return .{
+        .a = a,
+        .device = device,
+        .format = format,
+        .pipeline = pipeline,
+        .view = view,
+        .atlas = atlas,
+        .atlas_view = atlas_view,
+        .group = group,
+    };
+};
+
+Renderer.drop := proc(this: *mut Self) {
+    a := this*.a;
+    if this*.instances? => b: { b.destroy(); b.drop() }
+    this*.group.drop();
+    this*.atlas_view.drop();
+    this*.atlas.destroy();
+    this*.atlas.drop();
+    this*.view.destroy();
+    this*.view.drop();
+    this*.pipeline.drop();
+    this*.quads mut&.drop(a);
+    this*.spans mut&.drop(a);
+    this*.slots mut&.drop(a);
+};
+
+// Records a render pass drawing `list` into `target` (`width` x `height`
+// pixels, of the renderer's format) in `encoder`; the caller submits it.
+// With `clear`, the target is cleared to it first; without, the frame is
+// drawn over what is there.
+Renderer.draw := proc(
+    this: *mut Self,
+    list: DrawList,
+    fonts: *mut Fonts,
+    encoder: gpu.CommandEncoder,
+    target: gpu.TextureView,
+    width: u32,
+    height: u32,
+    clear: ?Color = null,
+) {
+    for _ in 0..2 {
+        this.build(list, fonts, width, height);
+        if !this*.full { break }
+        this.forget_glyphs();       // the atlas filled up: start it again
+    }
+    q := this*.device.queue;
+    n := this*.quads.elems.len;
+    if n > this*.capacity {
+        if this*.instances? => old: { old.destroy(); old.drop() }
+        capacity: usize = 256;
+        while capacity < n { capacity *= 2 }
+        this*.instances = this*.device.buffer(.{
+            .label = "nox-ui quads"&,
+            .size = u64.from(capacity) * Quad.size,
+            .usage = .{ .vertex = true, .copy_dst = true },
+        });
+        this*.capacity = capacity;
+    }
+    srgb := is_srgb(this*.format);
+    view: [4]f32 = [f32.from(width), f32.from(height), 1.0 if srgb else 0.0, 0.0];
+    q.write(this*.view, 0, view[..]&);
+    load: gpu.LoadOp = .load;
+    background := gpu.Color{ };
+    if clear? => c: {
+        load = .clear;
+        background = .{ .r = channel(c.r, srgb), .g = channel(c.g, srgb), .b = channel(c.b, srgb), .a = f64.from(c.a) / 255.0 };
+    }
+    pass := encoder.render_pass(.{
+        .label = "nox-ui"&,
+        .colors = [gpu.ColorAttachment{ .view = target, .load = load, .clear = background }]&,
+    });
+    if n > 0 {
+        instances := this*.instances? orelse panic("nox-ui: no instance buffer");
+        q.write(instances, 0, this*.quads.elems);
+        pass.set_pipeline(this*.pipeline);
+        pass.set_bind_group(0, this*.group);
+        pass.set_vertex_buffer(0, instances);
+        for s: in this*.spans.elems {
+            c := s*.clip;
+            if s*.count == 0 or c.empty() { continue }
+            pass.set_scissor(u32.from(c.x0), u32.from(c.y0), u32.from(c.x1 - c.x0), u32.from(c.y1 - c.y0));
+            pass.draw(6, s*.count, 0, s*.first);
+        }
+    }
+    pass.end();
+};
+
+// A colour channel as the clear colour wants it.
+channel := proc(v: u8, srgb: bool) -> f64 {
+    c := f64.from(v) / 255.0;
+    if !srgb { return c }
+    if c <= 0.04045 { return c / 12.92 }
+    return math.pow((c + 0.055) / 1.055, 2.4);
+};
+
+// Forgets the glyphs in the atlas: they are put there again as they are drawn.
+Renderer.forget_glyphs := proc(this: *mut Self) {
+    this*.slots mut&.clear();
+    this*.shelf_x = 0;
+    this*.shelf_y = 0;
+    this*.shelf_h = 0;
+};
+
+Renderer.build := proc(this: *mut Self, list: DrawList, fonts: *mut Fonts, width: u32, height: u32) {
+    this*.quads mut&.clear();
+    this*.spans mut&.clear();
+    this*.full = false;
+    screen := Area{ .x0 = 0, .y0 = 0, .x1 = i32.from(width), .y1 = i32.from(height) };
+    this.clip(screen);
+    for c: in list.cmds {
+        switch c* {
+            .clip => r: do { this.clip(Area.of(r).cut(screen)) }
+            .rect => r: do { this.rect(r) }
+            .text => t: do { this.text(fonts, list.text, t) }
+        }
+    }
+};
+
+Renderer.clip := proc(this: *mut Self, clip: Area) {
+    n := this*.spans.elems.len;
+    if n > 0 and this*.spans.elems[n - 1]*.count == 0 {
+        this*.spans.elems[n - 1]*.clip = clip;
+        return;
+    }
+    oom(this*.spans mut&.append(this*.a, .{ .first = u32.truncate(this*.quads.elems.len), .count = 0, .clip = clip }));
+};
+
+Renderer.add := proc(this: *mut Self, quad: Quad) {
+    oom(this*.quads mut&.append(this*.a, quad));
+    this*.spans.elems[this*.spans.elems.len - 1]*.count += 1;
+};
+
+Renderer.rect := proc(this: *mut Self, rc: RectCmd) {
+    box := Area.of(rc.rect);
+    if box.empty() { return }
+    border := rc.border if rc.border_color.a > 0 else 0.0;
+    if rc.fill.a == 0 and border <= 0.0 { return }
+    this.add(.{
+        .x = f32.from(box.x0),
+        .y = f32.from(box.y0),
+        .w = f32.from(box.x1 - box.x0),
+        .h = f32.from(box.y1 - box.y0),
+        .u = 0.0,
+        .v = 0.0,
+        .radius = rc.radius,
+        .border = border,
+        .fill = pack(rc.fill),
+        .border_color = pack(rc.border_color),
+        .kind = 0,
+    });
+};
+
+Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextCmd) {
+    if tc.color.a == 0 { return }
+    bytes := text[usize.from(tc.start)..usize.from(tc.start + tc.len)];
+    face := fonts.key(tc.font);
+    color := pack(tc.color);
+    pen := tc.x;
+    base := snap(tc.baseline);
+    prev: u32 = 0;
+    i: usize = 0;
+    while i < bytes.len {
+        (code:, n:) = fonts_mod.decode_utf8(bytes, i);
+        i += n;
+        g := fonts.glyph(tc.font, prev, code);
+        prev = code;
+        pen += g.kern;
+        gx := snap(pen) + g.left;
+        gy := base + g.top;
+        pen += g.advance;
+        if g.w == 0 or g.h == 0 { continue }
+        slot := this.glyph(face, code, g)? orelse continue;
+        this.add(.{
+            .x = f32.from(gx),
+            .y = f32.from(gy),
+            .w = f32.from(g.w),
+            .h = f32.from(g.h),
+            .u = f32.from(slot.x),
+            .v = f32.from(slot.y),
+            .radius = 0.0,
+            .border = 0.0,
+            .fill = color,
+            .border_color = 0,
+            .kind = 1,
+        });
+    }
+};
+
+// Where glyph `code` of face `face` is in the atlas; put there now if it
+// isn't yet. Null when the atlas is full.
+Renderer.glyph := proc(this: *mut Self, face: u64, code: u32, g: fonts_mod.GlyphImage) -> ?Slot {
+    key := mix(face, code);
+    if this*.slots&.get(key)? => s: {
+        if s.face == face and s.code == code { return s }
+    }
+    if this*.shelf_x + g.w > ATLAS {
+        this*.shelf_y += this*.shelf_h + 1;
+        this*.shelf_x = 0;
+        this*.shelf_h = 0;
+    }
+    if g.w > ATLAS or this*.shelf_y + g.h > ATLAS {
+        this*.full = true;
+        return null;
+    }
+    s := Slot{ .face = face, .code = code, .x = this*.shelf_x, .y = this*.shelf_y };
+    rows := (usize.from(g.h) - 1) * g.stride + usize.from(g.w);
+    this*.device.queue.write_texture(
+        .{ .texture = this*.atlas, .origin = .{ .x = s.x, .y = s.y } },
+        g.pixels[0..rows],
+        .{ .bytes_per_row = u32.truncate(g.stride) },
+        .{ .width = g.w, .height = g.h },
+    );
+    this*.shelf_x += g.w + 1;
+    if g.h > this*.shelf_h { this*.shelf_h = g.h }
+    oom(this*.slots mut&.put(this*.a, key, s));
+    return s;
+};
+
+mix := proc(face: u64, code: u32) -> u64 {
+    using u64.wrapping;
+    return mul(face, 0x9e3779b97f4a7c15) ^ u64.from(code);
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("nox-ui: out of memory") }
+};

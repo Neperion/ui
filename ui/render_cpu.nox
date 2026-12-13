@@ -1,0 +1,167 @@
+// Draws a draw list into pixels on the processor: `0xRRGGBB` a pixel, rows
+// from the top, what `media.Window.present` shows. Rounded corners and text
+// are anti-aliased.
+std := import("std.nox");
+using std.prelude;
+math := std.math;
+types := import("types.nox");
+fonts_mod := import("font.nox");
+
+Color := types.Color;
+Rect := types.Rect;
+RectCmd := types.RectCmd;
+TextCmd := types.TextCmd;
+DrawList := types.DrawList;
+Fonts := fonts_mod.Fonts;
+
+export {
+    render,
+}
+
+// A rectangle of whole pixels: x0, y0 in it, x1, y1 just past it.
+Area := struct { x0: i32, y0: i32, x1: i32, y1: i32 };
+
+snap := proc(v: f32) -> i32 {
+    return i32.from(math.floor(v + 0.5));
+};
+
+Area.of := proc(r: Rect) -> Self {
+    return .{ .x0 = snap(r.x), .y0 = snap(r.y), .x1 = snap(r.x + r.w), .y1 = snap(r.y + r.h) };
+};
+
+Area.cut := proc(self: Self, other: Self) -> Self {
+    return .{
+        .x0 = self.x0 if self.x0 > other.x0 else other.x0,
+        .y0 = self.y0 if self.y0 > other.y0 else other.y0,
+        .x1 = self.x1 if self.x1 < other.x1 else other.x1,
+        .y1 = self.y1 if self.y1 < other.y1 else other.y1,
+    };
+};
+
+Target := struct {
+    pixels: *mut []u32,
+    width: u32,
+    height: u32,
+};
+
+// Draws `list` over `pixels` (`width` x `height`, a row after the other).
+render := proc(list: DrawList, fonts: *mut Fonts, pixels: *mut []u32, width: u32, height: u32) {
+    assert(pixels.len >= usize.from(width) * usize.from(height));
+    t := Target{ .pixels = pixels, .width = width, .height = height };
+    screen := Area{ .x0 = 0, .y0 = 0, .x1 = i32.from(width), .y1 = i32.from(height) };
+    clip := screen;
+    for c: in list.cmds {
+        switch c* {
+            .clip => r: do { clip = Area.of(r).cut(screen) }
+            .rect => r: do { fill_rect(t, clip, r) }
+            .text => tc: do { draw_text(t, clip, fonts, list.text, tc) }
+        }
+    }
+};
+
+blend := proc(p: *mut u32, c: Color, coverage: f32) {
+    a := u32.from(f32.from(c.a) * coverage + 0.5);
+    if a == 0 { return }
+    src := u32.from(c.r) << 16 | u32.from(c.g) << 8 | u32.from(c.b);
+    if a >= 255 {
+        p* = src;
+        return;
+    }
+    d := p*;
+    k := 255 - a;
+    r := (u32.from(c.r) * a + (d >> 16 & 0xff) * k + 127) / 255;
+    g := (u32.from(c.g) * a + (d >> 8 & 0xff) * k + 127) / 255;
+    b := (u32.from(c.b) * a + (d & 0xff) * k + 127) / 255;
+    p* = r << 16 | g << 8 | b;
+};
+
+absf := proc(v: f32) -> f32 {
+    return -v if v < 0.0 else v;
+};
+
+clamp01 := proc(v: f32) -> f32 {
+    if v < 0.0 { return 0.0 }
+    if v > 1.0 { return 1.0 }
+    return v;
+};
+
+fill_rect := proc(t: Target, clip: Area, rc: RectCmd) {
+    box := Area.of(rc.rect);
+    area := box.cut(clip);
+    if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
+    x0 := f32.from(box.x0);
+    y0 := f32.from(box.y0);
+    hx := f32.from(box.x1 - box.x0) / 2.0;
+    hy := f32.from(box.y1 - box.y0) / 2.0;
+    cx := x0 + hx;
+    cy := y0 + hy;
+    r := rc.radius;
+    if r > hx { r = hx }
+    if r > hy { r = hy }
+    bw := rc.border if rc.border_color.a > 0 else 0.0;
+    width := usize.from(t.width);
+    if r <= 0.0 and bw <= 0.0 {
+        for y: in area.y0..area.y1 {
+            row := usize.from(y) * width;
+            for x: in area.x0..area.x1 { blend(t.pixels[row + usize.from(x)], rc.fill, 1.0) }
+        }
+        return;
+    }
+    for y: in area.y0..area.y1 {
+        row := usize.from(y) * width;
+        qy := absf(f32.from(y) + 0.5 - cy) - hy + r;
+        for x: in area.x0..area.x1 {
+            qx := absf(f32.from(x) + 0.5 - cx) - hx + r;
+            // the distance to the rounded box's edge, negative inside
+            d: f32 = 0.0;
+            if qx > 0.0 and qy > 0.0 {
+                d = f32.from(math.sqrt(f64.from(qx * qx + qy * qy))) - r;
+            } else {
+                d = (qx if qx > qy else qy) - r;
+            }
+            outer := clamp01(0.5 - d);
+            if outer <= 0.0 { continue }
+            p := t.pixels[row + usize.from(x)];
+            if bw > 0.0 {
+                inner := clamp01(0.5 - (d + bw));
+                if inner > 0.0 { blend(p, rc.fill, inner) }
+                if outer - inner > 0.0 { blend(p, rc.border_color, outer - inner) }
+            } else {
+                blend(p, rc.fill, outer);
+            }
+        }
+    }
+};
+
+draw_text := proc(t: Target, clip: Area, fonts: *mut Fonts, text: *[]u8, tc: TextCmd) {
+    if tc.color.a == 0 { return }
+    bytes := text[usize.from(tc.start)..usize.from(tc.start + tc.len)];
+    pen := tc.x;
+    base := snap(tc.baseline);
+    width := usize.from(t.width);
+    prev: u32 = 0;
+    i: usize = 0;
+    while i < bytes.len {
+        (code:, n:) = fonts_mod.decode_utf8(bytes, i);
+        i += n;
+        g := fonts.glyph(tc.font, prev, code);
+        prev = code;
+        pen += g.kern;
+        gx := snap(pen) + g.left;
+        gy := base + g.top;
+        pen += g.advance;
+        if g.w == 0 { continue }
+        gw := i32.from(g.w);
+        gh := i32.from(g.h);
+        area := Area{ .x0 = gx, .y0 = gy, .x1 = gx + gw, .y1 = gy + gh }.cut(clip);
+        if area.x0 >= area.x1 or area.y0 >= area.y1 { continue }
+        for y: in area.y0..area.y1 {
+            src := usize.from(y - gy) * g.stride;
+            row := usize.from(y) * width;
+            for x: in area.x0..area.x1 {
+                cov := g.pixels[src + usize.from(x - gx)]*;
+                if cov > 0 { blend(t.pixels[row + usize.from(x)], tc.color, f32.from(cov) / 255.0) }
+            }
+        }
+    }
+};

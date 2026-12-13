@@ -1,0 +1,14 @@
+// nox-ui's GPU renderer, through nox-gpu (which sits next to nox-ui). Apart
+// from ui.nox because nox-gpu needs wgpu-native to build on the desktop:
+//
+//     ui_gpu := import("../nox-ui/ui_gpu.nox");
+//     r := ui_gpu.Renderer.new(allocator, device, format);
+//     ...each frame, after `list := u mut&.end()`:
+//     r mut&.draw(list, u*.fonts mut&, encoder, view, width, height, theme.background);
+render_gpu := import("ui/render_gpu.nox");
+
+export {
+    Renderer,
+}
+
+Renderer := render_gpu.Renderer;

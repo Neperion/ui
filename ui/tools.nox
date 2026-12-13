@@ -1,0 +1,602 @@
+// The widgets of tools (an editor, a file manager): panes split by a bar to
+// drag, lists and tables that only describe the rows in view, trees, menus
+// in a bar and context menus. Methods of Ui, like the ones in widgets.nox.
+std := import("std.nox");
+using std.prelude;
+math := std.math;
+types := import("types.nox");
+core := import("core.nox");
+widgets := import("widgets.nox");
+
+Ui := widgets.Ui;
+Box := types.Box;
+Insets := types.Insets;
+Direction := types.Direction;
+Format := std.prelude.Format;
+
+export {
+    Ui,
+    Pick,
+    Column,
+    Sort,
+}
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("nox-ui: out of memory") }
+};
+
+// The height of a row of a list, a table, a tree or a menu.
+Ui.row_height := proc(this: *Self) -> f32 {
+    return f32.from(math.ceil(f64.from(this*.fonts.regular.line_height + this*.theme.spacing)));
+};
+
+// ---------------------------------------------------------------- split
+
+SPLIT_BAR := 6.0;
+SPLIT_LEAST := 40.0;            // the smallest a pane gets
+
+// Two panes, side by side (`.row`) or one above the other (`.column`),
+// with a bar between them to drag. The first pane starts `size` pixels
+// long; the Ui keeps where the bar is dragged to. It takes the room of its
+// box (it grows both ways): `first` and `second` add the panes' content.
+Ui.split := proc(this: *mut Self, name: *str, direction: Direction, size: f32, first: proc(), second: proc()) {
+    t := this*.theme;
+    id := this.id_of(name);
+    m := this.recall(id);
+    if m.size == 0.0 { m.size = size }
+    row := direction == .row;
+    whole := m.rect.w if row else m.rect.h;    // the last frame's
+    _ = this.open(id, .{ .width = .grow, .height = .grow, .direction = direction });
+    pane: Box = .{ .clip = true };
+    bar: Box = .{ };
+    if row {
+        pane.height = .grow;
+        bar.width = .{ .fixed = SPLIT_BAR };
+        bar.height = .grow;
+    } else {
+        pane.width = .grow;
+        bar.width = .grow;
+        bar.height = .{ .fixed = SPLIT_BAR };
+    }
+    // the bar first: dragging it changes this frame's size
+    bar_id := core.hash_u64(id, 0x626172);
+    p := this.press_id(bar_id);
+    if p.held {
+        at := this*.input.mouse[0] - m.rect.x if row else this*.input.mouse[1] - m.rect.y;
+        m.size = at - SPLIT_BAR / 2.0;
+        this*.changed = true;
+    }
+    if whole > 0.0 {
+        most := whole - SPLIT_BAR - SPLIT_LEAST;
+        if most < SPLIT_LEAST {
+            m.size = (whole - SPLIT_BAR) / 2.0;
+        } else if m.size > most {
+            m.size = most;
+        } else if m.size < SPLIT_LEAST {
+            m.size = SPLIT_LEAST;
+        }
+    }
+    this.remember(id, m);
+    first_pane := pane;
+    if row { first_pane.width = .{ .fixed = m.size } } else { first_pane.height = .{ .fixed = m.size } }
+    this.box(first_pane, first);
+    b := this.leaf(bar_id, bar);
+    this.element(b)*.interact = .click;
+    line := t.accent if p.held or p.hover else t.border;
+    thick: f32 = 2.0 if p.held or p.hover else 1.0;
+    if row {
+        this.deco(.{ .element = b, .fx = 0.5, .fh = 1.0, .px = -thick / 2.0, .pw = thick, .fill = line });
+    } else {
+        this.deco(.{ .element = b, .fy = 0.5, .fw = 1.0, .py = -thick / 2.0, .ph = thick, .fill = line });
+    }
+    second_pane := pane;
+    if row { second_pane.width = .grow } else { second_pane.height = .grow }
+    this.box(second_pane, second);
+    this.close();
+};
+
+// How the pointer treats the element `id`, made later in the frame (by the
+// boxes of the last frame, as `press`): for a widget whose input changes
+// what comes before it. The element must take clicks (`.interact = .click`).
+Ui.press_id := proc(this: *mut Self, id: u64) -> widgets.Press {
+    hover := this*.hovered == id;
+    input := this*.input&;
+    if hover and input*.pressed[0] { this*.active = id }
+    held := this*.active == id and (input*.down[0] or input*.pressed[0]);
+    clicked := this*.active == id and input*.released[0] and hover;
+    if clicked { this*.changed = true }
+    return .{ .hover = hover, .held = held, .clicked = clicked };
+};
+
+// ---------------------------------------------------------------- lists
+
+// What a list or a table did this frame.
+Pick := struct {
+    changed: bool = false,      // the selection changed (a click, the keys)
+    activated: bool = false,    // Enter on the selected row
+    sorted: bool = false,       // a table's column name was clicked: sort again
+};
+
+// `count` rows in a box that scrolls; only the rows in view are described:
+// `row(i)` adds row i's content (labels, ...), in a row of children. A
+// click selects a row and gives the list the keyboard: the arrows, Page Up,
+// Page Down, Home and End move the selection, Enter activates it.
+Ui.list := proc(this: *mut Self, name: *str, b: Box, count: usize, selected: *mut ?usize, row: proc(usize)) -> Pick {
+    t := this*.theme;
+    rows := rows_begin(this, this.id_of(name), b, count, selected);
+    for r: in rows.first..rows.last {
+        row_begin(this, rows mut&, r, selected, Insets.xy(t.spacing, 0.0), t.spacing);
+        row(r);
+        this.close();
+    }
+    rows_end(this, rows&);
+    return rows.pick;
+};
+
+// The rows of a list or a table in view, and what the keys and clicks did.
+Rows := struct {
+    id: u64,
+    count: usize,
+    first: usize,
+    last: usize,
+    row_h: f32,
+    pick: Pick = .{ },
+};
+
+// Takes the keys and the wheel, opens the box that scrolls and makes the
+// room of the rows above the first in view.
+rows_begin := proc(this: *mut Ui, id: u64, b: Box, count: usize, selected: *mut ?usize) -> Rows {
+    row_h := this.row_height();
+    m := this.recall(id);
+    pick: Pick = .{ };
+    // the keyboard
+    oom(this*.focusables mut&.append(this*.a, id));
+    focused := this*.focus == id;
+    if focused { this*.focus_seen = true }
+    view_h := m.rect.h if m.rect.h > 0.0 else this*.size[1];
+    if focused and count > 0 {
+        page := f32.from(math.floor(f64.from(view_h / row_h)));
+        step: usize = usize.from(page) - 1 if page > 1.0 else 1;
+        at: ?usize = selected*;
+        for k: in this*.input.keys&[0..this*.input.nkeys] {
+            now: usize = 0;
+            has := false;
+            if at? => v: {
+                now = v;
+                has = true;
+            }
+            // (with nothing selected, a move selects the first row)
+            switch k*.key {
+                .down do { at = (now + 1 if now + 1 < count else now) if has else 0 }
+                .up do { at = now - 1 if has and now > 0 else 0 }
+                .page_down do { at = (now + step if now + step < count else count - 1) if has else 0 }
+                .page_up do { at = now - step if has and now > step else 0 }
+                .home do { at = 0 }
+                .end do { at = count - 1 }
+                .enter, .kp_enter do { if has { pick.activated = true } }
+                else { }
+            }
+        }
+        if at != selected* {
+            selected* = at;
+            pick.changed = true;
+            this*.changed = true;
+            // keep it in view
+            if at? => v: {
+                top := f32.from(v) * row_h;
+                if top < m.scroll { m.scroll = top }
+                if top + row_h > m.scroll + view_h { m.scroll = top + row_h - view_h }
+            }
+        }
+    }
+    // the wheel
+    if this*.hovered_scroll == id and this*.input.wheel[1] != 0.0 {
+        m.scroll -= this*.input.wheel[1] * row_h * 3.0;
+        this*.changed = true;
+    }
+    whole := f32.from(count) * row_h;
+    if m.scroll > whole - view_h { m.scroll = whole - view_h }
+    if m.scroll < 0.0 { m.scroll = 0.0 }
+    this.remember(id, m);
+    // the rows in view, between two spacers as tall as the rows not shown
+    first := usize.from(m.scroll / row_h);
+    if first > count { first = count }
+    last := usize.from((m.scroll + view_h) / row_h) + 1;
+    if last > count { last = count }
+    bb := b;
+    bb.scroll = true;
+    bb.direction = .column;
+    bb.gap = 0.0;
+    i := this.open(id, bb);
+    this.element(i)*.interact = .scroll;
+    if first > 0 { _ = this.leaf(core.hash_u64(id, 0x746f70), .{ .width = .grow, .height = .{ .fixed = f32.from(first) * row_h } }) }
+    return .{ .id = id, .count = count, .first = first, .last = last, .row_h = row_h, .pick = pick };
+};
+
+// Opens row `r`: a click on it selects it.
+row_begin := proc(this: *mut Ui, rows: *mut Rows, r: usize, selected: *mut ?usize, padding: Insets, gap: f32) {
+    t := this*.theme;
+    id := rows*.id;
+    ri := this.open(core.hash_u64(id, u64.from(r)), .{
+        .width = .grow,
+        .height = .{ .fixed = rows*.row_h },
+        .direction = .row,
+        .align_y = .center,
+        .padding = padding,
+        .gap = gap,
+    });
+    p := this.press(ri);
+    if p.hover and this*.input.pressed[0] {
+        this*.focus = id;           // the list takes the keyboard
+        this*.focus_claimed = true;
+        this*.focus_seen = true;
+        if selected* != r {
+            selected* = r;
+            rows*.pick.changed = true;
+        }
+    }
+    e := this.element(ri);
+    if selected* == r {
+        e*.box.fill = t.selection if this*.focus == id else t.hover.mix(t.selection, 0.5);
+    } else if p.hover {
+        e*.box.fill = t.hover;
+    }
+};
+
+// Makes the room of the rows below the last in view and closes the box.
+rows_end := proc(this: *mut Ui, rows: *Rows) {
+    if rows*.last < rows*.count {
+        h := f32.from(rows*.count - rows*.last) * rows*.row_h;
+        _ = this.leaf(core.hash_u64(rows*.id, 0x626f74), .{ .width = .grow, .height = .{ .fixed = h } });
+    }
+    this.close();
+};
+
+// ---------------------------------------------------------------- tables
+
+// A column of a table.
+Column := struct {
+    name: *str,
+    width: f32 = 120.0,         // to start with; dragging the edge of its name changes it
+    grow: bool = false,         // takes the room left instead (the last column, often)
+};
+
+// How a table's rows are sorted: the program sorts them, the table shows
+// which column it is and lets the person change it.
+Sort := struct {
+    column: ?usize = null,
+    descending: bool = false,
+};
+
+MAX_COLUMNS := 32;
+
+// Rows of cells under a row of column names, in a box that scrolls; only
+// the rows in view are described: `cell(row, column)` adds a cell's content.
+// Rows select as a list's do. A click on a column's name sorts by it (a
+// second click the other way), and `sorted` says so; dragging the edge
+// right of a name makes the column wider or narrower.
+Ui.table := proc(this: *mut Self, name: *str, b: Box, columns: *[]Column, count: usize, selected: *mut ?usize, sort: *mut Sort, cell: proc(usize, usize)) -> Pick {
+    assert(columns.len <= MAX_COLUMNS);
+    t := this*.theme;
+    id := this.id_of(name);
+    row_h := this.row_height();
+    pick: Pick = .{ };
+    widths: [MAX_COLUMNS]f32 = undefined;
+    bb := b;
+    bb.direction = .column;
+    bb.gap = 0.0;
+    _ = this.open(id, bb);
+    // the names
+    header := this.open(core.hash_u64(id, 0x68656164), .{ .width = .grow, .height = .{ .fixed = row_h }, .direction = .row, .fill = t.panel });
+    this.deco(.{ .element = header, .fy = 1.0, .fw = 1.0, .py = -1.0, .ph = 1.0, .fill = t.border, .over = true });
+    for c: in columns, ci: usize in 0.. {
+        cid := core.hash_u64(id, 0x636f6c00 + u64.from(ci));
+        m := this.recall(cid);
+        if m.size == 0.0 { m.size = c*.width }
+        // the edge, before the cell: dragging it changes this frame's width
+        edge_id := core.hash_u64(cid, 0x65646765);
+        ep := this.press_id(edge_id);
+        if ep.held and !c*.grow {
+            w := this*.input.mouse[0] - m.rect.x;
+            m.size = w if w > 32.0 else 32.0;
+            this*.changed = true;
+        }
+        widths[ci] = m.size;
+        cb: Box = .{
+            .width = .grow if c*.grow else .{ .fixed = m.size },
+            .height = .grow,
+            .direction = .row,
+            .align_y = .center,
+            .padding = .{ .left = t.spacing },
+            .gap = 4.0,
+            .clip = true,
+        };
+        ce := this.open(cid, cb);
+        p := this.press(ce);
+        if p.clicked {
+            if sort*.column == ci {
+                sort*.descending = !sort*.descending;
+            } else {
+                sort*.column = ci;
+                sort*.descending = false;
+            }
+            pick.sorted = true;
+        }
+        if p.hover { this.element(ce)*.box.fill = t.hover }
+        this.heading(f"{c*.name*}");
+        if sort*.column == ci {
+            if sort*.descending { this.caption("▼") } else { this.caption("▲") }
+        }
+        this.spacer();
+        if !c*.grow {
+            ei := this.leaf(edge_id, .{ .width = .{ .fixed = 6.0 }, .height = .grow });
+            this.element(ei)*.interact = .click;
+            this.deco(.{ .element = ei, .fx = 1.0, .fh = 1.0, .px = -1.0, .py = 4.0, .pw = 1.0, .ph = -8.0, .fill = t.accent if ep.hover or ep.held else t.border });
+        }
+        this.close();
+        this.remember(cid, m);
+    }
+    this.close();
+    // the rows
+    rows := rows_begin(this, core.hash_u64(id, 0x726f7773), .{ .width = .grow, .height = .grow }, count, selected);
+    for r: in rows.first..rows.last {
+        row_begin(this, rows mut&, r, selected, .{ }, 0.0);
+        for c: in columns, ci: usize in 0.. {
+            _ = this.open(this.id_next(), .{
+                .width = .grow if c*.grow else .{ .fixed = widths[ci] },
+                .height = .grow,
+                .direction = .row,
+                .align_y = .center,
+                .padding = .{ .left = t.spacing, .right = 4.0 },
+                .gap = 4.0,
+                .clip = true,
+            });
+            cell(r, ci);
+            this.close();
+        }
+        this.close();
+    }
+    rows_end(this, rows&);
+    this.close();
+    pick.changed = rows.pick.changed;
+    pick.activated = rows.pick.activated;
+    return pick;
+};
+
+// ---------------------------------------------------------------- trees
+
+TREE_INDENT := 16.0;
+
+// A node of a tree, which opens and closes with a click (the Ui keeps
+// which are open): `body` adds what is in it, indented, while it is open.
+// True the frame it is clicked.
+Ui.tree := proc(this: *mut Self, f: Format, body: proc()) -> bool {
+    t := this*.theme;
+    (start:, len:) = this.keep_format(f);
+    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    m := this.recall(id);
+    i := this.open(id, tree_row(this));
+    p := this.press(i);
+    if p.clicked { m.open = !m.open }
+    m.keep = m.open;            // its children's memory while they hide
+    this.remember(id, m);
+    if p.hover { this.element(i)*.box.fill = t.hover }
+    arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .align_x = .center });
+    (as:, al:) = this.keep_text("▼"& if m.open else "▶"&);
+    this.set_text(arrow, as, al, .regular, t.text_dim, false);
+    label := this.leaf(this.id_next(), .{ });
+    this.set_text(label, start, len, .regular, t.text, false);
+    this.close();
+    if m.open {
+        _ = this.open(this.id_next(), .{ .width = .grow, .padding = .{ .left = TREE_INDENT }, .direction = .column });
+        body();
+        this.close();
+    }
+    return p.clicked;
+};
+
+// A leaf of a tree: true the frame it is clicked.
+Ui.tree_item := proc(this: *mut Self, f: Format, selected: bool) -> bool {
+    t := this*.theme;
+    (start:, len:) = this.keep_format(f);
+    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    i := this.open(id, tree_row(this));
+    p := this.press(i);
+    e := this.element(i);
+    if selected {
+        e*.box.fill = t.selection;
+    } else if p.hover {
+        e*.box.fill = t.hover;
+    }
+    _ = this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 } });
+    label := this.leaf(this.id_next(), .{ });
+    this.set_text(label, start, len, .regular, t.text, false);
+    this.close();
+    return p.clicked;
+};
+
+tree_row := proc(this: *mut Ui) -> Box {
+    return .{
+        .width = .grow,
+        .height = .{ .fixed = this.row_height() },
+        .direction = .row,
+        .align_y = .center,
+        .padding = .{ .left = 4.0, .right = this*.theme.spacing },
+        .gap = 6.0,
+        .radius = 4.0,
+    };
+};
+
+// ---------------------------------------------------------------- menus
+
+// A bar of menus (`menu`) across its box.
+Ui.menu_bar := proc(this: *mut Self, body: proc()) {
+    t := this*.theme;
+    i := this.open(this.id_next(), .{ .width = .grow, .direction = .row, .padding = Insets.xy(4.0, 3.0), .gap = 2.0, .fill = t.panel });
+    this.deco(.{ .element = i, .fy = 1.0, .fw = 1.0, .py = -1.0, .ph = 1.0, .fill = t.border, .over = true });
+    body();
+    this.close();
+};
+
+// A menu. In a menu bar, its title opens it below (and, while a menu of the
+// bar is open, pointing at another title opens that one); in a menu, an
+// item that opens it to the side when pointed at or clicked. `body` adds its items
+// (`menu_item`, `menu`, `separator`) while it is open.
+Ui.menu := proc(this: *mut Self, f: Format, body: proc()) {
+    t := this*.theme;
+    depth := this*.popup_depth;
+    (start:, len:) = this.keep_format(f);
+    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    open := this.popup_is_open(depth, id);
+    if depth == 0 {
+        i := this.open(id, .{ .padding = Insets.xy(10.0, 4.0), .radius = 4.0, .align_y = .center });
+        p := this.press(i);
+        if p.hover and this*.input.pressed[0] {
+            if open {
+                this.close_popups(0);
+                this*.popup_claimed = true;
+                open = false;
+            } else {
+                this.open_popup(0, id);
+                open = true;
+            }
+        } else if p.hover and !open and this*.popups.elems.len > 0 and this*.input.moved {
+            this.open_popup(0, id);
+            open = true;
+        }
+        this.element(i)*.box.fill = t.selection if open else t.hover if p.hover else types.CLEAR;
+        this.set_text(i, start, len, .regular, t.text, false);
+    } else {
+        i := this.open(id, menu_row(this));
+        p := this.press(i);
+        // pointing at it opens it (not when the pointer stays: Escape closed it)
+        if p.hover and !open and (this*.input.moved or this*.input.pressed[0]) {
+            this.open_popup(depth, id);
+            open = true;
+        }
+        if open or p.hover { this.element(i)*.box.fill = t.selection }
+        label := this.leaf(this.id_next(), .{ });
+        this.set_text(label, start, len, .regular, t.text, false);
+        this.spacer();
+        this.caption("›");
+    }
+    if open {
+        place: types.Float = .{ .fy = 1.0, .y = 2.0 };
+        if depth > 0 { place = .{ .fx = 1.0, .x = 2.0, .y = -5.0 } }
+        popup_box(this, id, place, body);
+    }
+    this.close();
+};
+
+// What the pop-up `id` holds: a column above the rest.
+popup_box := proc(this: *mut Ui, id: u64, place: types.Float, body: proc()) {
+    t := this*.theme;
+    old := this*.popup_depth;
+    old_popup := this*.popup;
+    this*.popup_depth = old + 1;
+    this*.popup = id;                   // (the box is in the pop-up too)
+    _ = this.open(this.id_next(), .{
+        .float = place,
+        .direction = .column,
+        .min_width = 180.0,
+        .padding = Insets.all(4.0),
+        .fill = t.panel,
+        .radius = t.radius,
+        .border = 1.0,
+        .border_color = t.border,
+    });
+    body();
+    this*.popup_depth = old;
+    this*.popup = old_popup;
+    this.close();
+};
+
+menu_row := proc(this: *mut Ui) -> Box {
+    return .{
+        .width = .grow,
+        .height = .{ .fixed = this.row_height() },
+        .direction = .row,
+        .align_y = .center,
+        .padding = Insets.xy(10.0, 0.0),
+        .gap = 24.0,
+        .radius = 4.0,
+    };
+};
+
+// An item of a menu: true when it is clicked (the menus close then).
+// `shortcut` is shown on its right ("Ctrl+S"; the program handles the
+// keys itself).
+Ui.menu_item := proc(this: *mut Self, f: Format, shortcut: *str = ""&) -> bool {
+    t := this*.theme;
+    depth := this*.popup_depth;
+    (start:, len:) = this.keep_format(f);
+    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    i := this.open(id, menu_row(this));
+    p := this.press(i);
+    if p.hover {
+        this.close_popups(depth);       // a submenu open beside it closes
+        this.element(i)*.box.fill = t.selection;
+    }
+    label := this.leaf(this.id_next(), .{ });
+    this.set_text(label, start, len, .regular, t.text, false);
+    if shortcut.len > 0 {
+        this.spacer();
+        this.caption(f"{shortcut*}");
+    }
+    this.close();
+    if p.clicked {
+        this.close_popups(0);
+        return true;
+    }
+    return false;
+};
+
+// A menu that opens where the right button is pressed over the open box
+// (the innermost one with a context menu): `body` adds its items.
+Ui.context_menu := proc(this: *mut Self, body: proc()) {
+    owner := this.element(this.top());
+    owner*.context = true;
+    id := core.hash_u64(owner*.id, 0x636f6e74657874);
+    depth := this*.popup_depth;
+    m := this.recall(id);
+    if this*.context_target == owner*.id and this*.input.pressed[2] {
+        this.open_popup(depth, id);
+        m.point = this*.input.mouse;
+    }
+    if this.popup_is_open(depth, id) {
+        this.remember(id, m);
+        popup_box(this, id, .{ .window = true, .x = m.point[0], .y = m.point[1] }, body);
+    }
+};
+
+// ---------------------------------------------------------------- tabs
+
+// A row of tabs named `names`: the one at `current` is shown picked; a
+// click picks another (true then).
+Ui.tabs := proc(this: *mut Self, name: *str, names: *[]*str, current: *mut usize) -> bool {
+    t := this*.theme;
+    id := this.id_of(name);
+    changed := false;
+    bar := this.open(id, .{ .width = .grow, .direction = .row, .padding = .{ .left = 6.0 }, .gap = 2.0, .fill = t.panel });
+    this.deco(.{ .element = bar, .fy = 1.0, .fw = 1.0, .py = -1.0, .ph = 1.0, .fill = t.border });
+    for n: in names, i: usize in 0.. {
+        ti := this.open(core.hash_u64(id, u64.from(i)), .{ .padding = Insets.xy(14.0, 7.0), .align_x = .center });
+        p := this.press(ti);
+        if p.hover and this*.input.pressed[0] and current* != i {
+            current* = i;
+            changed = true;
+            this*.changed = true;
+        }
+        on := current* == i;
+        if on {
+            this.deco(.{ .element = ti, .fy = 1.0, .fw = 1.0, .py = -2.0, .ph = 2.0, .fill = t.accent, .over = true });
+        } else if p.hover {
+            this.element(ti)*.box.fill = t.hover;
+        }
+        (start:, len:) = this.keep_text(n*);
+        this.set_text(ti, start, len, .bold if on else .regular, t.text if on or p.hover else t.text_dim, false);
+        this.close();
+    }
+    this.close();
+    return changed;
+};

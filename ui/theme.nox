@@ -1,0 +1,106 @@
+// How widgets look: named colours and sizes, and a style per widget kind.
+// A program changes a copy (`theme.accent = ui.rgb(0x...)`) and gives it to
+// the Ui; nothing is looked up by name at run time.
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+Color := types.Color;
+rgb := types.rgb;
+Insets := types.Insets;
+
+export {
+    Theme,
+    ButtonStyle,
+}
+
+// A clickable box with a label, in each of its states.
+ButtonStyle := struct {
+    fill: Color,
+    hover: Color,
+    press: Color,
+    text: Color,
+    border: Color,
+    radius: f32 = 6.0,
+    padding: Insets = .{ .left = 14.0, .top = 7.0, .right = 14.0, .bottom = 7.0 },
+};
+
+Theme := struct {
+    background: Color,      // the window
+    panel: Color,           // boxes on the background
+    text: Color,
+    text_dim: Color,        // hints, disabled text
+    accent: Color,          // what is selected, on, or in focus
+    on_accent: Color,       // text over the accent
+    selection: Color,       // behind selected text, a selected row
+    hover: Color,           // behind a row under the pointer
+    border: Color,
+    field: Color,           // inside text fields, tracks
+    danger: Color,
+    button: ButtonStyle,
+    primary: ButtonStyle,   // the button that does the main thing
+    radius: f32 = 6.0,
+    spacing: f32 = 8.0,     // the usual gap between widgets
+    scrollbar: f32 = 6.0,   // its width
+};
+
+Theme.dark := proc() -> Self {
+    accent := rgb(0x5b8def);
+    return .{
+        .background = rgb(0x16181d),
+        .panel = rgb(0x1f2229),
+        .text = rgb(0xe6e8ee),
+        .text_dim = rgb(0x8b91a0),
+        .accent = accent,
+        .on_accent = rgb(0xffffff),
+        .selection = rgb(0x2d4a7c),
+        .hover = rgb(0x2a2e37),
+        .border = rgb(0x343945),
+        .field = rgb(0x111318),
+        .danger = rgb(0xe5534b),
+        .button = .{
+            .fill = rgb(0x2b2f38),
+            .hover = rgb(0x353a45),
+            .press = rgb(0x23262e),
+            .text = rgb(0xe6e8ee),
+            .border = rgb(0x3d4350),
+        },
+        .primary = .{
+            .fill = accent,
+            .hover = rgb(0x729df2),
+            .press = rgb(0x4a7bd9),
+            .text = rgb(0xffffff),
+            .border = accent,
+        },
+    };
+};
+
+Theme.light := proc() -> Self {
+    accent := rgb(0x2f6fdf);
+    return .{
+        .background = rgb(0xf4f5f7),
+        .panel = rgb(0xffffff),
+        .text = rgb(0x1c1f26),
+        .text_dim = rgb(0x6a7080),
+        .accent = accent,
+        .on_accent = rgb(0xffffff),
+        .selection = rgb(0xc5d8fa),
+        .hover = rgb(0xe9ecf1),
+        .border = rgb(0xd3d7df),
+        .field = rgb(0xffffff),
+        .danger = rgb(0xd1242f),
+        .button = .{
+            .fill = rgb(0xffffff),
+            .hover = rgb(0xeef0f4),
+            .press = rgb(0xe2e5eb),
+            .text = rgb(0x1c1f26),
+            .border = rgb(0xc9ced8),
+        },
+        .primary = .{
+            .fill = accent,
+            .hover = rgb(0x4580e6),
+            .press = rgb(0x2560c8),
+            .text = rgb(0xffffff),
+            .border = accent,
+        },
+    };
+};

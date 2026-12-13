@@ -1,0 +1,536 @@
+// The widgets: methods of Ui, each adding elements to the open box. The
+// ones that answer (a click, a change) return it: `if u.button("Save") { ... }`.
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+theme_mod := import("theme.nox");
+
+Ui := core.Ui;
+Box := types.Box;
+Color := types.Color;
+Insets := types.Insets;
+Font := types.Font;
+ButtonStyle := theme_mod.ButtonStyle;
+
+export {
+    Ui,
+    Press,
+}
+
+// ---------------------------------------------------------------- boxes
+
+// A box of children: `u.box(.{ .padding = .all(8.0) }, proc() { ... })`.
+Ui.box := proc(this: *mut Self, b: Box, body: proc()) {
+    _ = this.open(this.id_next(), b);
+    body();
+    this.close();
+};
+
+// Children left to right.
+Ui.row := proc(this: *mut Self, b: Box, body: proc()) {
+    bb := b;
+    bb.direction = .row;
+    this.box(bb, body);
+};
+
+// Children top to bottom.
+Ui.column := proc(this: *mut Self, b: Box, body: proc()) {
+    bb := b;
+    bb.direction = .column;
+    this.box(bb, body);
+};
+
+// Children on top of each other.
+Ui.layers := proc(this: *mut Self, b: Box, body: proc()) {
+    bb := b;
+    bb.direction = .stack;
+    this.box(bb, body);
+};
+
+// A column on the theme's panel colour, with padding and gaps.
+Ui.panel := proc(this: *mut Self, b: Box, body: proc()) {
+    t := this*.theme;
+    bb := b;
+    bb.direction = .column;
+    bb.fill = t.panel;
+    bb.radius = t.radius + 2.0;
+    bb.border = 1.0;
+    bb.border_color = t.border;
+    if bb.padding.left == 0.0 and bb.padding.top == 0.0 { bb.padding = Insets.all(t.spacing * 2.0) }
+    if bb.gap == 0.0 { bb.gap = t.spacing }
+    this.box(bb, body);
+};
+
+// Ids under `key` differ from the same widgets elsewhere: for widgets made
+// in a loop, `u.scope(i, proc() { ... })`.
+Ui.scope := proc(this: *mut Self, key: u64, body: proc()) {
+    old := this*.salt;
+    this*.salt = core.hash_u64(old, key);
+    body();
+    this*.salt = old;
+};
+
+// Empty room that grows along its box's direction (pushes what follows to the end).
+Ui.spacer := proc(this: *mut Self) {
+    parent := this.element(this.top());
+    b: Box = .{ };
+    switch parent*.box.direction {
+        .row do { b.width = .grow }
+        .column do { b.height = .grow }
+        .stack do { }
+    }
+    _ = this.leaf(this.id_next(), b);
+};
+
+// A line across its box (in a menu, with room above and below).
+Ui.separator := proc(this: *mut Self) {
+    if this*.popup_depth > 0 {
+        _ = this.open(this.id_next(), .{ .width = .grow, .padding = Insets.xy(6.0, 4.0) });
+        _ = this.leaf(this.id_next(), .{ .width = .grow, .height = .{ .fixed = 1.0 }, .fill = this*.theme.border });
+        this.close();
+        return;
+    }
+    parent := this.element(this.top());
+    b: Box = .{ .fill = this*.theme.border };
+    if parent*.box.direction == .row {
+        b.width = .{ .fixed = 1.0 };
+        b.height = .grow;
+    } else {
+        b.width = .grow;
+        b.height = .{ .fixed = 1.0 };
+    }
+    _ = this.leaf(this.id_next(), b);
+};
+
+// ---------------------------------------------------------------- text
+
+text_leaf := proc(this: *mut Ui, f: Format, font: Font, color: Color, b: Box, wrap: bool) -> u32 {
+    (start:, len:) = this.keep_format(f);
+    i := this.leaf(this.id_next(), b);
+    this.set_text(i, start, len, font, color, wrap);
+    return i;
+};
+
+// One line of text: `u.label(f"{n} files")`.
+Ui.label := proc(this: *mut Self, f: Format) {
+    _ = text_leaf(this, f, .regular, this*.theme.text, .{ }, false);
+};
+
+// A label in a colour of its own.
+Ui.label_colored := proc(this: *mut Self, f: Format, color: Color) {
+    _ = text_leaf(this, f, .regular, color, .{ }, false);
+};
+
+// Quieter text: hints, captions.
+Ui.caption := proc(this: *mut Self, f: Format) {
+    _ = text_leaf(this, f, .regular, this*.theme.text_dim, .{ }, false);
+};
+
+Ui.heading := proc(this: *mut Self, f: Format) {
+    _ = text_leaf(this, f, .bold, this*.theme.text, .{ }, false);
+};
+
+// Text that wraps to the width of its box.
+Ui.paragraph := proc(this: *mut Self, f: Format) {
+    _ = text_leaf(this, f, .regular, this*.theme.text, .{ .width = .grow }, true);
+};
+
+// ---------------------------------------------------------------- clicks
+
+// How the pointer is treating a clickable element this frame.
+Press := struct {
+    hover: bool,            // over it
+    held: bool,             // pressed on it and not released yet
+    clicked: bool,          // pressed and released on it
+};
+
+// Makes element `i` clickable and says what the pointer did to it.
+Ui.press := proc(this: *mut Self, i: u32) -> Press {
+    e := this.element(i);
+    e*.interact = .click;
+    id := e*.id;
+    hover := this*.hovered == id;
+    input := this*.input&;
+    if hover and input*.pressed[0] {
+        this*.active = id;
+    }
+    held := this*.active == id and (input*.down[0] or input*.pressed[0]);
+    clicked := this*.active == id and input*.released[0] and hover;
+    if clicked { this*.changed = true }
+    return .{ .hover = hover, .held = held, .clicked = clicked };
+};
+
+// Makes element `i` take the keyboard focus when clicked or tabbed to;
+// says whether it has it.
+Ui.focusable := proc(this: *mut Self, i: u32, p: Press) -> bool {
+    id := this.element(i)*.id;
+    oom(this*.focusables mut&.append(this*.a, id));
+    if this*.input.pressed[0] and p.hover {
+        this*.focus = id;
+        this*.focus_claimed = true;
+    }
+    if this*.focus == id {
+        this*.focus_seen = true;
+        return true;
+    }
+    return false;
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("nox-ui: out of memory") }
+};
+
+// ---------------------------------------------------------------- buttons
+
+// A button; true the frame it is clicked.
+Ui.button := proc(this: *mut Self, f: Format) -> bool {
+    return this.button_styled(f, this*.theme.button);
+};
+
+// The button that does the main thing, in the accent colour.
+Ui.button_primary := proc(this: *mut Self, f: Format) -> bool {
+    return this.button_styled(f, this*.theme.primary);
+};
+
+Ui.button_styled := proc(this: *mut Self, f: Format, style: ButtonStyle) -> bool {
+    (start:, len:) = this.keep_format(f);
+    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    i := this.leaf(id, .{
+        .padding = style.padding,
+        .radius = style.radius,
+        .border = 1.0,
+        .border_color = style.border,
+        .align_x = .center,
+        .align_y = .center,
+    });
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    e := this.element(i);
+    e*.box.fill = style.press if p.held else style.hover if p.hover else style.fill;
+    if focused { e*.box.border_color = this*.theme.accent }
+    this.set_text(i, start, len, .bold, style.text, false);
+    return p.clicked or focused and (this*.input&.key(.enter) or this*.input&.key(.space));
+};
+
+// ---------------------------------------------------------------- checkbox
+
+// A box that is ticked or not, and its label; true when it changed.
+Ui.checkbox := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
+    t := this*.theme;
+    (start:, len:) = this.keep_format(f);
+    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    row := this.open(id, .{ .direction = .row, .gap = 8.0, .align_y = .center });
+    p := this.press(row);
+    focused := this.focusable(row, p);
+    toggled := p.clicked or focused and this*.input&.key(.space);
+    if toggled { value* = !value* }
+    on := value*;
+    mark := this.leaf(this.id_next(), .{
+        .width = .{ .fixed = 18.0 },
+        .height = .{ .fixed = 18.0 },
+        .radius = 4.0,
+        .fill = t.accent if on else t.field,
+        .border = 1.0,
+        .border_color = t.accent if on or focused else t.text_dim if p.hover else t.border,
+    });
+    if on {
+        this.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -4.0, .py = -4.0, .pw = 8.0, .ph = 8.0, .fill = t.on_accent, .radius = 2.0 });
+    }
+    label := this.leaf(this.id_next(), .{ });
+    this.set_text(label, start, len, .regular, t.text, false);
+    this.close();
+    return toggled;
+};
+
+// ---------------------------------------------------------------- slider
+
+// A value from `lo` to `hi`, set by dragging; true when it changed.
+Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32) -> bool {
+    t := this*.theme;
+    id := this.id_of(name);
+    m := this.recall(id);
+    i := this.leaf(id, .{ .width = .grow, .min_width = 80.0, .height = .{ .fixed = 20.0 } });
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    old := value*;
+    if p.held and m.rect.w > 16.0 {
+        k := (this*.input.mouse[0] - m.rect.x - 8.0) / (m.rect.w - 16.0);
+        value* = lo + (hi - lo) * clamp01(k);
+    }
+    if focused {
+        step := (hi - lo) / 20.0;
+        if this*.input&.key(.left) { value* = value* - step }
+        if this*.input&.key(.right) { value* = value* + step }
+    }
+    if value* < lo { value* = lo }
+    if value* > hi { value* = hi }
+    this.remember(id, m);
+    k := (value* - lo) / (hi - lo) if hi > lo else 0.0;
+    this.deco(.{ .element = i, .fy = 0.5, .fw = 1.0, .px = 8.0, .py = -2.0, .pw = -16.0, .ph = 4.0, .fill = t.border, .radius = 2.0 });
+    this.deco(.{ .element = i, .fy = 0.5, .fw = k, .px = 8.0, .py = -2.0, .pw = -16.0 * k, .ph = 4.0, .fill = t.accent, .radius = 2.0 });
+    knob := t.on_accent if p.held or p.hover else t.text;
+    this.deco(.{
+        .element = i, .fx = k, .fy = 0.5, .px = -16.0 * k, .py = -8.0, .pw = 16.0, .ph = 16.0,
+        .fill = knob, .radius = 8.0, .border = 2.0 if focused else 1.0, .border_color = t.accent if focused or p.held else t.border,
+    });
+    return value* != old;
+};
+
+clamp01 := proc(k: f32) -> f32 {
+    if k < 0.0 { return 0.0 }
+    if k > 1.0 { return 1.0 }
+    return k;
+};
+
+// ---------------------------------------------------------------- text field
+
+// One line of text to edit; true when Enter is pressed in it. Click or
+// Tab into it; the arrows, Home and End move (with Shift they select, with
+// Ctrl by words); Ctrl+A selects all; Ctrl+C, Ctrl+X, Ctrl+V copy, cut and
+// paste through `Ui.clipboard`.
+Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
+    t := this*.theme;
+    id := this.id_of(name);
+    m := this.recall(id);
+    font := this*.fonts&.get(.regular);
+    pad := Insets.xy(8.0, 6.0);
+    i := this.leaf(id, .{
+        .width = .grow,
+        .min_width = 60.0,
+        .height = .{ .fixed = font*.line_height + pad.top + pad.bottom },
+        .padding = pad,
+        .fill = t.field,
+        .radius = t.radius,
+        .border = 1.0,
+        .border_color = t.border,
+        .align_y = .center,
+        .clip = true,
+    });
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    entered := false;
+    if m.cursor > s.len() { m.cursor = s.len() }
+    if m.anchor > s.len() { m.anchor = s.len() }
+    mouse_x := this*.input.mouse[0] - m.rect.x - pad.left + m.text_scroll;
+    if p.hover and this*.input.pressed[0] {
+        // the cursor goes to the character boundary nearest the click
+        m.cursor = nearest_boundary(font, s.as_str(), mouse_x);
+        if !this*.input.mods.shift { m.anchor = m.cursor }
+    } else if p.held {
+        m.cursor = nearest_boundary(font, s.as_str(), mouse_x);     // dragged: selects
+    } else if focused and !m.had_focus {
+        m.anchor = 0;       // tabbed to: all of it selected
+        m.cursor = s.len();
+    }
+    m.had_focus = focused;
+    if focused {
+        a := this*.a;
+        for c: in this*.input.chars&[0..this*.input.nchars] {
+            if c* >= 32 and c* != 127 {
+                buffer: [4]u8;
+                if std.unicode.utf8_encode(c*, buffer mut&).ok => n: {
+                    insert_text(a, s, m mut&, buffer&[0..n]);
+                }
+            }
+        }
+        for k: in this*.input.keys&[0..this*.input.nkeys] {
+            text := s.as_str();
+            shift := k*.mods.shift;
+            by_word := k*.mods.ctrl;
+            command := k*.mods.ctrl;        // Cmd on macOS, once media has it
+            lo := m.anchor if m.anchor < m.cursor else m.cursor;
+            hi := m.anchor if m.anchor > m.cursor else m.cursor;
+            switch k*.key {
+                .backspace do {
+                    if lo == hi and lo > 0 {
+                        lo = word_before(text, lo) if by_word else previous_boundary(text, lo);
+                    }
+                    s.remove_range(lo, hi);
+                    m.cursor = lo;
+                    m.anchor = lo;
+                }
+                .delete do {
+                    if lo == hi and hi < text.len {
+                        hi = word_after(text, hi) if by_word else next_boundary(text, hi);
+                    }
+                    s.remove_range(lo, hi);
+                    m.cursor = lo;
+                    m.anchor = lo;
+                }
+                .left do {
+                    if lo != hi and !shift {
+                        m.cursor = lo;
+                    } else if m.cursor > 0 {
+                        m.cursor = word_before(text, m.cursor) if by_word else previous_boundary(text, m.cursor);
+                    }
+                    if !shift { m.anchor = m.cursor }
+                }
+                .right do {
+                    if lo != hi and !shift {
+                        m.cursor = hi;
+                    } else if m.cursor < text.len {
+                        m.cursor = word_after(text, m.cursor) if by_word else next_boundary(text, m.cursor);
+                    }
+                    if !shift { m.anchor = m.cursor }
+                }
+                .home do {
+                    m.cursor = 0;
+                    if !shift { m.anchor = 0 }
+                }
+                .end do {
+                    m.cursor = text.len;
+                    if !shift { m.anchor = text.len }
+                }
+                .a do {
+                    if command {
+                        m.anchor = 0;
+                        m.cursor = text.len;
+                    }
+                }
+                .c do {
+                    if command and lo != hi { this.copy(text[lo..hi]) }
+                }
+                .x do {
+                    if command and lo != hi {
+                        this.copy(text[lo..hi]);
+                        s.remove_range(lo, hi);
+                        m.cursor = lo;
+                        m.anchor = lo;
+                    }
+                }
+                .v do {
+                    if command {
+                        if this.paste()? => got: { insert_text(a, s, m mut&, got) }
+                    }
+                }
+                .enter do { entered = true }
+                .kp_enter do { entered = true }
+                else { }
+            }
+        }
+    }
+    // keep the cursor in view
+    text := s.as_str();
+    cursor_x := font.measure(text[0..m.cursor]);
+    inner := m.rect.w - pad.left - pad.right - 2.0;
+    if inner > 0.0 {
+        if cursor_x - m.text_scroll > inner { m.text_scroll = cursor_x - inner }
+        if cursor_x < m.text_scroll { m.text_scroll = cursor_x }
+        whole := font.measure(text);
+        if whole - m.text_scroll < inner and m.text_scroll > 0.0 {
+            m.text_scroll = whole - inner if whole > inner else 0.0;
+        }
+    }
+    this.remember(id, m);
+    (start:, len:) = this.keep_text(text);
+    this.set_text(i, start, len, .regular, t.text, false);
+    e := this.element(i);
+    e*.text.dx = m.text_scroll + 0.0001;     // never 0: the text is cut at the field's edge
+    if focused {
+        e*.box.border_color = t.accent;
+        if m.anchor != m.cursor {
+            anchor_x := font.measure(text[0..m.anchor]);
+            left := anchor_x if anchor_x < cursor_x else cursor_x;
+            right := anchor_x if anchor_x > cursor_x else cursor_x;
+            this.deco(.{ .element = i, .px = pad.left + left - m.text_scroll, .py = 4.0, .pw = right - left, .fh = 1.0, .ph = -8.0, .fill = t.selection });
+        }
+        this.deco(.{ .element = i, .px = pad.left + cursor_x - m.text_scroll, .py = 5.0, .pw = 1.0, .fh = 1.0, .ph = -10.0, .fill = t.text, .over = true });
+    } else if p.hover {
+        e*.box.border_color = t.text_dim;
+    }
+    return entered;
+};
+
+// Replaces the selection with `text`, one line: line breaks and tabs become
+// spaces, other control characters go.
+insert_text := proc(a: Allocator, s: *mut String, m: *mut core.Memory, text: *[]u8) {
+    lo := m*.anchor if m*.anchor < m*.cursor else m*.cursor;
+    hi := m*.anchor if m*.anchor > m*.cursor else m*.cursor;
+    s.remove_range(lo, hi);
+    at := lo;
+    from: usize = 0;
+    for b: in text, i: usize in 0.. {
+        if b* < 32 or b* == 127 {
+            if i > from {
+                oom(s.insert(a, at, text[from..i]));
+                at += i - from;
+            }
+            if b* == 10 or b* == 9 {
+                oom(s.insert(a, at, " "&));
+                at += 1;
+            }
+            from = i + 1;
+        }
+    }
+    if text.len > from {
+        oom(s.insert(a, at, text[from..text.len]));
+        at += text.len - from;
+    }
+    m*.cursor = at;
+    m*.anchor = at;
+};
+
+previous_boundary := proc(text: *[]u8, at: usize) -> usize {
+    i := at - 1;
+    while i > 0 and text[i]* & 0xc0 == 0x80 { i -= 1 }
+    return i;
+};
+
+next_boundary := proc(text: *[]u8, at: usize) -> usize {
+    i := at + 1;
+    while i < text.len and text[i]* & 0xc0 == 0x80 { i += 1 }
+    return i;
+};
+
+// Where the word before `at` starts (spaces before it skipped).
+word_before := proc(text: *[]u8, at: usize) -> usize {
+    i := at;
+    while i > 0 and text[i - 1]* == 32 { i -= 1 }
+    while i > 0 and text[i - 1]* != 32 { i -= 1 }
+    return i;
+};
+
+// Where the word after `at` ends (spaces before it skipped).
+word_after := proc(text: *[]u8, at: usize) -> usize {
+    i := at;
+    while i < text.len and text[i]* == 32 { i += 1 }
+    while i < text.len and text[i]* != 32 { i += 1 }
+    return i;
+};
+
+nearest_boundary := proc(font: *import("font.nox").Face, text: *[]u8, x: f32) -> usize {
+    before: f32 = 0.0;
+    i: usize = 0;
+    while i < text.len {
+        (_, n:) = import("font.nox").decode_utf8(text, i);
+        after := font.measure(text[0..i + n]);
+        if x < (before + after) / 2.0 { return i }
+        before = after;
+        i += n;
+    }
+    return text.len;
+};
+
+// ---------------------------------------------------------------- scrolling
+
+// A box whose children scroll up and down with the wheel.
+Ui.scroll := proc(this: *mut Self, name: *str, b: Box, body: proc()) {
+    id := this.id_of(name);
+    m := this.recall(id);
+    if this*.hovered_scroll == id and this*.input.wheel[1] != 0.0 {
+        m.scroll -= this*.input.wheel[1] * 48.0;
+        this*.changed = true;
+    }
+    most := m.content - m.rect.h;
+    if m.scroll > most { m.scroll = most }
+    if m.scroll < 0.0 { m.scroll = 0.0 }
+    this.remember(id, m);
+    bb := b;
+    bb.scroll = true;
+    bb.direction = .column;
+    i := this.open(id, bb);
+    this.element(i)*.interact = .scroll;
+    body();
+    this.close();
+};

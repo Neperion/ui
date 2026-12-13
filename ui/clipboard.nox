@@ -1,0 +1,30 @@
+// The system clipboard of a `media.Window`, for `Ui.clipboard`:
+//
+//     u.clipboard = ui.Clipboard.window(win mut&);
+//
+// The window must stay where it is while the Ui uses it.
+std := import("std.nox");
+using std.prelude;
+media := import("../../media/media.nox");
+core := import("core.nox");
+
+Clipboard := core.Clipboard;
+
+export {
+    Clipboard,
+}
+
+Clipboard.window := proc(win: *mut media.Window) -> Clipboard {
+    return .{ .ctx = usize.from(win), .set = window_set&, .get = window_get& };
+};
+
+window_set := proc(ctx: usize, text: *[]u8) {
+    _ = (*mut media.Window).from(ctx).set_clipboard(text);
+};
+
+window_get := proc(ctx: usize, a: Allocator) -> ?*mut []u8 {
+    if (*mut media.Window).from(ctx).clipboard(a).ok => got: {
+        return got;
+    }
+    return null;
+};

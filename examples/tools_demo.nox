@@ -1,0 +1,167 @@
+// A tool's UI, shared by examples/tools.nox (in a window) and the tests:
+// menus, a file tree, a table of symbols and a log, in panes split by bars
+// to drag, and a status line.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+
+export {
+    Tools,
+    ROWS,
+    LOG_LINES,
+    name_of,
+    line_of,
+}
+
+NAMES := ["begin"&, "end"&, "layout"&, "draw"&, "open"&, "close"&, "leaf"&, "press"&, "focusable"&, "recall"&, "remember"&, "measure"&, "glyph"&, "render"&, "split"&, "list"&, "table"&, "tree"&, "menu"&, "paste"&];
+FILES := ["core.nox"&, "widgets.nox"&, "tools.nox"&, "font.nox"&, "render_cpu.nox"&, "render_gpu.nox"&, "theme.nox"&, "types.nox"&, "clipboard.nox"&, "ui.nox"&];
+KINDS := ["proc"&, "method"&, "struct"&, "const"&];
+
+ROWS := 200;                    // NAMES.len * FILES.len
+LOG_LINES := 5000;
+
+name_of := proc(i: usize) -> *str { return NAMES[i % NAMES.len] };
+file_of := proc(i: usize) -> *str { return FILES[i / NAMES.len] };
+kind_of := proc(i: usize) -> *str { return KINDS[(i * 7) % KINDS.len] };
+line_of := proc(i: usize) -> usize { return (i * 37) % 900 + 1 };
+
+Tools := struct {
+    order: [ROWS]u16 = undefined,   // the table's rows, sorted
+    sort: ui.Sort = .{ },
+    symbol: ?usize = null,          // the selected row (a place in `order`)
+    file: usize = 0,                // the file picked in the tree
+    log_line: ?usize = null,
+    light: bool = false,
+    status: [96]u8 = undefined,
+    status_len: usize = 0,
+    started: bool = false,
+};
+
+Tools.say := proc(this: *mut Self, text: *str) {
+    n := text.len if text.len < this*.status.len else this*.status.len;
+    for b: in text[0..n], i: usize in 0.. { this*.status[i] = b* }
+    this*.status_len = n;
+};
+
+Tools.sort_rows := proc(this: *mut Self) {
+    s := this*.sort;
+    std.sort.sort_by(this*.order mut&[..], proc(a: u16, b: u16) -> bool {
+        x := usize.from(a);
+        y := usize.from(b);
+        before := x < y;
+        if s.column? => c: {
+            switch c {
+                0 do { before = name_of(x).order(name_of(y)) == .less or name_of(x).eq(name_of(y)) and x < y }
+                1 do { before = file_of(x).order(file_of(y)) == .less or file_of(x).eq(file_of(y)) and x < y }
+                2 do { before = line_of(x) < line_of(y) or line_of(x) == line_of(y) and x < y }
+                else { }
+            }
+        }
+        return before;
+    });
+    if s.descending { this*.order mut&[..].reverse() }
+};
+
+// The whole UI, described from the state.
+Tools.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    if !this*.started {
+        for o: in this*.order mut&, i: u16 in 0.. { o* = i }
+        this.say("Ready"&);
+        this*.started = true;
+    }
+    u.column(.{ .width = .grow, .height = .grow }, proc() {
+        u.menu_bar(proc() {
+            u.menu("File", proc() {
+                if u.menu_item("New", "Ctrl+N"&) { this.say("New file"&) }
+                if u.menu_item("Open…", "Ctrl+O"&) { this.say("Open a file"&) }
+                u.menu("Open recent", proc() {
+                    if u.menu_item("notes.md") { this.say("Opened notes.md"&) }
+                    if u.menu_item("todo.md") { this.say("Opened todo.md"&) }
+                });
+                if u.menu_item("Save", "Ctrl+S"&) { this.say("Saved"&) }
+                u.separator();
+                if u.menu_item("Quit", "Ctrl+Q"&) { this.say("Quit"&) }
+            });
+            u.menu("Edit", proc() {
+                if u.menu_item("Undo", "Ctrl+Z"&) { this.say("Undo"&) }
+                if u.menu_item("Redo", "Ctrl+Shift+Z"&) { this.say("Redo"&) }
+                u.separator();
+                if u.menu_item("Copy", "Ctrl+C"&) { this.say("Copy"&) }
+                if u.menu_item("Paste", "Ctrl+V"&) { this.say("Paste"&) }
+            });
+            u.menu("View", proc() {
+                if u.menu_item("Light theme") {
+                    this*.light = true;
+                    u*.theme = ui.Theme.light();
+                }
+                if u.menu_item("Dark theme") {
+                    this*.light = false;
+                    u*.theme = ui.Theme.dark();
+                }
+            });
+        });
+        u.split("files"&, .row, 200.0, proc() {
+            u.scroll("tree"&, .{ .width = .grow, .height = .grow, .padding = ui.Insets.all(4.0) }, proc() {
+                _ = u.tree("nox-ui", proc() {
+                    _ = u.tree("ui", proc() {
+                        for f: in FILES&[0..FILES.len - 1], i: usize in 0.. {
+                            if u.tree_item(f"{f**}", this*.file == i) {
+                                this*.file = i;
+                                this.say(f*);
+                            }
+                        }
+                    });
+                    _ = u.tree("examples", proc() {
+                        _ = u.tree_item("demo.nox", false);
+                        _ = u.tree_item("tools.nox", false);
+                    });
+                    if u.tree_item("ui.nox", this*.file == FILES.len - 1) {
+                        this*.file = FILES.len - 1;
+                        this.say("ui.nox"&);
+                    }
+                });
+            });
+        }, proc() {
+            u.split("output"&, .column, 260.0, proc() {
+                columns := [
+                    ui.Column{ .name = "Name"&, .width = 140.0 },
+                    ui.Column{ .name = "File"&, .width = 140.0 },
+                    ui.Column{ .name = "Line"&, .width = 70.0 },
+                    ui.Column{ .name = "Kind"&, .grow = true },
+                ];
+                got := u.table("symbols"&, .{ .width = .grow, .height = .grow }, columns&[..], ROWS, this*.symbol mut&, this*.sort mut&, proc(r: usize, c: usize) {
+                    i := usize.from(this*.order[r]);
+                    switch c {
+                        0 do { u.label(f"{name_of(i)*}") }
+                        1 do { u.caption(f"{file_of(i)*}") }
+                        2 do { u.label(f"{line_of(i)}") }
+                        else { u.caption(f"{kind_of(i)*}") }
+                    }
+                });
+                if got.sorted { this.sort_rows() }
+                if got.activated {
+                    if this*.symbol? => r: { this.say(name_of(usize.from(this*.order[r]))) }
+                }
+                u.context_menu(proc() {
+                    if u.menu_item("Copy name") {
+                        if this*.symbol? => r: { u.copy(name_of(usize.from(this*.order[r]))) }
+                        this.say("Copied"&);
+                    }
+                    if u.menu_item("Sort by line") {
+                        this*.sort = .{ .column = 2 };
+                        this.sort_rows();
+                    }
+                });
+            }, proc() {
+                _ = u.list("log"&, .{ .width = .grow, .height = .grow }, LOG_LINES, this*.log_line mut&, proc(i: usize) {
+                    u.box(.{ .width = .{ .fixed = 36.0 }, .align_x = .end }, proc() { u.caption(f"{i + 1}") });
+                    u.label(f"compiled {FILES[i % FILES.len]*} in {(i * 13) % 97} ms");
+                });
+            });
+        });
+        u.row(.{ .width = .grow, .padding = ui.Insets.xy(10.0, 4.0), .fill = u*.theme.panel }, proc() {
+            said := this*.status&[0..this*.status_len];
+            u.caption(f"{said*}");
+        });
+    });
+};

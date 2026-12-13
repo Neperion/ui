@@ -1,0 +1,142 @@
+// Draws the demo UI with the GPU (nox-gpu) and with the processor, and
+// checks that both pictures agree: once with the built-in font, once with
+// TrueType fonts (the Go fonts of media's tests, at 15 pixels). Writes
+// the GPU's pictures as PNG files.
+//
+//     nox run tests/render_gpu_test.nox WGPU_FLAGS [-- out-directory]   (default /tmp)
+//
+// WGPU_FLAGS: wgpu-native's, as in nox-gpu's README. Without a GPU, Mesa's
+// lavapipe (VK_ICD_FILENAMES=.../lvp_icd.json) runs it on the processor.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+ui_gpu := import("../ui_gpu.nox");
+gpu := import("../../nox-gpu/gpu.nox");
+demo := import("../examples/demo.nox");
+image := import("../../media/image.nox");
+media := import("../../media/platform/types.nox");
+
+W: u32 = 720;
+H: u32 = 440;
+ROW: u32 = 2816 + 256;      // W * 4 rounded up to 256, as a texture copy wants
+
+Gpu := struct {
+    device: gpu.Device,
+    renderer: ui_gpu.Renderer,
+    target: gpu.Texture,
+    readback: gpu.Buffer,
+};
+
+// The demo's second frame (the first gives it the boxes for scrolling).
+frame := proc(a: Allocator, u: *mut ui.Ui) -> ui.DrawList {
+    d: demo.Demo = .{ };
+    defer d mut&.drop(a);
+    _ = d.name mut&.append(a, "Otus"&);
+    none: [0]media.Event = [];
+    u.begin([W, H], none&[..]);
+    d mut&.describe(u);
+    _ = u.end();
+    u.begin([W, H], none&[..]);
+    d mut&.describe(u);
+    return u.end();
+};
+
+// Draws `u`'s frame both ways; returns how many pixels differ by more
+// than a little.
+compare := proc(a: Allocator, s: std.Stream, g: *mut Gpu, u: *mut ui.Ui, name: *str, dir: *str) -> Result(Error, usize) {
+    list := frame(a, u);
+    cpu := try a.alloc(u32, usize.from(W * H));
+    defer a.free(cpu);
+    for p: in cpu { p* = 0 }
+    ui.render(list, u*.fonts mut&, cpu, W, H);
+
+    encoder := g*.device.encoder("frame"&);
+    view := g*.target.view();
+    defer view.drop();
+    g*.renderer mut&.draw(list, u*.fonts mut&, encoder, view, W, H, ui.rgb(0x000000));
+    encoder.copy_texture_to_buffer(.{ .texture = g*.target }, .{ .buffer = g*.readback, .bytes_per_row = ROW }, .{ .width = W, .height = H });
+    g*.device.queue.submit([encoder.finish()]&);
+    if g*.readback.map(s, .read) == .err { panic("the picture can't be read back") }
+    bytes := try a.alloc(u8, usize.from(ROW * H));
+    defer a.free(bytes);
+    g*.readback.read(0, bytes);
+    g*.readback.unmap();
+
+    pic := image.Image.new(a, W, H).ok orelse panic("no memory");
+    defer pic mut&.drop(a);
+    off: usize = 0;
+    worst: u32 = 0;
+    for y: in 0..usize.from(H) {
+        for x: in 0..usize.from(W) {
+            at := y * usize.from(ROW) + x * 4;
+            got := [bytes[at]*, bytes[at + 1]*, bytes[at + 2]*];
+            pic.pixels[y * usize.from(W) + x]* = .{ .r = got[0], .g = got[1], .b = got[2], .a = 255 };
+            want := cpu[y * usize.from(W) + x]*;
+            wanted := [u8.truncate(want >> 16), u8.truncate(want >> 8), u8.truncate(want)];
+            most: u32 = 0;
+            for c: in 0..3 {
+                d := i32.from(got[c]) - i32.from(wanted[c]);
+                m := u32.from(-d if d < 0 else d);
+                if m > most { most = m }
+            }
+            if most > worst { worst = most }
+            if most > 2 {
+                if off < 5 { println(f"  {x},{y}: GPU {got}, processor {wanted}") }
+                off += 1;
+            }
+        }
+    }
+    png := image.png.encode(a, pic&).ok orelse panic("no memory");
+    defer a.free(png);
+    path := try f"{dir*}/ui-gpu-{name*}.png".allocate(a);
+    defer a.free(path);
+    try std.fs.write_file(s, path, png);
+    println(f"{name*}: {list.cmds.len} draw commands; {off} pixels differ by more than 2 (most {worst}); {path*}");
+    return off;
+};
+
+main := proc() -> Result(Error) {
+    a := std.heap.allocator;
+    s := std.Stream.blocking();
+    args := std.process.args();
+    dir := args[1]* if args.len > 1 else "/tmp"&;
+
+    instance := gpu.Instance.new();
+    defer instance.drop();
+    adapter := instance.adapter(s, .{ }).ok orelse panic("no GPU adapter");
+    defer adapter.drop();
+    device := adapter.device(s, .{ }).ok orelse panic("no GPU device");
+    defer device.drop();
+    g := Gpu{
+        .device = device,
+        .renderer = ui_gpu.Renderer.new(a, device, .rgba8unorm),
+        .target = device.texture(.{ .label = "picture"&, .size = .{ .width = W, .height = H }, .format = .rgba8unorm, .usage = .{ .render_attachment = true, .copy_src = true } }),
+        .readback = device.buffer(.{ .label = "readback"&, .size = u64.from(ROW * H), .usage = .{ .map_read = true, .copy_dst = true } }),
+    };
+    defer g.renderer mut&.drop();
+
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    off := try compare(a, s, g mut&, u mut&, "builtin"&, dir);
+
+    regular := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Regular.ttf"&);
+    defer a.free(regular);
+    bold := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Bold.ttf"&);
+    defer a.free(bold);
+    t := ui.Ui.new(a, ui.Theme.light());
+    t mut&.set_fonts(ui.Fonts.load(a, regular, bold, 15.0).ok orelse panic("the Go fonts don't load"));
+    defer t mut&.drop();
+    off += try compare(a, s, g mut&, t mut&, "truetype"&, dir);
+
+    errors := device.errors();
+    g.target.destroy();
+    g.target.drop();
+    g.readback.destroy();
+    g.readback.drop();
+    if off > 0 or errors > 0 {
+        println(f"FAILED: {off} pixels differ, {errors} GPU errors");
+        std.process.exit(1);
+    }
+    println("all passed");
+    return .ok;
+};

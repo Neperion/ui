@@ -1,0 +1,194 @@
+// What every part of nox-ui shares: colours, rectangles, sizes, the
+// options of a box, and the draw list a renderer consumes.
+std := import("std.nox");
+using std.prelude;
+
+export {
+    Color,
+    rgb,
+    rgba,
+    CLEAR,
+    Rect,
+    Insets,
+    Size,
+    Direction,
+    Align,
+    Font,
+    Float,
+    Box,
+    Cmd,
+    RectCmd,
+    TextCmd,
+    DrawList,
+}
+
+// A colour, not premultiplied: `a` 255 is opaque.
+Color := struct {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8 = 255,
+};
+
+// `rgb(0x5b8def)`
+rgb := proc(hex: u32) -> Color {
+    return .{ .r = u8.truncate(hex >> 16), .g = u8.truncate(hex >> 8), .b = u8.truncate(hex), .a = 255 };
+};
+
+// `rgba(0x5b8def80)`
+rgba := proc(hex: u32) -> Color {
+    return .{ .r = u8.truncate(hex >> 24), .g = u8.truncate(hex >> 16), .b = u8.truncate(hex >> 8), .a = u8.truncate(hex) };
+};
+
+CLEAR := Color{ .r = 0, .g = 0, .b = 0, .a = 0 };
+
+// The same colour with its opacity multiplied by `k` (0 to 1).
+Color.fade := proc(self: Self, k: f32) -> Self {
+    return .{ .r = self.r, .g = self.g, .b = self.b, .a = u8.from(f32.from(self.a) * clamp01(k) + 0.5) };
+};
+
+// `t` of the way from this colour to `other` (0 to 1).
+Color.mix := proc(self: Self, other: Self, t: f32) -> Self {
+    k := clamp01(t);
+    mix1 := proc(a: u8, b: u8) -> u8 {
+        return u8.from(f32.from(a) + (f32.from(b) - f32.from(a)) * k + 0.5);
+    };
+    return .{ .r = mix1(self.r, other.r), .g = mix1(self.g, other.g), .b = mix1(self.b, other.b), .a = mix1(self.a, other.a) };
+};
+
+clamp01 := proc(k: f32) -> f32 {
+    if k < 0.0 { return 0.0 }
+    if k > 1.0 { return 1.0 }
+    return k;
+};
+
+// In pixels, from the window's top left corner.
+Rect := struct {
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+    w: f32 = 0.0,
+    h: f32 = 0.0,
+};
+
+Rect.contains := proc(self: Self, x: f32, y: f32) -> bool {
+    return x >= self.x and y >= self.y and x < self.x + self.w and y < self.y + self.h;
+};
+
+// The part both cover (empty, `w` or `h` 0, when none).
+Rect.intersect := proc(self: Self, other: Self) -> Self {
+    x0 := self.x if self.x > other.x else other.x;
+    y0 := self.y if self.y > other.y else other.y;
+    x1 := self.x + self.w if self.x + self.w < other.x + other.w else other.x + other.w;
+    y1 := self.y + self.h if self.y + self.h < other.y + other.h else other.y + other.h;
+    return .{ .x = x0, .y = y0, .w = x1 - x0 if x1 > x0 else 0.0, .h = y1 - y0 if y1 > y0 else 0.0 };
+};
+
+// Space inside a box's border, around its children.
+Insets := struct {
+    left: f32 = 0.0,
+    top: f32 = 0.0,
+    right: f32 = 0.0,
+    bottom: f32 = 0.0,
+};
+
+Insets.all := proc(v: f32) -> Self {
+    return .{ .left = v, .top = v, .right = v, .bottom = v };
+};
+
+Insets.xy := proc(x: f32, y: f32) -> Self {
+    return .{ .left = x, .top = y, .right = x, .bottom = y };
+};
+
+// How big a box is along one axis.
+Size := union {
+    fit:,               // as small as its content (and its min)
+    grow:,              // the space left in its parent, shared with the other growing boxes
+    fixed: f32,         // this many pixels
+    percent: f32,       // this share of its parent's inner size (0 to 1)
+};
+
+// How a box lays out its children.
+Direction := union {
+    column:,            // top to bottom
+    row:,               // left to right
+    stack:,             // on top of each other (the last on top)
+};
+
+// Where children go when there is room left.
+Align := union {
+    start:,
+    center:,
+    end:,
+};
+
+// The fonts of the built-in set.
+Font := union {
+    regular:,
+    bold:,
+};
+
+// Where a floating box goes: out of its parent's flow, above everything
+// that doesn't float (menus, pop-ups, tool tips). At x = parent.x +
+// fx * parent.w + x (fx 1: just right of the parent), the same for y (fy 1:
+// just below it); against the window's corner when `window`. It is moved
+// back inside the window when it would stick out. Its size is its content's
+// or fixed (a percent is of the window).
+Float := struct {
+    window: bool = false,
+    fx: f32 = 0.0,
+    fy: f32 = 0.0,
+    x: f32 = 0.0,
+    y: f32 = 0.0,
+};
+
+// What a box is: its size, how it places its children, how it looks.
+Box := struct {
+    width: Size = .fit,
+    height: Size = .fit,
+    min_width: f32 = 0.0,
+    max_width: f32 = 1.0e9,
+    min_height: f32 = 0.0,
+    max_height: f32 = 1.0e9,
+    padding: Insets = .{ },
+    gap: f32 = 0.0,                 // between children
+    direction: Direction = .column,
+    align_x: Align = .start,        // children (and text) inside the box
+    align_y: Align = .start,
+    fill: Color = CLEAR,
+    radius: f32 = 0.0,
+    border: f32 = 0.0,
+    border_color: Color = CLEAR,
+    clip: bool = false,             // children are cut at the box's edge
+    scroll: bool = false,           // children scroll up and down (clips too)
+    float: ?Float = null,           // out of the flow, above the rest
+};
+
+RectCmd := struct {
+    rect: Rect,
+    fill: Color,
+    radius: f32 = 0.0,
+    border: f32 = 0.0,
+    border_color: Color = CLEAR,
+};
+
+// One line of text: `start`, `len` are bytes of the draw list's text.
+TextCmd := struct {
+    x: f32,
+    baseline: f32,
+    start: u32,
+    len: u32,
+    font: Font,
+    color: Color,
+};
+
+// What a renderer draws, in order.
+Cmd := union {
+    rect: RectCmd,
+    text: TextCmd,
+    clip: Rect,             // what follows is cut to this rectangle
+};
+
+DrawList := struct {
+    cmds: *[]Cmd,
+    text: *[]u8,
+};

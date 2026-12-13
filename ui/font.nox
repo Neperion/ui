@@ -1,0 +1,149 @@
+// The fonts a Ui measures and draws text with: the built-in ones (Inter,
+// regular and semibold, its Latin letters, kept inside the library so a
+// program needs no font file), or any TrueType or OpenType font, at any
+// size. media.text reads and draws them, through a glyph atlas.
+//
+// Sizes are layout pixels; glyphs are drawn `scale` times bigger (a high
+// DPI screen), so measuring and drawing agree at any scale.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+types := import("types.nox");
+text := import("../../media/text.nox");
+Font := types.Font;
+
+export {
+    Face,
+    Fonts,
+    GlyphImage,
+    decode_utf8,
+}
+
+INTER := builtin.read_file("../fonts/Inter-Regular-ui.otf");
+INTER_SEMIBOLD := builtin.read_file("../fonts/Inter-SemiBold-ui.otf");
+BUILTIN_PX: f32 = 14.0;
+
+// The code point at byte `i` and its length in bytes (U+FFFD, 1 for bad bytes).
+decode_utf8 := proc(text: *[]u8, i: usize) -> (u32, usize) {
+    if std.unicode.utf8_decode(text[i..]).ok => d: {
+        return (d.code_point, d.len);
+    }
+    return (0xfffd, 1);
+};
+
+// A font at one size, as the layout sees it.
+Face := struct {
+    font: text.Font,
+    px: f32,                // layout pixels to the em
+    id: u32,                // its number in the atlas
+    line_height: f32,
+    ascent: f32,
+    descent: f32,
+};
+
+Face.new := proc(font: text.Font, px: f32, id: u32) -> Self {
+    m := text.metrics(font&, px);
+    return .{
+        .font = font,
+        .px = px,
+        .id = id,
+        .line_height = f32.from(u32.from(m.line_height + 0.5)),
+        .ascent = m.ascent,
+        .descent = m.descent,
+    };
+};
+
+// How wide a line of text is, in layout pixels (kerning included).
+Face.measure := proc(this: *Self, bytes: *[]u8) -> f32 {
+    return text.width(this*.font&, this*.px, bytes);
+};
+
+// Coverage of a glyph for a renderer: `w` x `h` bytes, `stride` from a row
+// to the next, its top left at (pen x + left, baseline + top).
+GlyphImage := struct {
+    pixels: *[]u8,
+    stride: usize,
+    w: u32,
+    h: u32,
+    left: i32,
+    top: i32,
+    advance: f32,
+    kern: f32,              // added before it, after the character before
+};
+
+// The fonts a Ui measures with and a renderer draws with.
+Fonts := struct {
+    regular: Face,
+    bold: Face,
+    atlas: text.Atlas,
+    a: Allocator,
+    scale: f32 = 1.0,       // device pixels a layout pixel: glyphs are drawn this much bigger
+    serial: u64,            // tells these fonts from others' (`key`)
+};
+
+ATLAS_SIZE: u32 = 1024;
+
+static serials: u64 = 0;
+
+// The built-in fonts: Inter at 14 pixels.
+Fonts.builtin := proc(a: Allocator) -> Self {
+    r := text.Font.parse(INTER&).ok orelse panic("nox-ui: the built-in font doesn't read");
+    b := text.Font.parse(INTER_SEMIBOLD&).ok orelse panic("nox-ui: the built-in font doesn't read");
+    atlas := text.Atlas.new(a, ATLAS_SIZE, ATLAS_SIZE).ok orelse panic("nox-ui: out of memory");
+    serials += 1;
+    return .{ .regular = Face.new(r, BUILTIN_PX, 0), .bold = Face.new(b, BUILTIN_PX, 1), .atlas = atlas, .a = a, .serial = serials };
+};
+
+// Fonts read from files (the bytes kept as long as the Fonts), at `px` pixels.
+Fonts.load := proc(a: Allocator, regular: *[]u8, bold: *[]u8, px: f32) -> Result(text.TextError, Self) {
+    r := try text.Font.parse(regular);
+    b := try text.Font.parse(bold);
+    atlas := try text.Atlas.new(a, ATLAS_SIZE, ATLAS_SIZE);
+    serials += 1;
+    return Self{ .regular = Face.new(r, px, 0), .bold = Face.new(b, px, 1), .atlas = atlas, .a = a, .serial = serials };
+};
+
+Fonts.drop := proc(this: *mut Self) {
+    this*.atlas mut&.drop(this*.a);
+    this* = undefined;
+};
+
+Fonts.get := proc(this: *Self, f: Font) -> *Face {
+    switch f {
+        .regular do { return this*.regular& }
+        .bold do { return this*.bold& }
+    }
+};
+
+// A number for one face's glyphs at the present scale, the same while they
+// are: for a renderer keeping glyphs of its own.
+Fonts.key := proc(this: *Self, f: Font) -> u64 {
+    face := this.get(f);
+    return this*.serial << 40 ^ u64.from(face*.id) << 32 ^ u64.from(u32.bitcast(face*.px * this*.scale));
+};
+
+// A character's glyph, drawn into the atlas the first time, in device
+// pixels. `prev` is the character before it on the line (0 at the start),
+// for kerning.
+Fonts.glyph := proc(this: *mut Self, f: Font, prev: u32, code: u32) -> GlyphImage {
+    face := this.get(f);
+    font := face*.font&;
+    gid := font.glyph_index(code);
+    px := face*.px * this*.scale;
+    k := font.scale(px);
+    kern := font.kerning(font.glyph_index(prev), gid) * k if prev != 0 else 0.0;
+    advance := font.advance(gid) * k;
+    atlas := this*.atlas mut&;
+    got := atlas.glyph(this*.a, font, face*.id, gid, px);
+    if got == .err {
+        // full: start again (glyphs on screen come back as they are drawn)
+        atlas.clear();
+        got = atlas.glyph(this*.a, font, face*.id, gid, px);
+    }
+    e := got.ok orelse return GlyphImage{ .pixels = std.mem.empty(u8), .stride = 0, .w = 0, .h = 0, .left = 0, .top = 0, .advance = advance, .kern = kern };
+    at := usize.from(e.y) * usize.from(atlas*.width) + usize.from(e.x);
+    return .{
+        .pixels = atlas*.pixels[at..], .stride = usize.from(atlas*.width), .w = u32.from(e.w), .h = u32.from(e.h),
+        .left = i32.from(e.left), .top = i32.from(e.top), .advance = advance, .kern = kern,
+    };
+};

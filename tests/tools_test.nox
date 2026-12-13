@@ -1,0 +1,273 @@
+// Drives the tool UI (examples/tools_demo.nox) with made-up events: menus
+// and submenus, a context menu, the table's sorting, selection and column
+// edges, the tree, the panes' bars, the log's wheel. Writes pictures of it
+// with menus open.
+//
+//     nox run tests/tools_test.nox [-- out-directory]    (default /tmp)
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+tools := import("../examples/tools_demo.nox");
+image := import("../../media/image.nox");
+media := import("../../media/platform/types.nox");
+
+W := 900;
+H := 600;
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+
+Run := struct {
+    u: ui.Ui,
+    t: tools.Tools = .{ },
+    failed: u32 = 0,
+    list: ui.DrawList = undefined,
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    this*.u mut&.begin([W, H], events);
+    this*.t mut&.describe(this*.u mut&);
+    this*.list = this*.u mut&.end();
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+Run.shows := proc(this: *mut Self, text: *str) -> bool {
+    return this*.u&.rect_of_text(text) != null;
+};
+
+Run.center := proc(this: *mut Self, text: *str) -> [2]f32 {
+    r := this*.u&.rect_of_text(text)? orelse panic(f"no element shows '{text*}'");
+    return [r.x + r.w / 2.0, r.y + r.h / 2.0];
+};
+
+Run.move := proc(this: *mut Self, p: [2]f32) {
+    events := [media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } }];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.click_with := proc(this: *mut Self, p: [2]f32, button: media.Button) {
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = button, .down = true, .x = p[0], .y = p[1] } },
+    ];
+    this.frame(events&[..]);
+    up := [media.Event{ .button = .{ .button = button, .down = false, .x = p[0], .y = p[1] } }];
+    this.frame(up&[..]);
+    this.idle();
+};
+
+Run.click_at := proc(this: *mut Self, p: [2]f32) {
+    this.click_with(p, .left);
+};
+
+Run.click := proc(this: *mut Self, text: *str) {
+    this.click_at(this.center(text));
+};
+
+Run.drag := proc(this: *mut Self, from: [2]f32, to: [2]f32) {
+    this.move(from);
+    down := [media.Event{ .button = .{ .button = .left, .down = true, .x = from[0], .y = from[1] } }];
+    this.frame(down&[..]);
+    for step: in 1..=4 {
+        k := f32.from(step) / 4.0;
+        x := from[0] + (to[0] - from[0]) * k;
+        y := from[1] + (to[1] - from[1]) * k;
+        moved := [media.Event{ .motion = .{ .x = x, .y = y, .dx = 0.0, .dy = 0.0 } }];
+        this.frame(moved&[..]);
+    }
+    up := [media.Event{ .button = .{ .button = .left, .down = false, .x = to[0], .y = to[1] } }];
+    this.frame(up&[..]);
+    this.idle();
+};
+
+Run.keys := proc(this: *mut Self, keys: *[]media.Key) {
+    for k: in keys {
+        events := [media.Event{ .key = .{ .key = k*, .down = true, .repeat = false, .mods = NO_MODS } }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+Run.wheel := proc(this: *mut Self, p: [2]f32, dy: f32) {
+    this.move(p);
+    events := [media.Event{ .wheel = .{ .dx = 0.0, .dy = dy } }];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.status_is := proc(this: *Self, text: *str) -> bool {
+    return this*.t.status&[0..this*.t.status_len].eq(text);
+};
+
+Run.first_name := proc(this: *Self) -> *str {
+    return tools.name_of(usize.from(this*.t.order[0]));
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: *str) {
+    if ok {
+        println(f"ok   {what*}");
+    } else {
+        println(f"FAIL {what*}");
+        this*.failed += 1;
+    }
+};
+
+// Writes what the last frame drew.
+Run.picture := proc(this: *mut Self, a: Allocator, s: std.Stream, pixels: *mut []u32, path: *str) -> Result(Error) {
+    for p: in pixels { p* = 0 }
+    ui.render(this*.list, this*.u.fonts mut&, pixels, W, H);
+    pic := image.Image.new(a, W, H).ok orelse panic("no memory");
+    defer pic mut&.drop(a);
+    for p: in pic.pixels, v: in pixels {
+        p* = .{ .r = u8.truncate(v* >> 16), .g = u8.truncate(v* >> 8), .b = u8.truncate(v*), .a = 255 };
+    }
+    bytes := image.png.encode(a, pic&).ok orelse panic("no memory");
+    defer a.free(bytes);
+    try std.fs.write_file(s, path, bytes);
+    println(f"     picture: {path*}");
+    return .ok;
+};
+
+main := proc() -> Result(Error) {
+    a := std.heap.allocator;
+    s := std.Stream.blocking();
+    args := std.process.args();
+    dir := args[1]* if args.len > 1 else "/tmp"&;
+    pixels := try a.alloc(u32, W * H);
+    defer a.free(pixels);
+    run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()) };
+    defer run.u mut&.drop();
+    r := run mut&;
+    r.idle();
+    r.idle();
+
+    // only the rows in view are described
+    println(f"     {r*.u.elements.elems.len} elements for 200 table rows and 5000 log lines");
+    r.check(r*.u.elements.elems.len < 400, "only the rows in view are described"&);
+    r.check(r.shows("compiled core.nox in 0 ms"&), "the log's first line shows"&);
+
+    // menus
+    r.check(!r.shows("Save"&), "the File menu starts closed"&);
+    r.click("File"&);
+    r.check(r.shows("Save"&) and r.shows("Ctrl+S"&), "a click on File opens it, with the shortcuts"&);
+    path := try f"{dir*}/ui-tools-menu.png".allocate(a);
+    defer a.free(path);
+    r.move(r.center("Open recent"&));
+    r.check(r.shows("notes.md"&), "pointing at a submenu opens it"&);
+    try r.picture(a, s, pixels, path);
+    r.move(r.center("Save"&));
+    r.check(!r.shows("notes.md"&) and r.shows("Save"&), "pointing at another item closes the submenu"&);
+    r.move(r.center("Edit"&));
+    r.check(r.shows("Undo"&) and !r.shows("Save"&), "with a menu open, pointing at another title opens that one"&);
+    r.click("Undo"&);
+    r.check(r.status_is("Undo"&) and !r.shows("Redo"&), "a click on an item does it and closes the menu"&);
+    r.click("File"&);
+    r.move(r.center("Open recent"&));
+    r.click("todo.md"&);
+    r.check(r.status_is("Opened todo.md"&) and !r.shows("Save"&), "an item of a submenu closes every menu"&);
+    r.click("File"&);
+    r.move(r.center("Open recent"&));
+    notes := r.center("notes.md"&);
+    escape := [media.Event{ .key = .{ .key = .escape, .down = true, .repeat = false, .mods = NO_MODS } }];
+    r.frame(escape&[..]);
+    r.idle();
+    r.check(r.shows("Save"&) and !r.shows("notes.md"&), "Escape closes the submenu first (the pointer on its item doesn't open it again)"&);
+    r.click_at(notes);
+    r.check(!r.status_is("Opened notes.md"&), "a click where the closed submenu was doesn't pick its item"&);
+    r.click("File"&);
+    r.keys([media.Key{ .escape }]&);
+    r.check(!r.shows("Save"&), "Escape closes the menu"&);
+    r.click("File"&);
+    r.click_at([700.0, 500.0]);
+    r.check(!r.shows("Save"&), "a click elsewhere closes it"&);
+    r.check(r*.t.log_line == null, "and does nothing else (the log row under it isn't selected)"&);
+    r.click("File"&);
+    r.click("File"&);
+    r.check(!r.shows("Save"&), "a second click on the title closes it"&);
+
+    // the table: sorting, selection, the keys
+    r.check(r.first_name().eq("begin"&), "unsorted, the first row is the first symbol"&);
+    r.click("Name"&);
+    r.check(r*.t.sort.column == 0 and !r*.t.sort.descending and r.first_name().eq("begin"&), "a click on Name sorts by name"&);
+    r.click("Name"&);
+    r.check(r*.t.sort.descending and r.first_name().eq("tree"&), "a second click sorts the other way"&);
+    r.click("Line"&);
+    r.check(r*.t.sort.column == 2 and tools.line_of(usize.from(r*.t.order[0])) == 1, "a click on Line sorts by line"&);
+    first := r.first_name();
+    r.click(first);
+    r.check(r*.t.symbol == 0, "a click selects a row"&);
+    r.keys([media.Key{ .down }, media.Key{ .down }]&);
+    r.check(r*.t.symbol == 2, "the arrows move the selection"&);
+    r.keys([media.Key{ .end }]&);
+    r.check(r*.t.symbol == tools.ROWS - 1, "End selects the last row"&);
+    last := tools.name_of(usize.from(r*.t.order[tools.ROWS - 1]));
+    line := try f"{tools.line_of(usize.from(r*.t.order[tools.ROWS - 1]))}".allocate(a);
+    defer a.free(line);
+    r.check(r.shows(line), "and scrolls it into view"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(r.status_is(last), "Enter activates it"&);
+
+    // the context menu over the table
+    r.check(!r.shows("Copy name"&), "the context menu starts closed"&);
+    r.click_with([600.0, 150.0], .right);
+    r.check(r.shows("Copy name"&), "the right button opens the context menu"&);
+    path2 := try f"{dir*}/ui-tools-context.png".allocate(a);
+    defer a.free(path2);
+    try r.picture(a, s, pixels, path2);
+    before := r*.t.symbol;
+    r.click("Copy name"&);
+    r.check(r.status_is("Copied"&) and !r.shows("Copy name"&), "an item of the context menu does it and closes it"&);
+    r.check(r*.t.symbol == before, "the click on the menu didn't select the row under it"&);
+
+    // the column's edge
+    kind_x := r.center("Kind"&)[0];
+    name := r*.u&.rect_of_text("Name"&)? orelse panic("no Name");
+    edge := [name.x - 8.0 + 140.0 - 3.0, name.y + name.h / 2.0];
+    r.drag(edge, [edge[0] + 60.0, edge[1]]);
+    widened := r.center("Kind"&)[0] - kind_x;
+    r.check(widened > 55.0 and widened < 65.0, "dragging a column's edge makes it wider"&);
+    r.check(r*.t.sort.column == 2, "and doesn't sort"&);
+
+    // the panes' bar
+    name_x := r.center("Name"&)[0];
+    r.drag([203.0, 300.0], [303.0, 300.0]);
+    moved := r.center("Name"&)[0] - name_x;
+    r.check(moved > 95.0 and moved < 105.0, "dragging the bar moves the second pane"&);
+    r.drag([303.0, 300.0], [2.0, 300.0]);
+    r.check(r.center("Name"&)[0] > 40.0, "the first pane keeps its least size"&);
+    r.drag([43.0, 300.0], [203.0, 300.0]);       // (the bar is right of the 40 pixels left)
+    r.check(r.center("Name"&)[0] > 200.0, "and the bar can be dragged back"&);
+
+    // the tree
+    r.check(!r.shows("examples"&), "the tree starts closed"&);
+    r.click("nox-ui"&);
+    r.check(r.shows("examples"&) and r.shows("ui"&), "a click opens a node"&);
+    r.click("ui"&);
+    r.click("theme.nox"&);
+    r.check(r*.t.file == 6 and r.status_is("theme.nox"&), "a click on an item picks it"&);
+    r.click("ui"&);
+    closed := true;
+    if r*.u&.rect_of_text("theme.nox"&)? => t: { closed = t.x > 300.0 }     // (the table's File column)
+    r.check(closed, "a second click closes it"&);
+    r.click("ui"&);
+    r.check(r.center("theme.nox"&)[0] < 300.0, "and it opens again"&);
+
+    // the log's wheel
+    log := r.center("compiled core.nox in 0 ms"&);
+    r.wheel(log, -10.0);
+    r.check(!r.shows("compiled core.nox in 0 ms"&), "the wheel scrolls the log"&);
+    r.check(r*.u.elements.elems.len < 400, "still only the rows in view"&);
+
+    path3 := try f"{dir*}/ui-tools.png".allocate(a);
+    defer a.free(path3);
+    try r.picture(a, s, pixels, path3);
+    if r*.failed > 0 {
+        println(f"{r*.failed} failed");
+        std.process.exit(1);
+    }
+    println("all passed");
+    return .ok;
+};

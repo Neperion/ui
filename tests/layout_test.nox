@@ -1,0 +1,90 @@
+// The layout's numbers: sizes shared, fitted, clamped, shrunk, aligned,
+// text wrapped.
+//
+//     nox run tests/layout_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("../../media/platform/types.nox");
+
+static failed: u32 = 0;
+
+check := proc(got: f32, want: f32, what: *str) {
+    d := got - want;
+    if d < 0.01 and d > -0.01 {
+        println(f"ok   {what*} = {got}");
+    } else {
+        println(f"FAIL {what*} = {got}, want {want}");
+        failed += 1;
+    }
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    none: [0]media.Event = [];
+    p := u mut&;
+    p.begin([800, 600], none&[..]);
+
+    // grow shares what fixed sizes, gaps and padding leave
+    row := p.open(1, .{ .direction = .row, .width = .{ .fixed = 300.0 }, .padding = ui.Insets.all(10.0), .gap = 10.0 });
+    f1 := p.leaf(2, .{ .width = .{ .fixed = 50.0 }, .height = .{ .fixed = 10.0 } });
+    g1 := p.leaf(3, .{ .width = .grow });
+    g2 := p.leaf(4, .{ .width = .grow });
+    p.close();
+    // a maximum stops one grower, the other takes the rest
+    _ = p.open(5, .{ .direction = .row, .width = .{ .fixed = 300.0 } });
+    m1 := p.leaf(6, .{ .width = .grow, .max_width = 50.0 });
+    m2 := p.leaf(7, .{ .width = .grow });
+    p.close();
+    // percent of the inner size; alignment
+    col := p.open(8, .{ .height = .{ .fixed = 200.0 }, .width = .{ .fixed = 200.0 }, .align_x = .center });
+    pc := p.leaf(9, .{ .height = .{ .percent = 0.25 }, .width = .{ .fixed = 50.0 } });
+    p.close();
+    row3 := p.open(10, .{ .direction = .row, .width = .{ .fixed = 200.0 }, .height = .{ .fixed = 100.0 }, .align_x = .end, .align_y = .center });
+    al := p.leaf(11, .{ .width = .{ .fixed = 50.0 }, .height = .{ .fixed = 20.0 } });
+    p.close();
+    // two paragraphs in 100 pixels: each wraps into half
+    row4 := p.open(12, .{ .direction = .row, .width = .{ .fixed = 100.0 } });
+    p.paragraph("one two three");
+    p.paragraph("four five six");
+    p.close();
+    // fit: as big as the content plus padding
+    fit := p.open(13, .{ .direction = .row, .padding = ui.Insets.xy(5.0, 3.0), .gap = 4.0 });
+    _ = p.leaf(14, .{ .width = .{ .fixed = 30.0 }, .height = .{ .fixed = 12.0 } });
+    _ = p.leaf(15, .{ .width = .{ .fixed = 20.0 }, .height = .{ .fixed = 16.0 } });
+    p.close();
+    _ = p.end();
+
+    e := proc(i: u32) -> ui.Rect {
+        r := p.element(i);
+        return .{ .x = r*.x, .y = r*.y, .w = r*.w, .h = r*.h };
+    };
+    check(e(f1).w, 50.0, "fixed width"&);
+    check(e(g1).w, 105.0, "first grower"&);
+    check(e(g2).w, 105.0, "second grower"&);
+    check(e(g2).x - e(row).x, 185.0, "second grower's place (padding, gaps)"&);
+    check(e(m1).w, 50.0, "grower held at its max"&);
+    check(e(m2).w, 250.0, "the other grower takes the rest"&);
+    check(e(pc).h, 50.0, "25 percent of 200"&);
+    check(e(pc).x - e(col).x, 75.0, "centred across a column"&);
+    check(e(al).x - e(row3).x, 150.0, "at the end of a row"&);
+    check(e(al).y - e(row3).y, 40.0, "centred across a row"&);
+    pa := p.element(row4)*.first;
+    pb := p.element(pa)*.next;
+    check(e(pa).w, 50.0, "first paragraph shrunk to half"&);
+    check(e(pb).w, 50.0, "second paragraph shrunk to half"&);
+    lh := p*.fonts.regular.line_height;
+    check(e(pa).h, 3.0 * lh, "wrapped into three lines"&);
+    check(e(row4).h, 3.0 * lh, "the row as tall as its tallest child"&);
+    check(e(fit).w, 64.0, "fit width: 30 + 4 + 20 + 2 x 5"&);
+    check(e(fit).h, 22.0, "fit height: 16 + 2 x 3"&);
+
+    if failed > 0 {
+        println(f"{failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

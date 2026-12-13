@@ -1,0 +1,228 @@
+// Drives the demo UI with made-up events, as a person would, and checks
+// what changed: clicks, typing, a drag, the wheel, Tab.
+//
+//     nox run tests/input_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+demo := import("../examples/demo.nox");
+media := import("../../media/platform/types.nox");
+
+W := 720;
+H := 440;
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+CTRL := media.Mods{ .shift = false, .ctrl = true, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+SHIFT := media.Mods{ .shift = true, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+CTRL_SHIFT := media.Mods{ .shift = true, .ctrl = true, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+
+// A clipboard of the test's own, as a system's would be.
+static system: [64]u8 = undefined;
+static system_len: usize = 0;
+
+system_set := proc(ctx: usize, text: *[]u8) {
+    for b: in text, i: usize in 0.. { system[i] = b* }
+    system_len = text.len;
+};
+
+system_get := proc(ctx: usize, a: std.mem.Allocator) -> ?*mut []u8 {
+    if system_len == 0 { return null }
+    got := a.alloc(u8, system_len).ok orelse return null;
+    for b: in got, i: usize in 0.. { b* = system[i] }
+    return got;
+};
+
+system_holds := proc(text: *str) -> bool {
+    return system&[0..system_len].eq(text);
+};
+
+Run := struct {
+    u: ui.Ui,
+    d: demo.Demo,
+    failed: u32 = 0,
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    this*.u mut&.begin([W, H], events);
+    this*.d mut&.describe(this*.u mut&);
+    _ = this*.u mut&.end();
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+Run.center := proc(this: *mut Self, text: *str) -> [2]f32 {
+    r := this*.u&.rect_of_text(text)? orelse panic(f"no element shows '{text*}'");
+    return [r.x + r.w / 2.0, r.y + r.h / 2.0];
+};
+
+Run.click_at := proc(this: *mut Self, p: [2]f32) {
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = p[0], .y = p[1] } },
+        media.Event{ .button = .{ .button = .left, .down = false, .x = p[0], .y = p[1] } },
+    ];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.click := proc(this: *mut Self, text: *str) {
+    this.click_at(this.center(text));
+};
+
+Run.keys := proc(this: *mut Self, keys: *[]media.Key) {
+    for k: in keys {
+        events := [media.Event{ .key = .{ .key = k*, .down = true, .repeat = false, .mods = NO_MODS } }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+Run.keys_with := proc(this: *mut Self, mods: media.Mods, keys: *[]media.Key) {
+    for k: in keys {
+        events := [media.Event{ .key = .{ .key = k*, .down = true, .repeat = false, .mods = mods } }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+Run.type_text := proc(this: *mut Self, text: *str) {
+    for c: in text {
+        events := [media.Event{ .text = u32.from(c*) }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: *str) {
+    if ok {
+        println(f"ok   {what*}");
+    } else {
+        println(f"FAIL {what*}");
+        this*.failed += 1;
+    }
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .d = .{ } };
+    defer run.u mut&.drop();
+    defer run.d mut&.drop(a);
+    _ = run.d.name mut&.append(a, "Otus"&);
+    r := run mut&;
+    r.idle();
+    r.idle();
+
+    r.click("Music"&);
+    r.check(r*.d.music, "a click on a checkbox's label ticks it"&);
+    r.click("Music"&);
+    r.check(!r*.d.music, "a second click unticks it"&);
+
+    r.click("Save"&);
+    r.check(r*.d.saves == 1, "a click on a button reports it once"&);
+
+    // the text field: click at its right end, type, erase
+    field := r*.u&.rect_of_text("Otus"&)? orelse panic("no field");
+    r.click_at([field.x + field.w - 4.0, field.y + field.h / 2.0]);
+    r.type_text(" the owl"&);
+    r.keys([media.Key{ .backspace }]&);
+    r.check(r*.d.name&.eql("Otus the ow"&), "typing goes to the focused field, Backspace erases"&);
+    r.keys([media.Key{ .home }]&);
+    r.type_text(">"&);
+    r.check(r*.d.name&.eql(">Otus the ow"&), "Home moves the cursor to the start"&);
+
+    // selecting, copying and pasting (the Ui's own clipboard first)
+    r.keys_with(CTRL, [media.Key{ .right }]&);
+    r.keys_with(CTRL_SHIFT, [media.Key{ .right }]&);
+    r.keys_with(CTRL, [media.Key{ .c }]&);
+    r.check(r*.u.copied.elems.eq(" the"&), "Ctrl+Right moves by a word, with Shift it selects; Ctrl+C copies"&);
+    r.keys([media.Key{ .end }]&);
+    r.keys_with(CTRL, [media.Key{ .v }]&);
+    r.check(r*.d.name&.eql(">Otus the ow the"&), "Ctrl+V pastes at the cursor"&);
+    r.keys_with(SHIFT, [media.Key{ .left }, media.Key{ .left }, media.Key{ .left }, media.Key{ .left }]&);
+    r.keys([media.Key{ .backspace }]&);
+    r.check(r*.d.name&.eql(">Otus the ow"&), "Shift+Left selects, Backspace erases the selection"&);
+    r.keys_with(CTRL, [media.Key{ .a }, media.Key{ .x }]&);
+    r.check(r*.d.name&.eql(""&), "Ctrl+A, Ctrl+X cuts it all"&);
+    r*.u mut&.copy("Otus\nthe\towl"&);
+    r.keys_with(CTRL, [media.Key{ .v }]&);
+    r.check(r*.d.name&.eql("Otus the owl"&), "a pasted line break or tab becomes a space"&);
+
+    // the system's clipboard, through Ui.clipboard
+    r*.u.clipboard = ui.Clipboard{ .ctx = 0, .set = system_set&, .get = system_get& };
+    r.keys_with(SHIFT, [media.Key{ .home }]&);
+    r.keys_with(CTRL, [media.Key{ .c }]&);
+    r.check(system_holds("Otus the owl"&), "a copy goes to the clipboard given"&);
+    system_set(0, "Otus"&);
+    r.keys_with(CTRL, [media.Key{ .a }, media.Key{ .v }]&);
+    r.check(r*.d.name&.eql("Otus"&), "a paste comes from it"&);
+    r*.u.clipboard = null;
+
+    // a drag over the text selects; typing replaces the selection
+    field = r*.u&.rect_of_text("Otus"&)? orelse panic("no field");
+    y := field.y + field.h / 2.0;
+    select := [
+        media.Event{ .motion = .{ .x = field.x + 2.0, .y = y, .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = field.x + 2.0, .y = y } },
+    ];
+    r.frame(select&[..]);
+    drag_to := [media.Event{ .motion = .{ .x = field.x + field.w - 4.0, .y = y, .dx = 40.0, .dy = 0.0 } }];
+    r.frame(drag_to&[..]);
+    let_go := [media.Event{ .button = .{ .button = .left, .down = false, .x = field.x + field.w - 4.0, .y = y } }];
+    r.frame(let_go&[..]);
+    r.type_text(">Otus the ow"&);
+    r.check(r*.d.name&.eql(">Otus the ow"&), "a drag selects, typing replaces the selection"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(r*.d.saves == 2, "Enter in the field reports it"&);
+
+    // the slider: press on it, drag far right, let go
+    label := r*.u&.rect_of_text("Volume"&)? orelse panic("no label");
+    p := [label.x + label.w + 20.0, label.y + label.h / 2.0];
+    press := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = p[0], .y = p[1] } },
+    ];
+    r.frame(press&[..]);
+    r.check(r*.d.volume < 0.1, "pressing on the slider's left end sets it near 0"&);
+    drag := [media.Event{ .motion = .{ .x = 5000.0, .y = p[1], .dx = 100.0, .dy = 0.0 } }];
+    r.frame(drag&[..]);
+    r.check(r*.d.volume == 1.0, "dragging past its right end sets it to 1"&);
+    release := [media.Event{ .button = .{ .button = .left, .down = false, .x = 5000.0, .y = p[1] } }];
+    r.frame(release&[..]);
+    r.idle();
+    r.check(r*.u&.rect_of_text("100%"&) != null, "the label shows the new value"&);
+
+    // the wheel over the list, then a click on what scrolled into view
+    last := r*.u&.rect_of_text("Strawberry"&)? orelse ui.Rect{ };
+    r.check(last.y > f32.from(H), "the last fruit starts below the window"&);
+    apple := r.center("Apple"&);
+    wheel := [
+        media.Event{ .motion = .{ .x = apple[0], .y = apple[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .wheel = .{ .dx = 0.0, .dy = -30.0 } },
+    ];
+    r.frame(wheel&[..]);
+    r.idle();
+    berry := r*.u&.rect_of_text("Strawberry"&)? orelse panic("no strawberry");
+    r.check(berry.y + berry.h < f32.from(H), "the wheel scrolls it into view"&);
+    r.click("Strawberry"&);
+    r.check(r*.d.picked == 23, "a click on a scrolled button picks it"&);
+
+    // Tab: a click on nothing drops the focus; then the field, the checkboxes, Space ticks
+    r.check(r*.u.focus != 0, "the clicked button has the focus"&);
+    r.click_at([300.0, 300.0]);
+    r.check(r*.u.focus == 0, "a click on no widget drops the focus"&);
+    r.keys([media.Key{ .tab }]&);
+    r.check(r*.u.focus != 0, "Tab gives the first widget the focus"&);
+    r.type_text("!"&);
+    r.check(r*.d.name&.eql("!"&), "the first widget is the text field, Tab selects its text"&);
+    r.keys([media.Key{ .tab }, media.Key{ .tab }, media.Key{ .space }]&);
+    r.check(r*.d.music, "Tab, Tab, Space ticks the second checkbox"&);
+
+    if r*.failed > 0 {
+        println(f"{r*.failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

@@ -1,0 +1,88 @@
+// Draws the demo UI into pictures, on the processor, with no window: once
+// with the built-in font, once with TrueType fonts read by media.text (the
+// Go fonts of media's tests, at 15 pixels).
+//
+//     nox run tests/render_test.nox [-- out-directory]    (default /tmp)
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+demo := import("../examples/demo.nox");
+image := import("../../media/image.nox");
+media := import("../../media/platform/types.nox");
+
+W := 720;
+H := 440;
+
+draw := proc(a: Allocator, s: std.Stream, u: *mut ui.Ui, pixels: *mut []u32, path: *str) -> Result(Error, usize) {
+    return draw_at(a, s, u, pixels, path, W, H);
+};
+
+// Draws the demo in a window of `w` x `h` pixels; returns how many rectangles it drew.
+draw_at := proc(a: Allocator, s: std.Stream, u: *mut ui.Ui, pixels: *mut []u32, path: *str, w: u32, h: u32) -> Result(Error, usize) {
+    d: demo.Demo = .{ };
+    defer d mut&.drop(a);
+    _ = d.name mut&.append(a, "Otus"&);
+    none: [0]media.Event = [];
+    // two frames: the second has the first's boxes for clicks and scrolling
+    u.begin([w, h], none&[..]);
+    d mut&.describe(u);
+    _ = u.end();
+    u.begin([w, h], none&[..]);
+    d mut&.describe(u);
+    list := u.end();
+    view := pixels[0..usize.from(w) * usize.from(h)];
+    for p: in view { p* = 0 }
+    ui.render(list, u*.fonts mut&, view, w, h);
+    pic := image.Image.new(a, w, h).ok orelse panic("no memory");
+    defer pic mut&.drop(a);
+    for p: in pic.pixels, v: in view {
+        p* = .{ .r = u8.truncate(v* >> 16), .g = u8.truncate(v* >> 8), .b = u8.truncate(v*), .a = 255 };
+    }
+    bytes := image.png.encode(a, pic&).ok orelse panic("no memory");
+    defer a.free(bytes);
+    try std.fs.write_file(s, path, bytes);
+    println(f"{list.cmds.len} draw commands, written to {path*}");
+    rects: usize = 0;
+    for c: in list.cmds {
+        if c* == .rect { rects += 1 }
+    }
+    return rects;
+};
+
+main := proc() -> Result(Error) {
+    a := std.heap.allocator;
+    s := std.Stream.blocking();
+    args := std.process.args();
+    dir := args[1]* if args.len > 1 else "/tmp"&;
+    pixels := try a.alloc(u32, W * H * 4);
+    defer a.free(pixels);
+
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    path := try f"{dir*}/ui-builtin.png".allocate(a);
+    defer a.free(path);
+    rects := try draw(a, s, u mut&, pixels, path);
+
+    // twice the scale: the same layout, twice as many device pixels
+    u.scale = 2.0;
+    path2x := try f"{dir*}/ui-builtin-2x.png".allocate(a);
+    defer a.free(path2x);
+    rects2x := try draw_at(a, s, u mut&, pixels, path2x, W * 2, H * 2);
+    if rects2x != rects {
+        println(f"FAIL at scale 2: {rects2x} rectangles, {rects} at scale 1");
+        std.process.exit(1);
+    }
+    u.scale = 1.0;
+
+    regular := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Regular.ttf"&);
+    defer a.free(regular);
+    bold := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Bold.ttf"&);
+    defer a.free(bold);
+    t := ui.Ui.new(a, ui.Theme.light());
+    t mut&.set_fonts(ui.Fonts.load(a, regular, bold, 15.0).ok orelse panic("the Go fonts don't load"));
+    defer t mut&.drop();
+    path2 := try f"{dir*}/ui-truetype.png".allocate(a);
+    defer a.free(path2);
+    _ = try draw(a, s, t mut&, pixels, path2);
+    return .ok;
+};

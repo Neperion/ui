@@ -1,0 +1,72 @@
+// The demo UI shared by examples/settings.nox (in a window) and the tests
+// (drawn into a picture): a settings panel and a list that scrolls.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+
+export {
+    Demo,
+}
+
+FRUITS := ["Apple"&, "Apricot"&, "Banana"&, "Blackberry"&, "Cherry"&, "Clementine"&, "Date"&, "Fig"&, "Grape"&, "Guava"&, "Kiwi"&, "Lemon"&, "Lime"&, "Mango"&, "Melon"&, "Nectarine"&, "Orange"&, "Papaya"&, "Peach"&, "Pear"&, "Plum"&, "Quince"&, "Raspberry"&, "Strawberry"&];
+
+Demo := struct {
+    name: String = .{ },
+    sound: bool = true,
+    music: bool = false,
+    volume: f32 = 0.6,
+    saves: u32 = 0,
+    picked: usize = 0,
+};
+
+Demo.drop := proc(this: *mut Self, a: Allocator) {
+    this*.name mut&.drop(a);
+};
+
+// The whole UI, described from the demo's state.
+Demo.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.row(.{ .width = .grow, .height = .grow, .padding = ui.Insets.all(16.0), .gap = 16.0 }, proc() {
+        u.panel(.{ .width = .grow, .height = .grow }, proc() {
+            u.heading("Settings");
+            u.caption("Changes apply at once.");
+            u.separator();
+            u.row(.{ .width = .grow, .gap = 8.0, .align_y = .center }, proc() {
+                u.label("Name");
+                if u.text_field("name"&, this*.name mut&) { this*.saves += 1 }
+            });
+            _ = u.checkbox("Sound effects", this*.sound mut&);
+            _ = u.checkbox("Music", this*.music mut&);
+            u.row(.{ .width = .grow, .gap = 8.0, .align_y = .center }, proc() {
+                u.label("Volume");
+                _ = u.slider("volume"&, this*.volume mut&, 0.0, 1.0);
+                pct := u32.from(this*.volume * 100.0 + 0.5);
+                u.label(f"{pct}%");
+            });
+            u.paragraph("Text in a paragraph wraps to the width of its box, at spaces, as the window gets narrower or wider.");
+            u.spacer();
+            u.row(.{ .width = .grow, .gap = 8.0, .align_y = .center }, proc() {
+                saves := this*.saves;
+                u.caption(f"Saved {saves} times");
+                u.spacer();
+                if u.button("Reset") {
+                    this*.volume = 0.6;
+                    this*.sound = true;
+                    this*.music = false;
+                }
+                if u.button_primary("Save") { this*.saves += 1 }
+            });
+        });
+        u.panel(.{ .width = .{ .fixed = 220.0 }, .height = .grow }, proc() {
+            u.heading("Fruit");
+            picked := FRUITS[this*.picked];
+            u.caption(f"Picked: {picked*}");
+            u.scroll("fruit"&, .{ .width = .grow, .height = .grow, .gap = 2.0 }, proc() {
+                for name: in FRUITS, i: usize in 0.. {
+                    u.scope(i, proc() {
+                        if u.button(name*) { this*.picked = i }
+                    });
+                }
+            });
+        });
+    });
+};
