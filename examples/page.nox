@@ -71,7 +71,7 @@ static app: App = undefined;
 static pixels: [MAX_W * MAX_H]u32 = undefined;
 
 main := proc() -> i32 {
-    switch media.Window.open(.{ .title = "nox-ui"&, .size = [900, 600], .scaled = true }) {
+    switch media.Window.open(.{ .title = "ui"&, .size = [900, 600], .scaled = true }) {
         .ok => w: do {
             app = .{ .win = w, .u = ui.Ui.new(std.heap.allocator, ui.Theme.dark()) };
         }

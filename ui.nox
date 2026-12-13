@@ -1,6 +1,6 @@
-// nox-ui: user interfaces for Nox programs, drawn by the library itself.
+// ui: user interfaces for Nox programs, drawn by the library itself.
 //
-//     ui := import("../nox-ui/ui.nox");
+//     ui := import("../ui/ui.nox");
 //     u := ui.Ui.new(allocator, ui.Theme.dark());
 //     ...each frame:
 //     u mut&.begin(win&.size(), events);

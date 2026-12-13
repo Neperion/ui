@@ -102,7 +102,7 @@ Tools.describe := proc(this: *mut Self, u: *mut ui.Ui) {
         });
         u.split("files"&, .row, 200.0, proc() {
             u.scroll("tree"&, .{ .width = .grow, .height = .grow, .padding = ui.Insets.all(4.0) }, proc() {
-                _ = u.tree("nox-ui", proc() {
+                _ = u.tree("ui", proc() {
                     _ = u.tree("ui", proc() {
                         for f: in FILES&[0..FILES.len - 1], i: usize in 0.. {
                             if u.tree_item(f"{f**}", this*.file == i) {

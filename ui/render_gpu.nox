@@ -1,4 +1,4 @@
-// Draws a draw list with the GPU, through nox-gpu: one pipeline, a quad a
+// Draws a draw list with the GPU, through gpu: one pipeline, a quad a
 // rectangle or a glyph. Rounded boxes and borders are worked out per pixel
 // as render_cpu.nox does it; glyphs come from an atlas texture the renderer
 // fills as they are first drawn. Clips are scissor rectangles.
@@ -6,7 +6,7 @@ std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");
 math := std.math;
-gpu := import("../../nox-gpu/gpu.nox");
+gpu := import("../../gpu/gpu.nox");
 types := import("types.nox");
 fonts_mod := import("font.nox");
 
@@ -104,7 +104,7 @@ Renderer := struct {
 // little different from the processor's drawing; the plain format of the
 // same texture (`.bgra8unorm` for `.bgra8unorm_srgb`) draws the same.
 Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat) -> Self {
-    module := device.shader("nox-ui"&, SHADER&);
+    module := device.shader("ui"&, SHADER&);
     defer module.drop();
     attributes := [
         gpu.VertexAttribute{ .format = .float32x4, .offset = 0, .location = 0 },
@@ -116,7 +116,7 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
     ];
     over := gpu.BlendComponent{ .src = .one, .dst = .one_minus_src_alpha };     // premultiplied
     pipeline := device.render_pipeline(.{
-        .label = "nox-ui"&,
+        .label = "ui"&,
         .vertex = .{
             .module = module,
             .entry = "vertex"&,
@@ -128,9 +128,9 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
             .targets = [gpu.ColorTarget{ .format = format, .blend = gpu.BlendState{ .color = over, .alpha = over } }]&,
         },
     });
-    view := device.buffer(.{ .label = "nox-ui view"&, .size = 16, .usage = .{ .uniform = true, .copy_dst = true } });
+    view := device.buffer(.{ .label = "ui view"&, .size = 16, .usage = .{ .uniform = true, .copy_dst = true } });
     atlas := device.texture(.{
-        .label = "nox-ui glyphs"&,
+        .label = "ui glyphs"&,
         .size = .{ .width = ATLAS, .height = ATLAS },
         .format = .r8unorm,
         .usage = .{ .texture_binding = true, .copy_dst = true },
@@ -138,7 +138,7 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
     atlas_view := atlas.view();
     layout := pipeline.bind_group_layout(0);
     defer layout.drop();
-    group := device.bind_group("nox-ui"&, layout, [
+    group := device.bind_group("ui"&, layout, [
         gpu.BindGroupEntry.buffer(0, view),
         gpu.BindGroupEntry.view(1, atlas_view),
     ]&);
@@ -195,7 +195,7 @@ Renderer.draw := proc(
         capacity: usize = 256;
         while capacity < n { capacity *= 2 }
         this*.instances = this*.device.buffer(.{
-            .label = "nox-ui quads"&,
+            .label = "ui quads"&,
             .size = u64.from(capacity) * Quad.size,
             .usage = .{ .vertex = true, .copy_dst = true },
         });
@@ -211,11 +211,11 @@ Renderer.draw := proc(
         background = .{ .r = channel(c.r, srgb), .g = channel(c.g, srgb), .b = channel(c.b, srgb), .a = f64.from(c.a) / 255.0 };
     }
     pass := encoder.render_pass(.{
-        .label = "nox-ui"&,
+        .label = "ui"&,
         .colors = [gpu.ColorAttachment{ .view = target, .load = load, .clear = background }]&,
     });
     if n > 0 {
-        instances := this*.instances? orelse panic("nox-ui: no instance buffer");
+        instances := this*.instances? orelse panic("ui: no instance buffer");
         q.write(instances, 0, this*.quads.elems);
         pass.set_pipeline(this*.pipeline);
         pass.set_bind_group(0, this*.group);
@@ -367,5 +367,5 @@ mix := proc(face: u64, code: u32) -> u64 {
 };
 
 oom := proc(r: Result(AllocError)) {
-    if r == .err { panic("nox-ui: out of memory") }
+    if r == .err { panic("ui: out of memory") }
 };

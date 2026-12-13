@@ -1,4 +1,4 @@
-// What every part of nox-ui shares: colours, rectangles, sizes, the
+// What every part of ui shares: colours, rectangles, sizes, the
 // options of a box, and the draw list a renderer consumes.
 std := import("std.nox");
 using std.prelude;

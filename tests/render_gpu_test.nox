@@ -1,17 +1,17 @@
-// Draws the demo UI with the GPU (nox-gpu) and with the processor, and
+// Draws the demo UI with the GPU (gpu) and with the processor, and
 // checks that both pictures agree: once with the built-in font, once with
 // TrueType fonts (the Go fonts of media's tests, at 15 pixels). Writes
 // the GPU's pictures as PNG files.
 //
 //     nox run tests/render_gpu_test.nox WGPU_FLAGS [-- out-directory]   (default /tmp)
 //
-// WGPU_FLAGS: wgpu-native's, as in nox-gpu's README. Without a GPU, Mesa's
+// WGPU_FLAGS: wgpu-native's, as in gpu's README. Without a GPU, Mesa's
 // lavapipe (VK_ICD_FILENAMES=.../lvp_icd.json) runs it on the processor.
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
 ui_gpu := import("../ui_gpu.nox");
-gpu := import("../../nox-gpu/gpu.nox");
+gpu := import("../../gpu/gpu.nox");
 demo := import("../examples/demo.nox");
 image := import("../../media/image.nox");
 media := import("../../media/platform/types.nox");

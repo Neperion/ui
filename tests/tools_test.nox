@@ -243,16 +243,19 @@ main := proc() -> Result(Error) {
 
     // the tree
     r.check(!r.shows("examples"&), "the tree starts closed"&);
-    r.click("nox-ui"&);
-    r.check(r.shows("examples"&) and r.shows("ui"&), "a click opens a node"&);
-    r.click("ui"&);
+    r.click("ui"&);                             // the repository's node
+    r.check(r.shows("examples"&), "a click opens a node"&);
+    // its folder ui/, the row below (the same name: rect_of_text finds the first)
+    folder := r.center("ui"&);
+    folder[1] += r*.u&.row_height();
+    r.click_at(folder);
     r.click("theme.nox"&);
     r.check(r*.t.file == 6 and r.status_is("theme.nox"&), "a click on an item picks it"&);
-    r.click("ui"&);
+    r.click_at(folder);
     closed := true;
     if r*.u&.rect_of_text("theme.nox"&)? => t: { closed = t.x > 300.0 }     // (the table's File column)
-    r.check(closed, "a second click closes it"&);
-    r.click("ui"&);
+    r.check(closed and r.shows("examples"&), "a second click closes it (not its parent)"&);
+    r.click_at(folder);
     r.check(r.center("theme.nox"&)[0] < 300.0, "and it opens again"&);
 
     // the log's wheel

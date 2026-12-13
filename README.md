@@ -1,4 +1,4 @@
-# nox-ui
+# ui
 
 User interfaces for Nox programs: boxes, text, buttons, checkboxes,
 sliders, text fields, lists that scroll. Drawn by the library itself, the
@@ -19,7 +19,7 @@ The look comes from a typed theme struct.
 | Keyboard: Tab and Shift+Tab move the focus; Space and Enter press; text fields edit with arrows, Home, End, Backspace, Delete (Ctrl: by words) | works |
 | Text selection (Shift, Ctrl+A, mouse drag) and the clipboard (Ctrl+C, Ctrl+X, Ctrl+V), the system's through the media library | works |
 | Drawing on the processor (for `media.Window.present`, or a picture), also in a page through the media library's canvas (`examples/web/`) | works |
-| Drawing on the GPU (nox-gpu: Vulkan, Direct3D 12, Metal, a page's WebGPU), the same picture as the processor's | works on Linux (lavapipe); page: next |
+| Drawing on the GPU (gpu: Vulkan, Direct3D 12, Metal, a page's WebGPU), the same picture as the processor's | works on Linux (lavapipe); page: next |
 | Fonts: a built-in Inter at 14 px (no file needed), or any TrueType or OpenType font at any size, through media.text and a glyph atlas | works |
 | High-DPI screens: layout in layout pixels, drawing at `scale` device pixels each, following the screen's (the media library's `.scale` events) | works |
 | Tool widgets: panes split by a bar to drag, lists and tables that describe only the rows in view (sorting, column edges to drag, the keys), trees, menus in a bar, submenus, context menus, tabs | works |
@@ -35,7 +35,7 @@ choices made on 2026-12-13).
 Until Nox has a build file, import it by path:
 
 ```nox
-ui := import("../nox-ui/ui.nox");
+ui := import("../ui/ui.nox");
 ```
 
 ### A frame
@@ -137,12 +137,12 @@ rule), which is there when Ctrl+V arrives.
 
 ### Drawing on the GPU
 
-`ui_gpu.nox` draws a frame with nox-gpu (which sits next to nox-ui). It is
-apart from `ui.nox` because nox-gpu needs wgpu-native to build on the
+`ui_gpu.nox` draws a frame with gpu (which sits next to ui). It is
+apart from `ui.nox` because gpu needs wgpu-native to build on the
 desktop; a program drawing on the processor doesn't.
 
 ```nox
-ui_gpu := import("../nox-ui/ui_gpu.nox");
+ui_gpu := import("../ui/ui_gpu.nox");
 r := ui_gpu.Renderer.new(allocator, device, format);   // a surface's format, say
 ...each frame:
 list := u mut&.end();
@@ -249,7 +249,7 @@ against an element's final box: a knob, a cursor).
 - `ui/theme.nox`: `Theme`, `ButtonStyle`, the dark and light themes.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
 - `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels.
-- `ui_gpu.nox`, `ui/render_gpu.nox`, `ui/render_gpu.wgsl`: draws a draw list with the GPU (nox-gpu).
+- `ui_gpu.nox`, `ui/render_gpu.nox`, `ui/render_gpu.wgsl`: draws a draw list with the GPU (gpu).
 - `examples/demo.nox`: a settings panel and a list, used by the example and the tests.
 - `examples/settings.nox`: the demo in a window, drawn on the processor.
 - `examples/settings_gpu.nox`: the same, drawn by the GPU.
@@ -266,13 +266,13 @@ nox run tests/layout_test.nox     # sizes, places, wrapping, as numbers
 nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, replayed as events
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
-nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (nox-gpu next to it too)
+nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (gpu next to it too)
 ```
 
 In a page: `nox build --target wasm32-freestanding -O fast examples/page.nox -o examples/web/page.wasm`,
 then serve `examples/web/` with the media library's `js/media.js` and the compiler's `lib/js/nox.js` beside it.
 
-WGPU_FLAGS are wgpu-native's, as in nox-gpu's README. Without a GPU, Mesa's
+WGPU_FLAGS are wgpu-native's, as in gpu's README. Without a GPU, Mesa's
 lavapipe (`VK_ICD_FILENAMES=.../lvp_icd.json`) runs them on the processor.
 
 On Linux without a screen: `Xvfb :7 &`, `DISPLAY=:7 nox run examples/settings.nox`,

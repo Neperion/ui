@@ -178,7 +178,7 @@ Ui.focusable := proc(this: *mut Self, i: u32, p: Press) -> bool {
 };
 
 oom := proc(r: Result(AllocError)) {
-    if r == .err { panic("nox-ui: out of memory") }
+    if r == .err { panic("ui: out of memory") }
 };
 
 // ---------------------------------------------------------------- buttons

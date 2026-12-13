@@ -1,14 +1,14 @@
-// The demo UI in a window, drawn by the GPU (nox-gpu; media and
-// nox-gpu sit next to nox-ui).
+// The demo UI in a window, drawn by the GPU (gpu; media and
+// gpu sit next to ui).
 //
 //     nox run examples/settings_gpu.nox WGPU_FLAGS           (close the window to quit)
 //     nox run examples/settings_gpu.nox WGPU_FLAGS -- 100    (stops after 100 frames)
 //
-// WGPU_FLAGS: wgpu-native's, as in nox-gpu's README.
+// WGPU_FLAGS: wgpu-native's, as in gpu's README.
 std := import("std.nox");
 using std.prelude;
 media := import("../../media/media.nox");
-gpu := import("../../nox-gpu/gpu.nox");
+gpu := import("../../gpu/gpu.nox");
 ui := import("../ui.nox");
 ui_gpu := import("../ui_gpu.nox");
 demo := import("demo.nox");
@@ -42,7 +42,7 @@ App.new := proc(win: media.Window, stop_after: usize) -> Result(gpu.Error, Self)
     instance := gpu.Instance.new();
     surface := try instance.surface(win&.handle());
     adapter := try instance.adapter(s, .{ .surface = surface });
-    device := try adapter.device(s, .{ .label = "nox-ui"& });
+    device := try adapter.device(s, .{ .label = "ui"& });
     format := plain(surface.preferred_format(adapter));
     size := win&.size();
     surface.configure(device, .{ .format = format, .width = size[0], .height = size[1] });
@@ -130,7 +130,7 @@ main := proc() -> i32 {
     stop_after: usize = 0;
     args := std.process.args();
     if args.len >= 2 { stop_after = usize.parse(args[1]*, 10).ok orelse 0 }
-    switch media.Window.open(.{ .title = "nox-ui on the GPU"&, .size = [720, 440], .scaled = true }) {
+    switch media.Window.open(.{ .title = "ui on the GPU"&, .size = [720, 440], .scaled = true }) {
         .ok => win: do {
             switch App.new(win, stop_after) {
                 .ok => a: do { app = a }

@@ -1,4 +1,4 @@
-// nox-ui's GPU renderer: one instanced quad a rectangle or a glyph.
+// ui's GPU renderer: one instanced quad a rectangle or a glyph.
 // Rounded boxes and their borders are worked out per pixel the way the
 // processor's renderer does it (render_cpu.nox), so both draw the same.
 

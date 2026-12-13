@@ -22,7 +22,7 @@ export {
 }
 
 oom := proc(r: Result(AllocError)) {
-    if r == .err { panic("nox-ui: out of memory") }
+    if r == .err { panic("ui: out of memory") }
 };
 
 // The height of a row of a list, a table, a tree or a menu.

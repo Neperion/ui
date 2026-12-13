@@ -230,7 +230,7 @@ Ui.drop := proc(this: *mut Self) {
 };
 
 oom := proc(r: Result(AllocError)) {
-    if r == .err { panic("nox-ui: out of memory") }
+    if r == .err { panic("ui: out of memory") }
 };
 
 // ---------------------------------------------------------------- clipboard
@@ -599,7 +599,7 @@ Ui.keep_text := proc(this: *mut Self, text: *[]u8) -> (u32, u32) {
 Ui.keep_format := proc(this: *mut Self, f: Format) -> (u32, u32) {
     start := this*.text.elems.len;
     state := Sink{ .list = this*.text mut&, .a = this*.a };
-    if !builtin.write_format(f, usize.from(state mut&), sink&) { panic("nox-ui: out of memory") }
+    if !builtin.write_format(f, usize.from(state mut&), sink&) { panic("ui: out of memory") }
     return (u32.from(start), u32.from(this*.text.elems.len - start));
 };
 

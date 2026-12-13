@@ -1,4 +1,4 @@
-# Friction met while writing nox-ui
+# Friction met while writing ui
 
 Only what really got in the way.
 
