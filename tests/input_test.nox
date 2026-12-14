@@ -19,16 +19,14 @@ CTRL_SHIFT := media.Mods{ .shift = true, .ctrl = true, .alt = false, .super = fa
 static system: [64]u8 = undefined;
 static system_len: usize = 0;
 
-system_set := proc(ctx: usize, text: *[]u8) {
+system_set := proc(ctx: usize, text: *str) {
     for b: in text, i: usize in 0.. { system[i] = b* }
     system_len = text.len;
 };
 
-system_get := proc(ctx: usize, a: std.mem.Allocator) -> ?*mut []u8 {
+system_get := proc(ctx: usize, a: std.mem.Allocator) -> ?*mut str {
     if system_len == 0 { return null }
-    got := a.alloc(u8, system_len).ok orelse return null;
-    for b: in got, i: usize in 0.. { b* = system[i] }
-    return got;
+    return a.dupe_str((*str).from(system&[0..system_len])).ok;
 };
 
 system_holds := proc(text: *str) -> bool {
@@ -127,27 +125,27 @@ main := proc() -> i32 {
     r.click_at([field.x + field.w - 4.0, field.y + field.h / 2.0]);
     r.type_text(" the owl"&);
     r.keys([media.Key{ .backspace }]&);
-    r.check(r*.d.name&.eql("Otus the ow"&), "typing goes to the focused field, Backspace erases"&);
+    r.check(r*.d.name.text.eq("Otus the ow"&), "typing goes to the focused field, Backspace erases"&);
     r.keys([media.Key{ .home }]&);
     r.type_text(">"&);
-    r.check(r*.d.name&.eql(">Otus the ow"&), "Home moves the cursor to the start"&);
+    r.check(r*.d.name.text.eq(">Otus the ow"&), "Home moves the cursor to the start"&);
 
     // selecting, copying and pasting (the Ui's own clipboard first)
     r.keys_with(CTRL, [media.Key{ .right }]&);
     r.keys_with(CTRL_SHIFT, [media.Key{ .right }]&);
     r.keys_with(CTRL, [media.Key{ .c }]&);
-    r.check(r*.u.copied.elems.eq(" the"&), "Ctrl+Right moves by a word, with Shift it selects; Ctrl+C copies"&);
+    r.check(r*.u.copied.text.eq(" the"&), "Ctrl+Right moves by a word, with Shift it selects; Ctrl+C copies"&);
     r.keys([media.Key{ .end }]&);
     r.keys_with(CTRL, [media.Key{ .v }]&);
-    r.check(r*.d.name&.eql(">Otus the ow the"&), "Ctrl+V pastes at the cursor"&);
+    r.check(r*.d.name.text.eq(">Otus the ow the"&), "Ctrl+V pastes at the cursor"&);
     r.keys_with(SHIFT, [media.Key{ .left }, media.Key{ .left }, media.Key{ .left }, media.Key{ .left }]&);
     r.keys([media.Key{ .backspace }]&);
-    r.check(r*.d.name&.eql(">Otus the ow"&), "Shift+Left selects, Backspace erases the selection"&);
+    r.check(r*.d.name.text.eq(">Otus the ow"&), "Shift+Left selects, Backspace erases the selection"&);
     r.keys_with(CTRL, [media.Key{ .a }, media.Key{ .x }]&);
-    r.check(r*.d.name&.eql(""&), "Ctrl+A, Ctrl+X cuts it all"&);
+    r.check(r*.d.name.text.eq(""&), "Ctrl+A, Ctrl+X cuts it all"&);
     r*.u mut&.copy("Otus\nthe\towl"&);
     r.keys_with(CTRL, [media.Key{ .v }]&);
-    r.check(r*.d.name&.eql("Otus the owl"&), "a pasted line break or tab becomes a space"&);
+    r.check(r*.d.name.text.eq("Otus the owl"&), "a pasted line break or tab becomes a space"&);
 
     // the system's clipboard, through Ui.clipboard
     r*.u.clipboard = ui.Clipboard{ .ctx = 0, .set = system_set&, .get = system_get& };
@@ -156,7 +154,7 @@ main := proc() -> i32 {
     r.check(system_holds("Otus the owl"&), "a copy goes to the clipboard given"&);
     system_set(0, "Otus"&);
     r.keys_with(CTRL, [media.Key{ .a }, media.Key{ .v }]&);
-    r.check(r*.d.name&.eql("Otus"&), "a paste comes from it"&);
+    r.check(r*.d.name.text.eq("Otus"&), "a paste comes from it"&);
     r*.u.clipboard = null;
 
     // a drag over the text selects; typing replaces the selection
@@ -172,7 +170,7 @@ main := proc() -> i32 {
     let_go := [media.Event{ .button = .{ .button = .left, .down = false, .x = field.x + field.w - 4.0, .y = y } }];
     r.frame(let_go&[..]);
     r.type_text(">Otus the ow"&);
-    r.check(r*.d.name&.eql(">Otus the ow"&), "a drag selects, typing replaces the selection"&);
+    r.check(r*.d.name.text.eq(">Otus the ow"&), "a drag selects, typing replaces the selection"&);
     r.keys([media.Key{ .enter }]&);
     r.check(r*.d.saves == 2, "Enter in the field reports it"&);
 
@@ -215,7 +213,7 @@ main := proc() -> i32 {
     r.keys([media.Key{ .tab }]&);
     r.check(r*.u.focus != 0, "Tab gives the first widget the focus"&);
     r.type_text("!"&);
-    r.check(r*.d.name&.eql("!"&), "the first widget is the text field, Tab selects its text"&);
+    r.check(r*.d.name.text.eq("!"&), "the first widget is the text field, Tab selects its text"&);
     r.keys([media.Key{ .tab }, media.Key{ .tab }, media.Key{ .space }]&);
     r.check(r*.d.music, "Tab, Tab, Space ticks the second checkbox"&);
 

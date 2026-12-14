@@ -59,13 +59,13 @@ main := proc() -> Result(Error) {
 
     u := ui.Ui.new(a, ui.Theme.dark());
     defer u mut&.drop();
-    path := try f"{dir*}/ui-builtin.png".allocate(a);
+    path := try f"{dir*#s}/ui-builtin.png".allocate(a);
     defer a.free(path);
     rects := try draw(a, s, u mut&, pixels, path);
 
     // twice the scale: the same layout, twice as many device pixels
     u.scale = 2.0;
-    path2x := try f"{dir*}/ui-builtin-2x.png".allocate(a);
+    path2x := try f"{dir*#s}/ui-builtin-2x.png".allocate(a);
     defer a.free(path2x);
     rects2x := try draw_at(a, s, u mut&, pixels, path2x, W * 2, H * 2);
     if rects2x != rects {
@@ -81,7 +81,7 @@ main := proc() -> Result(Error) {
     t := ui.Ui.new(a, ui.Theme.light());
     t mut&.set_fonts(ui.Fonts.load(a, regular, bold, 15.0).ok orelse panic("the Go fonts don't load"));
     defer t mut&.drop();
-    path2 := try f"{dir*}/ui-truetype.png".allocate(a);
+    path2 := try f"{dir*#s}/ui-truetype.png".allocate(a);
     defer a.free(path2);
     _ = try draw(a, s, t mut&, pixels, path2);
     return .ok;

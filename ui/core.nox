@@ -185,7 +185,7 @@ Ui := struct {
     salt: u64 = 0,                      // mixed into ids (`Ui.scope`)
     scale: f32 = 1.0,                   // device pixels a layout pixel (a high DPI screen: 1.5, 2)
     clipboard: ?Clipboard = null,       // null: copies stay inside the Ui
-    copied: List(u8) = .{ },            // the last copy or paste
+    copied: String = .{ },              // the last copy or paste
     floating: List(u32) = .{ },         // floating boxes, drawn after the rest
     in_float: bool = false,             // drawing them
     over_float: bool = false,           // the pointer is over one (last frame's boxes)
@@ -203,8 +203,8 @@ Ui := struct {
 // is none), `ctx` is passed back to both.
 Clipboard := struct {
     ctx: usize,
-    set: *proc(ctx: usize, text: *[]u8),
-    get: *proc(ctx: usize, a: Allocator) -> ?*mut []u8,
+    set: *proc(ctx: usize, text: *str),
+    get: *proc(ctx: usize, a: Allocator) -> ?*mut str,
 };
 
 Ui.new := proc(a: Allocator, theme: Theme) -> Self {
@@ -235,24 +235,24 @@ oom := proc(r: Result(AllocError)) {
 
 // ---------------------------------------------------------------- clipboard
 
-// Puts `text` (UTF-8) on the clipboard.
-Ui.copy := proc(this: *mut Self, text: *[]u8) {
+// Puts `text` on the clipboard.
+Ui.copy := proc(this: *mut Self, text: *str) {
     this*.copied mut&.clear();
-    oom(this*.copied mut&.extend(this*.a, text));
+    oom(this*.copied mut&.append(this*.a, text));
     if this*.clipboard? => c: { c.set*(c.ctx, text) }
 };
 
 // The clipboard's text, null when it holds none. It stays until the next
 // `copy` or `paste`.
-Ui.paste := proc(this: *mut Self) -> ?*[]u8 {
+Ui.paste := proc(this: *mut Self) -> ?*str {
     if this*.clipboard? => c: {
         this*.copied mut&.clear();
         got := c.get*(c.ctx, this*.a)? orelse return null;
-        oom(this*.copied mut&.extend(this*.a, got));
+        oom(this*.copied mut&.append(this*.a, got));
         this*.a.free(got);
     }
-    if this*.copied.elems.len == 0 { return null }
-    return this*.copied.elems;
+    if this*.copied.text.len == 0 { return null }
+    return this*.copied.text;
 };
 
 // ---------------------------------------------------------------- ids

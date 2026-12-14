@@ -161,7 +161,7 @@ Tools.describe := proc(this: *mut Self, u: *mut ui.Ui) {
         });
         u.row(.{ .width = .grow, .padding = ui.Insets.xy(10.0, 4.0), .fill = u*.theme.panel }, proc() {
             said := this*.status&[0..this*.status_len];
-            u.caption(f"{said*}");
+            u.caption(f"{said*#s}");
         });
     });
 };

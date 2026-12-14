@@ -153,7 +153,7 @@ main := proc() -> Result(Error) {
     r.check(!r.shows("Save"&), "the File menu starts closed"&);
     r.click("File"&);
     r.check(r.shows("Save"&) and r.shows("Ctrl+S"&), "a click on File opens it, with the shortcuts"&);
-    path := try f"{dir*}/ui-tools-menu.png".allocate(a);
+    path := try f"{dir*#s}/ui-tools-menu.png".allocate(a);
     defer a.free(path);
     r.move(r.center("Open recent"&));
     r.check(r.shows("notes.md"&), "pointing at a submenu opens it"&);
@@ -214,7 +214,7 @@ main := proc() -> Result(Error) {
     r.check(!r.shows("Copy name"&), "the context menu starts closed"&);
     r.click_with([600.0, 150.0], .right);
     r.check(r.shows("Copy name"&), "the right button opens the context menu"&);
-    path2 := try f"{dir*}/ui-tools-context.png".allocate(a);
+    path2 := try f"{dir*#s}/ui-tools-context.png".allocate(a);
     defer a.free(path2);
     try r.picture(a, s, pixels, path2);
     before := r*.t.symbol;
@@ -264,7 +264,7 @@ main := proc() -> Result(Error) {
     r.check(!r.shows("compiled core.nox in 0 ms"&), "the wheel scrolls the log"&);
     r.check(r*.u.elements.elems.len < 400, "still only the rows in view"&);
 
-    path3 := try f"{dir*}/ui-tools.png".allocate(a);
+    path3 := try f"{dir*#s}/ui-tools.png".allocate(a);
     defer a.free(path3);
     try r.picture(a, s, pixels, path3);
     if r*.failed > 0 {

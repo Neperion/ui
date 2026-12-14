@@ -315,10 +315,10 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
     mouse_x := this*.input.mouse[0] - m.rect.x - pad.left + m.text_scroll;
     if p.hover and this*.input.pressed[0] {
         // the cursor goes to the character boundary nearest the click
-        m.cursor = nearest_boundary(font, s.as_str(), mouse_x);
+        m.cursor = nearest_boundary(font, s*.text, mouse_x);
         if !this*.input.mods.shift { m.anchor = m.cursor }
     } else if p.held {
-        m.cursor = nearest_boundary(font, s.as_str(), mouse_x);     // dragged: selects
+        m.cursor = nearest_boundary(font, s*.text, mouse_x);     // dragged: selects
     } else if focused and !m.had_focus {
         m.anchor = 0;       // tabbed to: all of it selected
         m.cursor = s.len();
@@ -330,12 +330,12 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
             if c* >= 32 and c* != 127 {
                 buffer: [4]u8;
                 if std.unicode.utf8_encode(c*, buffer mut&).ok => n: {
-                    insert_text(a, s, m mut&, buffer&[0..n]);
+                    insert_text(a, s, m mut&, (*str).from(buffer&[0..n]));
                 }
             }
         }
         for k: in this*.input.keys&[0..this*.input.nkeys] {
-            text := s.as_str();
+            text := s*.text;
             shift := k*.mods.shift;
             by_word := k*.mods.ctrl;
             command := k*.mods.ctrl;        // Cmd on macOS, once media has it
@@ -389,11 +389,11 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
                     }
                 }
                 .c do {
-                    if command and lo != hi { this.copy(text[lo..hi]) }
+                    if command and lo != hi { this.copy(text.part(lo, hi)) }
                 }
                 .x do {
                     if command and lo != hi {
-                        this.copy(text[lo..hi]);
+                        this.copy(text.part(lo, hi));
                         s.remove_range(lo, hi);
                         m.cursor = lo;
                         m.anchor = lo;
@@ -411,7 +411,7 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
         }
     }
     // keep the cursor in view
-    text := s.as_str();
+    text := s*.text;
     cursor_x := font.measure(text[0..m.cursor]);
     inner := m.rect.w - pad.left - pad.right - 2.0;
     if inner > 0.0 {
@@ -444,7 +444,7 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
 
 // Replaces the selection with `text`, one line: line breaks and tabs become
 // spaces, other control characters go.
-insert_text := proc(a: Allocator, s: *mut String, m: *mut core.Memory, text: *[]u8) {
+insert_text := proc(a: Allocator, s: *mut String, m: *mut core.Memory, text: *str) {
     lo := m*.anchor if m*.anchor < m*.cursor else m*.cursor;
     hi := m*.anchor if m*.anchor > m*.cursor else m*.cursor;
     s.remove_range(lo, hi);
@@ -453,7 +453,7 @@ insert_text := proc(a: Allocator, s: *mut String, m: *mut core.Memory, text: *[]
     for b: in text, i: usize in 0.. {
         if b* < 32 or b* == 127 {
             if i > from {
-                oom(s.insert(a, at, text[from..i]));
+                oom(s.insert(a, at, text.part(from, i)));      // (a control byte ends a character)
                 at += i - from;
             }
             if b* == 10 or b* == 9 {
@@ -464,7 +464,7 @@ insert_text := proc(a: Allocator, s: *mut String, m: *mut core.Memory, text: *[]
         }
     }
     if text.len > from {
-        oom(s.insert(a, at, text[from..text.len]));
+        oom(s.insert(a, at, text.part(from, text.len)));
         at += text.len - from;
     }
     m*.cursor = at;

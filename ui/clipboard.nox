@@ -18,11 +18,11 @@ Clipboard.window := proc(win: *mut media.Window) -> Clipboard {
     return .{ .ctx = usize.from(win), .set = window_set&, .get = window_get& };
 };
 
-window_set := proc(ctx: usize, text: *[]u8) {
+window_set := proc(ctx: usize, text: *str) {
     _ = (*mut media.Window).from(ctx).set_clipboard(text);
 };
 
-window_get := proc(ctx: usize, a: Allocator) -> ?*mut []u8 {
+window_get := proc(ctx: usize, a: Allocator) -> ?*mut str {
     if (*mut media.Window).from(ctx).clipboard(a).ok => got: {
         return got;
     }
