@@ -26,9 +26,26 @@ The look comes from a typed theme struct.
 | Floating boxes (out of the flow, above the rest: what menus are made of) | works |
 | Double-click to select a word, multi-line editing, tooltips, dialogs, keys in menus, a grid layout | later |
 
-Design: [the proposal](https://claude.ai/artifact/UX9QK4oRqaLo3yU8He7mo2)
-(immediate API with late layout, flexbox subset, typed theme: the three
-choices made on 2026-12-13).
+Design choices: an immediate API with the layout solved late, a flexbox
+subset, and a typed theme.
+
+## Getting started
+
+You need [Nox](https://github.com/Neperion/nox) (its README says how to
+install it or build it from source with a C compiler) and a C compiler.
+The libraries import each other by path, so clone them side by side in
+one folder:
+
+```sh
+git clone https://github.com/Neperion/nox      # or install a release
+git clone https://github.com/Neperion/ui
+git clone https://github.com/Neperion/media
+git clone https://github.com/Neperion/gpu        # only to draw on the GPU
+```
+
+ui uses [media](https://github.com/Neperion/media) for windows, input,
+the clipboard and fonts, and [gpu](https://github.com/Neperion/gpu) only
+when it draws on the GPU (`ui_gpu.nox`).
 
 ## Use
 

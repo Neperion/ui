@@ -1,0 +1,58 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+      WGPU: https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ui
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/media
+          path: media
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/gpu
+          path: gpu
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/nox
+          path: nox
+      - id: nox
+        run: echo "sha=$(git -C nox rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: nox-cache
+        with:
+          path: nox/bin
+          key: nox-${{ runner.os }}-${{ steps.nox.outputs.sha }}
+      - name: Build Nox
+        if: steps.nox-cache.outputs.cache-hit != 'true'
+        run: cd nox && sh bootstrap/build.sh
+      - run: echo "$GITHUB_WORKSPACE/nox/bin" >> "$GITHUB_PATH"
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libxcb1-dev libasound2-dev gcc-mingw-w64-x86-64 clang lld libclang-rt-18-dev-wasm32
+      - name: wgpu-native
+        run: curl -sSL "$WGPU" -o /tmp/wgpu.zip && mkdir -p /tmp/wgpu && unzip -q /tmp/wgpu.zip -d /tmp/wgpu
+      - name: Tests
+        working-directory: ui
+        run: |
+          mkdir -p /tmp/ui-out
+          nox run tests/layout_test.nox
+          nox run tests/input_test.nox
+          nox run tests/tools_test.nox
+          nox run tests/render_test.nox -- /tmp/ui-out
+          nox run tests/render_gpu_test.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
+            --cflag -L/tmp/wgpu/lib --cflag -Wl,-rpath,/tmp/wgpu/lib
+      - name: Build the examples (Windows, page)
+        working-directory: ui
+        run: |
+          nox build examples/settings.nox --target x86_64-windows -o /tmp/settings.exe
+          nox build examples/tools.nox --target x86_64-windows -o /tmp/tools.exe
+          nox build --target wasm32-freestanding -O fast examples/page.nox -o /tmp/page.wasm

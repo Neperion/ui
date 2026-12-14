@@ -21,7 +21,7 @@ Only what really got in the way.
    (`.baked => b:`) silently gets the payload's address instead of the
    payload. With a pointer payload this read stack memory and panicked at
    random, depending on argv's length. Repro:
-   notes/ui-repros/switch_mixed_capture.nox (sent to the ecosystem thread).
+   reported to the compiler with a small program.
    Worked around: both prongs bound by value (the union has gone since:
    the built-in fonts are read by media.text like any other). Fixed in
    the compiler since (tests/lang/switch_mixed_capture.nox).
@@ -29,8 +29,9 @@ Only what really got in the way.
    pointer) or a copy, nothing between: a switch on a `*Self` (read-only)
    can't avoid copying a large payload, and can't use `mut&` ("need a
    mutable lvalue subject"). Here the large payload became a pointer.
-7. **`a * b * (c)` parses as a call through a pointer** (known:
-   notes/voxel-repros/mul_paren.nox). Met again in media.text's rasterizer.
+7. **`a * b * (c)` parsed as a call through a pointer** (known from
+   another program). Met again in media.text's rasterizer. Fixed in the
+   compiler since.
 8. **A closure parameter can't be called from another closure.** The table
    wanted to hand the list's row loop a procedure literal that calls the
    table's own `cell` parameter: "'proc' uses local variables of a
