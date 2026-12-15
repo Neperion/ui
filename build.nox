@@ -1,0 +1,15 @@
+// ui's packages: media (windows, input, fonts) and gpu (only for
+// ui_gpu.nox), from their GitHub repositories at a known commit. To work
+// on one beside ui, point it at a folder: `.media = .{ .path = "../media" }`.
+deps := .{
+    .gpu = .{
+        .url = "https://github.com/Neperion/gpu/archive/dc0f26c201d27504b02a4208f1a31bd28af84067.tar.gz",
+        .hash = "sha256-134a8c51b8e941b8b99e480dbe5cb308b5c235b724375a85ae1f5160cc7187be",
+        .strip = 1,
+    },
+    .media = .{
+        .url = "https://github.com/Neperion/media/archive/0c85b910d309fe77952744fbe7d37b28ffcdd532.tar.gz",
+        .hash = "sha256-4270b21bdb7ec583e2379ebdbff89e98a42ae7db49004afadd83467c1f22c9bc",
+        .strip = 1,
+    },
+};

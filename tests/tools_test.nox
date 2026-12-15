@@ -8,8 +8,8 @@ std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
 tools := import("../examples/tools_demo.nox");
-image := import("../../media/image.nox");
-media := import("../../media/platform/types.nox");
+image := import("media/image.nox");
+media := import("media/platform/types.nox");
 
 W := 900;
 H := 600;

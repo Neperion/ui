@@ -7,7 +7,7 @@
 std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");
-media := import("../../media/media.nox");
+media := import("media");
 ui := import("../ui.nox");
 demo := import("demo.nox");
 

@@ -11,10 +11,10 @@ std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
 ui_gpu := import("../ui_gpu.nox");
-gpu := import("../../gpu/gpu.nox");
+gpu := import("gpu");
 demo := import("../examples/demo.nox");
-image := import("../../media/image.nox");
-media := import("../../media/platform/types.nox");
+image := import("media/image.nox");
+media := import("media/platform/types.nox");
 
 W: u32 = 720;
 H: u32 = 440;

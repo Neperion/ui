@@ -9,7 +9,7 @@ std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");
 types := import("types.nox");
-text := import("../../media/text.nox");
+text := import("media/text.nox");
 Font := types.Font;
 
 export {

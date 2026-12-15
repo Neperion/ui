@@ -33,27 +33,25 @@ subset, and a typed theme.
 
 You need [Nox](https://github.com/Neperion/nox) (its README says how to
 install it or build it from source with a C compiler) and a C compiler.
-The libraries import each other by path, so clone them side by side in
-one folder:
-
-```sh
-git clone https://github.com/Neperion/nox      # or install a release
-git clone https://github.com/Neperion/ui
-git clone https://github.com/Neperion/media
-git clone https://github.com/Neperion/gpu        # only to draw on the GPU
-```
-
 ui uses [media](https://github.com/Neperion/media) for windows, input,
 the clipboard and fonts, and [gpu](https://github.com/Neperion/gpu) only
-when it draws on the GPU (`ui_gpu.nox`).
+when it draws on the GPU (`ui_gpu.nox`). Its `build.nox` names both, at a
+known commit, and Nox fetches them when it first builds ui.
 
 ## Use
 
-Until Nox has a build file, import it by path:
+Name ui in your program's `build.nox` (`nox fetch --save ui URL` with an
+archive of a commit), then import it by name:
 
 ```nox
-ui := import("../ui/ui.nox");
+ui := import("ui");
+ui_gpu := import("ui/ui_gpu.nox");      // to draw on the GPU
 ```
+
+A program that uses media or gpu itself should name the same commits as
+ui's `build.nox`, so that both use one copy (one `media.Event`, one
+`gpu.Device`). To work on ui beside a program, point the program's entry
+at a folder: `.ui = .{ .path = "../ui" }`.
 
 ### A frame
 
