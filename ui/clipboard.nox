@@ -5,7 +5,7 @@
 // The window must stay where it is while the Ui uses it.
 std := import("std.nox");
 using std.prelude;
-media := import("../../media/media.nox");
+media := import("media");
 core := import("core.nox");
 
 Clipboard := core.Clipboard;

@@ -6,7 +6,7 @@ std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
 demo := import("../examples/demo.nox");
-media := import("../../media/platform/types.nox");
+media := import("media/platform/types.nox");
 
 W := 720;
 H := 440;

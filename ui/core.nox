@@ -11,7 +11,7 @@ math := std.math;
 types := import("types.nox");
 fonts_mod := import("font.nox");
 theme_mod := import("theme.nox");
-media := import("../../media/platform/types.nox");
+media := import("media/platform/types.nox");
 
 Color := types.Color;
 Rect := types.Rect;

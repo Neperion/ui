@@ -5,7 +5,7 @@
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
-media := import("../../media/platform/types.nox");
+media := import("media/platform/types.nox");
 
 static failed: u32 = 0;
 

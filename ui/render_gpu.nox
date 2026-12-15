@@ -6,7 +6,7 @@ std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");
 math := std.math;
-gpu := import("../../gpu/gpu.nox");
+gpu := import("gpu");
 types := import("types.nox");
 fonts_mod := import("font.nox");
 

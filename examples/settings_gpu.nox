@@ -7,8 +7,8 @@
 // WGPU_FLAGS: wgpu-native's, as in gpu's README.
 std := import("std.nox");
 using std.prelude;
-media := import("../../media/media.nox");
-gpu := import("../../gpu/gpu.nox");
+media := import("media");
+gpu := import("gpu");
 ui := import("../ui.nox");
 ui_gpu := import("../ui_gpu.nox");
 demo := import("demo.nox");
