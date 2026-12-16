@@ -21,6 +21,7 @@ The look comes from a typed theme struct.
 | Drawing on the processor (for `media.Window.present`, or a picture), also in a page through the media library's canvas (`examples/web/`) | works |
 | Drawing on the GPU (gpu: Vulkan, Direct3D 12, Metal, a page's WebGPU), the same picture as the processor's | works on Linux (lavapipe); page: next |
 | Fonts: a built-in Inter at 14 px (no file needed), or any TrueType or OpenType font at any size, through media.text and a glyph atlas | works |
+| More fonts and sizes beside the widgets' two (`Fonts.add`, `Font.face`), and picture fonts: glyphs drawn beforehand into a coverage picture, as games ship them, scaled to any size (`BitmapFont`, `Fonts.add_bitmap`) | works |
 | High-DPI screens: layout in layout pixels, drawing at `scale` device pixels each, following the screen's (the media library's `.scale` events) | works |
 | Tool widgets: panes split by a bar to drag, lists and tables that describe only the rows in view (sorting, column edges to drag, the keys), trees, menus in a bar, submenus, context menus, tabs | works |
 | Floating boxes (out of the flow, above the rest: what menus are made of) | works |

@@ -35,6 +35,9 @@ export {
     DrawList,
     Cmd,
     Fonts,
+    Font,
+    BitmapFont,
+    BitmapGlyph,
     Clipboard,
     render,
 }
@@ -58,5 +61,8 @@ Rect := types.Rect;
 DrawList := types.DrawList;
 Cmd := types.Cmd;
 Fonts := font.Fonts;
+Font := types.Font;
+BitmapFont := font.BitmapFont;
+BitmapGlyph := font.BitmapGlyph;
 Clipboard := clipboard.Clipboard;
 render := render_cpu.render;
