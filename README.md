@@ -196,6 +196,7 @@ if p.button_styled("Delete", danger_style) { ... }
 | `checkbox(f, *mut bool)` | true when it changed |
 | `slider(name, *mut f32, lo, hi)` | true when it changed (dragged, or arrows with the focus) |
 | `text_field(name, *mut String)` | true when Enter is pressed in it |
+| `text_field_font(name, *mut String, Font)` | the same, in a face of its own |
 | `row`, `column`, `layers`, `box`, `panel` | |
 | `scroll(name, box, body)` | |
 | `spacer()`, `separator()`, `scope(key, body)` | |

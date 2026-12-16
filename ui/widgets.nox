@@ -296,10 +296,15 @@ clamp01 := proc(k: f32) -> f32 {
 // Ctrl by words); Ctrl+A selects all; Ctrl+C, Ctrl+X, Ctrl+V copy, cut and
 // paste through `Ui.clipboard`.
 Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
+    return this.text_field_font(name, s, .regular);
+};
+
+// A text field (as `text_field`) in face `face`.
+Ui.text_field_font := proc(this: *mut Self, name: *str, s: *mut String, face: Font) -> bool {
     t := this*.theme;
     id := this.id_of(name);
     m := this.recall(id);
-    font := this*.fonts&.get(.regular);
+    font := this*.fonts&.get(face);
     pad := Insets.xy(8.0, 6.0);
     i := this.leaf(id, .{
         .width = .grow,
@@ -430,7 +435,7 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
     }
     this.remember(id, m);
     (start:, len:) = this.keep_text(text);
-    this.set_text(i, start, len, .regular, t.text, false);
+    this.set_text(i, start, len, face, t.text, false);
     e := this.element(i);
     e*.text.dx = m.text_scroll + 0.0001;     // never 0: the text is cut at the field's edge
     if focused {
