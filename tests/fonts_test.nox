@@ -1,0 +1,87 @@
+// Fonts added to a Ui's: a picture font (glyphs drawn beforehand into a
+// coverage picture) at two sizes, and a TrueType font at another size,
+// measured and drawn with `Font.face`.
+//
+//     nox run tests/fonts_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+static failed: u32 = 0;
+
+check := proc(got: f32, want: f32, what: *str) {
+    d := got - want;
+    if d < 0.01 and d > -0.01 {
+        println(f"ok   {what*} = {got}");
+    } else {
+        println(f"FAIL {what*} = {got}, want {want}");
+        failed += 1;
+    }
+};
+
+main := proc() -> Result(Error, i32) {
+    a := std.heap.allocator;
+    s := std.Stream.blocking();
+
+    // an 8 x 8 picture: 'A' a 4 x 6 block at (0, 0), 'B' a 2 x 6 one at (5, 0)
+    pixels: [64]u8 = [0].repeat(64);
+    for y: usize in 0..6 {
+        for x: usize in 0..4 { pixels[y * 8 + x] = 255 }
+        for x: usize in 5..7 { pixels[y * 8 + x] = 255 }
+    }
+    glyphs: [256]ui.BitmapGlyph = [ui.BitmapGlyph{ }].repeat(256);
+    glyphs['A'] = .{ .x = 0, .y = 0, .w = 4, .h = 6, .top = 6.0, .advance = 5.0 };
+    glyphs['B'] = .{ .x = 5, .y = 0, .w = 2, .h = 6, .top = 6.0, .advance = 3.0 };
+    glyphs['?'] = glyphs['B'];
+    font := ui.BitmapFont{
+        .pixels = pixels&[..], .width = 8, .height = 8, .glyphs = glyphs&[..],
+        .px = 8.0, .ascent = 6.0, .descent = 2.0, .line_height = 8.0,
+    };
+
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    p := u mut&;
+    big := p*.fonts mut&.add_bitmap(font&, 16.0).ok orelse panic("add_bitmap");
+    same := p*.fonts mut&.add_bitmap(font&, 8.0).ok orelse panic("add_bitmap");
+    regular := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Regular.ttf"&);
+    defer a.free(regular);
+    go := p*.fonts mut&.add(regular, 30.0).ok orelse panic("add");
+
+    check(p*.fonts&.get(big).measure("AB"&), 16.0, "AB at 16 px (twice 5 + 3)"&);
+    check(p*.fonts&.get(same).measure("AB"&), 8.0, "AB at 8 px"&);
+    check(p*.fonts&.get(same).measure("AZ"&), 8.0, "a missing character is '?'"&);
+    check(p*.fonts&.get(big)*.line_height, 16.0, "line height at 16 px"&);
+    check(p*.fonts&.get(big)*.ascent, 12.0, "ascent at 16 px"&);
+    check(p*.fonts&.get(go)*.px, 30.0, "TrueType face at 30 px"&);
+    check(p*.fonts&.get(.regular)*.px, 14.0, "the widgets' font unchanged"&);
+
+    g := p*.fonts mut&.glyph(big, 0, 'A');
+    check(f32.from(g.w), 8.0, "A's glyph width at 16 px"&);
+    check(f32.from(g.h), 12.0, "A's glyph height at 16 px"&);
+    check(f32.from(g.top), -12.0, "A's glyph top at 16 px"&);
+    check(f32.from(g.pixels[g.stride * 5 + 3]*), 255.0, "A's coverage inside"&);
+    // the same glyph again comes from the atlas, at the same place
+    g2 := p*.fonts mut&.glyph(big, 0, 'A');
+    check(f32.from(g2.w), f32.from(g.w), "A found again in the atlas"&);
+
+    // laid out and drawn: the label is as big as the face says, and lit
+    none: [0]media.Event = [];
+    p.begin([200, 100], none&[..]);
+    p.label_styled("AB", big, ui.rgb(0xffffff));
+    p.label_styled("Go", go, ui.rgb(0xffffff));
+    list := p.end();
+    out := try a.alloc(u32, 200 * 100);
+    defer a.free(out);
+    ui.render(list, p*.fonts mut&, out, 200, 100);
+    lit: u32 = 0;
+    for px: in out[0..200 * 16] { if px* & 0xff > 0x80 { lit += 1 } }
+    check(f32.from(lit), 144.0, "pixels lit by AB at 16 px (8 x 12 and 4 x 12)"&);
+
+    if failed > 0 {
+        println(f"{failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

@@ -53,6 +53,7 @@ jobs:
           nox run tests/layout_test.nox
           nox run tests/input_test.nox
           nox run tests/tools_test.nox
+          nox run tests/fonts_test.nox
           nox run tests/render_test.nox -- /tmp/ui-out
           nox run tests/render_gpu_test.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
             --cflag -L/tmp/wgpu/lib --cflag -Wl,-rpath,/tmp/wgpu/lib

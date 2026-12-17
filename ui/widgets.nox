@@ -122,6 +122,12 @@ Ui.label_colored := proc(this: *mut Self, f: Format, color: Color) {
     _ = text_leaf(this, f, .regular, color, .{ }, false);
 };
 
+// A label in a font and colour of its own (`Font.face`: one added to the
+// Fonts, at a size of its own).
+Ui.label_styled := proc(this: *mut Self, f: Format, font: Font, color: Color) {
+    _ = text_leaf(this, f, font, color, .{ }, false);
+};
+
 // Quieter text: hints, captions.
 Ui.caption := proc(this: *mut Self, f: Format) {
     _ = text_leaf(this, f, .regular, this*.theme.text_dim, .{ }, false);
@@ -209,7 +215,7 @@ Ui.button_styled := proc(this: *mut Self, f: Format, style: ButtonStyle) -> bool
     e := this.element(i);
     e*.box.fill = style.press if p.held else style.hover if p.hover else style.fill;
     if focused { e*.box.border_color = this*.theme.accent }
-    this.set_text(i, start, len, .bold, style.text, false);
+    this.set_text(i, start, len, style.font, style.text, false);
     return p.clicked or focused and (this*.input&.key(.enter) or this*.input&.key(.space));
 };
 
@@ -290,10 +296,15 @@ clamp01 := proc(k: f32) -> f32 {
 // Ctrl by words); Ctrl+A selects all; Ctrl+C, Ctrl+X, Ctrl+V copy, cut and
 // paste through `Ui.clipboard`.
 Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
+    return this.text_field_font(name, s, .regular);
+};
+
+// A text field (as `text_field`) in face `face`.
+Ui.text_field_font := proc(this: *mut Self, name: *str, s: *mut String, face: Font) -> bool {
     t := this*.theme;
     id := this.id_of(name);
     m := this.recall(id);
-    font := this*.fonts&.get(.regular);
+    font := this*.fonts&.get(face);
     pad := Insets.xy(8.0, 6.0);
     i := this.leaf(id, .{
         .width = .grow,
@@ -424,7 +435,7 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
     }
     this.remember(id, m);
     (start:, len:) = this.keep_text(text);
-    this.set_text(i, start, len, .regular, t.text, false);
+    this.set_text(i, start, len, face, t.text, false);
     e := this.element(i);
     e*.text.dx = m.text_scroll + 0.0001;     // never 0: the text is cut at the field's edge
     if focused {

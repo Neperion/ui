@@ -3,6 +3,14 @@
 // program needs no font file), or any TrueType or OpenType font, at any
 // size. media.text reads and draws them, through a glyph atlas.
 //
+// A picture font (`BitmapFont`) is one whose glyphs were drawn beforehand
+// into a coverage picture, as games ship them: its glyphs are scaled from
+// that picture to the size asked, so text looks as the game's own does.
+//
+// Besides `regular` and `bold`, which the widgets use, a Fonts holds any
+// number of faces more (`add`, `add_bitmap`): other fonts, or the same
+// font at other sizes, for `Font.face`.
+//
 // Sizes are layout pixels; glyphs are drawn `scale` times bigger (a high
 // DPI screen), so measuring and drawing agree at any scale.
 std := import("std.nox");
@@ -16,6 +24,8 @@ export {
     Face,
     Fonts,
     GlyphImage,
+    BitmapFont,
+    BitmapGlyph,
     decode_utf8,
 }
 
@@ -31,9 +41,49 @@ decode_utf8 := proc(text: *[]u8, i: usize) -> (u32, usize) {
     return (0xfffd, 1);
 };
 
+// One glyph of a picture font: where it is in the picture, and how it
+// sits on the line, in the picture's pixels.
+BitmapGlyph := struct {
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u16 = 0,             // 0: the font hasn't this character
+    h: u16 = 0,
+    top: f32 = 0.0,         // from the baseline up to the glyph's top row
+    advance: f32 = 0.0,     // how far the pen moves after it
+};
+
+// A font drawn beforehand into a picture: the coverage of its glyphs (0 to
+// 255, `width` bytes a row) and where each glyph is, by character (Latin-1:
+// `glyphs[c]`). `px` is the size its glyphs were drawn at, the others are
+// at that size too. The caller keeps it (and its pixels) as long as the
+// Fonts that use it.
+BitmapFont := struct {
+    pixels: *[]u8,
+    width: u32,
+    height: u32,
+    glyphs: *[]BitmapGlyph,
+    px: f32,                // pixels to the em the glyphs were drawn at
+    ascent: f32,
+    descent: f32,
+    line_height: f32,
+};
+
+BitmapFont.glyph := proc(this: *Self, code: u32) -> BitmapGlyph {
+    c := code if code < u32.truncate(u64.from(this*.glyphs.len)) else u32.from('?');
+    g := this*.glyphs[usize.from(c)]*;
+    if g.w == 0 and g.advance == 0.0 and c != u32.from('?') and usize.from('?') < this*.glyphs.len { return this*.glyphs[usize.from('?')]* }
+    return g;
+};
+
+// Where a face's glyphs come from.
+Source := union {
+    outline: text.Font,
+    bitmap: *BitmapFont,
+};
+
 // A font at one size, as the layout sees it.
 Face := struct {
-    font: text.Font,
+    source: Source,
     px: f32,                // layout pixels to the em
     id: u32,                // its number in the atlas
     line_height: f32,
@@ -44,7 +94,7 @@ Face := struct {
 Face.new := proc(font: text.Font, px: f32, id: u32) -> Self {
     m := text.metrics(font&, px);
     return .{
-        .font = font,
+        .source = .{ .outline = font },
         .px = px,
         .id = id,
         .line_height = f32.from(u32.from(m.line_height + 0.5)),
@@ -53,9 +103,35 @@ Face.new := proc(font: text.Font, px: f32, id: u32) -> Self {
     };
 };
 
+// A picture font at `px` layout pixels to the em.
+Face.bitmap := proc(b: *BitmapFont, px: f32, id: u32) -> Self {
+    k := px / b*.px;
+    return .{
+        .source = .{ .bitmap = b },
+        .px = px,
+        .id = id,
+        .line_height = f32.from(u32.from(b*.line_height * k + 0.5)),
+        .ascent = b*.ascent * k,
+        .descent = b*.descent * k,
+    };
+};
+
 // How wide a line of text is, in layout pixels (kerning included).
 Face.measure := proc(this: *Self, bytes: *[]u8) -> f32 {
-    return text.width(this*.font&, this*.px, bytes);
+    switch this*.source {
+        .outline => font: do { return text.width(font&, this*.px, bytes) }
+        .bitmap => b: do {
+            k := this*.px / b*.px;
+            w: f32 = 0.0;
+            i: usize = 0;
+            while i < bytes.len {
+                (code:, n:) = decode_utf8(bytes, i);
+                w += b.glyph(code).advance * k;
+                i += n;
+            }
+            return w;
+        }
+    }
 };
 
 // Coverage of a glyph for a renderer: `w` x `h` bytes, `stride` from a row
@@ -75,6 +151,7 @@ GlyphImage := struct {
 Fonts := struct {
     regular: Face,
     bold: Face,
+    more: List(Face) = .{ },    // Font.face n is more[n]
     atlas: text.Atlas,
     a: Allocator,
     scale: f32 = 1.0,       // device pixels a layout pixel: glyphs are drawn this much bigger
@@ -94,6 +171,34 @@ Fonts.builtin := proc(a: Allocator) -> Self {
     return .{ .regular = Face.new(r, BUILTIN_PX, 0), .bold = Face.new(b, BUILTIN_PX, 1), .atlas = atlas, .a = a, .serial = serials };
 };
 
+// Picture fonts for the widgets (kept as long as the Fonts), at `px` pixels.
+Fonts.bitmap := proc(a: Allocator, regular: *BitmapFont, bold: *BitmapFont, px: f32) -> Result(text.TextError, Self) {
+    atlas := try text.Atlas.new(a, ATLAS_SIZE, ATLAS_SIZE);
+    serials += 1;
+    return Self{ .regular = Face.bitmap(regular, px, 0), .bold = Face.bitmap(bold, px, 1), .atlas = atlas, .a = a, .serial = serials };
+};
+
+// One more font (the bytes kept as long as the Fonts), at `px` pixels.
+Fonts.add := proc(this: *mut Self, bytes: *[]u8, px: f32) -> Result(text.TextError, Font) {
+    f := try text.Font.parse(bytes);
+    return this.add_face(Face.new(f, px, 0));
+};
+
+// One more picture font (kept as long as the Fonts), at `px` pixels: the
+// same picture at several sizes is several faces.
+Fonts.add_bitmap := proc(this: *mut Self, b: *BitmapFont, px: f32) -> Result(text.TextError, Font) {
+    return this.add_face(Face.bitmap(b, px, 0));
+};
+
+Fonts.add_face := proc(this: *mut Self, face: Face) -> Result(text.TextError, Font) {
+    n := this*.more.elems.len;
+    if n >= 0xfff0 { return .out_of_memory }
+    f := face;
+    f.id = u32.truncate(u64.from(n)) + 2;
+    if this*.more mut&.append(this*.a, f) == .err { return .out_of_memory }
+    return Font{ .face = u16.truncate(u64.from(n)) };
+};
+
 // Fonts read from files (the bytes kept as long as the Fonts), at `px` pixels.
 Fonts.load := proc(a: Allocator, regular: *[]u8, bold: *[]u8, px: f32) -> Result(text.TextError, Self) {
     r := try text.Font.parse(regular);
@@ -105,6 +210,7 @@ Fonts.load := proc(a: Allocator, regular: *[]u8, bold: *[]u8, px: f32) -> Result
 
 Fonts.drop := proc(this: *mut Self) {
     this*.atlas mut&.drop(this*.a);
+    this*.more mut&.drop(this*.a);
     this* = undefined;
 };
 
@@ -112,6 +218,10 @@ Fonts.get := proc(this: *Self, f: Font) -> *Face {
     switch f {
         .regular do { return this*.regular& }
         .bold do { return this*.bold& }
+        .face => n: do {
+            if usize.from(n) < this*.more.elems.len { return this*.more.elems[usize.from(n)] }
+            return this*.regular&;
+        }
     }
 };
 
@@ -127,7 +237,13 @@ Fonts.key := proc(this: *Self, f: Font) -> u64 {
 // for kerning.
 Fonts.glyph := proc(this: *mut Self, f: Font, prev: u32, code: u32) -> GlyphImage {
     face := this.get(f);
-    font := face*.font&;
+    switch face*.source {
+        .outline => font: do { return this.outline_glyph(face, font&, prev, code) }
+        .bitmap => b: do { return this.bitmap_glyph(face, b, code) }
+    }
+};
+
+Fonts.outline_glyph := proc(this: *mut Self, face: *Face, font: *text.Font, prev: u32, code: u32) -> GlyphImage {
     gid := font.glyph_index(code);
     px := face*.px * this*.scale;
     k := font.scale(px);
@@ -146,4 +262,93 @@ Fonts.glyph := proc(this: *mut Self, f: Font, prev: u32, code: u32) -> GlyphImag
         .pixels = atlas*.pixels[at..], .stride = usize.from(atlas*.width), .w = u32.from(e.w), .h = u32.from(e.h),
         .left = i32.from(e.left), .top = i32.from(e.top), .advance = advance, .kern = kern,
     };
+};
+
+// A picture font's glyph at the face's size: scaled from the picture
+// (bilinear, as a game's renderer samples it) into the atlas the first
+// time. Picture fonts have no kerning.
+Fonts.bitmap_glyph := proc(this: *mut Self, face: *Face, b: *BitmapFont, code: u32) -> GlyphImage {
+    g := b.glyph(code);
+    k := face*.px * this*.scale / b*.px;
+    advance := g.advance * k;
+    none := GlyphImage{ .pixels = std.mem.empty(u8), .stride = 0, .w = 0, .h = 0, .left = 0, .top = 0, .advance = advance, .kern = 0.0 };
+    if g.w == 0 or g.h == 0 { return none }
+    atlas := this*.atlas mut&;
+    key := atlas_key(face*.id, code, face*.px * this*.scale);
+    e: text.AtlasGlyph = undefined;
+    if atlas*.glyphs&.get(key)? => known: {
+        e = known;
+    } else {
+        placed := put_scaled(this*.a, atlas, key, b, g, k);
+        if placed == null {
+            // full: start again (glyphs on screen come back as they are drawn)
+            atlas.clear();
+            placed = put_scaled(this*.a, atlas, key, b, g, k);
+        }
+        e = placed? orelse return none;
+    }
+    at := usize.from(e.y) * usize.from(atlas*.width) + usize.from(e.x);
+    return .{
+        .pixels = atlas*.pixels[at..], .stride = usize.from(atlas*.width), .w = u32.from(e.w), .h = u32.from(e.h),
+        .left = i32.from(e.left), .top = i32.from(e.top), .advance = advance, .kern = 0.0,
+    };
+};
+
+// The atlas's key for a glyph (media.text's numbering: font, size, glyph).
+atlas_key := proc(font_id: u32, glyph: u32, px: f32) -> u64 {
+    size := u64.from(u32.from(px * 16.0 + 0.5) & 0xfff);
+    return u64.from(font_id & 0xfff) << 44 | size << 32 | u64.from(glyph);
+};
+
+// One coverage value of a picture font's glyph, at (x, y) within it.
+coverage := proc(b: *BitmapFont, g: BitmapGlyph, x: u32, y: u32) -> f32 {
+    return f32.from(b*.pixels[usize.from(u32.from(g.y) + y) * usize.from(b*.width) + usize.from(u32.from(g.x) + x)]*);
+};
+
+// Glyph `g` of `b` scaled `k` times, packed into the atlas's shelves as
+// media.text packs its own (null: the atlas is full).
+put_scaled := proc(a: Allocator, atlas: *mut text.Atlas, key: u64, b: *BitmapFont, g: BitmapGlyph, k: f32) -> ?text.AtlasGlyph {
+    w := std.math.max(u32.from(std.math.ceil(f32.from(g.w) * k)), 1);
+    h := std.math.max(u32.from(std.math.ceil(f32.from(g.h) * k)), 1);
+    if atlas*.shelf_x + w + 1 > atlas*.width {
+        atlas*.shelf_y += atlas*.shelf_h + 1;
+        atlas*.shelf_x = 1;
+        atlas*.shelf_h = 0;
+    }
+    if w + 2 > atlas*.width or atlas*.shelf_y + h + 1 > atlas*.height { return null }
+    e := text.AtlasGlyph{
+        .x = u16.truncate(u64.from(atlas*.shelf_x)),
+        .y = u16.truncate(u64.from(atlas*.shelf_y)),
+        .w = u16.truncate(u64.from(w)),
+        .h = u16.truncate(u64.from(h)),
+        .left = 0,
+        .top = i16.truncate(i64.from(-std.math.round(g.top * k))),
+    };
+    sw := f32.from(g.w);
+    sh := f32.from(g.h);
+    last_x := u32.from(g.w) - 1;
+    last_y := u32.from(g.h) - 1;
+    for row: in 0..h {
+        // the source point under this pixel's centre, within the glyph
+        sy := std.math.min(std.math.max((f32.from(row) + 0.5) / k - 0.5, 0.0), sh - 1.0);
+        y0 := u32.from(sy);
+        y1 := std.math.min(y0 + 1, last_y);
+        fy := sy - f32.from(y0);
+        dst := usize.from(atlas*.shelf_y + row) * usize.from(atlas*.width) + usize.from(atlas*.shelf_x);
+        for col: in 0..w {
+            sx := std.math.min(std.math.max((f32.from(col) + 0.5) / k - 0.5, 0.0), sw - 1.0);
+            x0 := u32.from(sx);
+            x1 := std.math.min(x0 + 1, last_x);
+            fx := sx - f32.from(x0);
+            top := coverage(b, g, x0, y0) * (1.0 - fx) + coverage(b, g, x1, y0) * fx;
+            bottom := coverage(b, g, x0, y1) * (1.0 - fx) + coverage(b, g, x1, y1) * fx;
+            v := top * (1.0 - fy) + bottom * fy;
+            atlas*.pixels[dst + usize.from(col)]* = u8.from(u32.from(std.math.min(v + 0.5, 255.0)));
+        }
+    }
+    atlas*.shelf_x += w + 1;
+    if h > atlas*.shelf_h { atlas*.shelf_h = h }
+    atlas*.changed = true;
+    if atlas*.glyphs mut&.put(a, key, e) == .err { return null }
+    return e;
 };

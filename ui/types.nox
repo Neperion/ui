@@ -121,10 +121,13 @@ Align := union {
     end:,
 };
 
-// The fonts of the built-in set.
+// Which font text is in: the two every widget uses (`Fonts.regular` and
+// `Fonts.bold`), or one more added to the Fonts (`Fonts.add`,
+// `Fonts.add_bitmap`): another font, or the same at another size.
 Font := union {
     regular:,
     bold:,
+    face: u16,
 };
 
 // Where a floating box goes: out of its parent's flow, above everything
