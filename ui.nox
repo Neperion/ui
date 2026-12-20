@@ -39,10 +39,14 @@ export {
     BitmapFont,
     BitmapGlyph,
     Clipboard,
+    TextMark,
     render,
 }
 
+core := import("ui/core.nox");
+
 Ui := tools.Ui;
+TextMark := core.TextMark;
 Theme := theme.Theme;
 ButtonStyle := theme.ButtonStyle;
 Box := types.Box;
