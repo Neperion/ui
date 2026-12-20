@@ -2,7 +2,7 @@
 // rectangle, a glyph, a piece of a line or shape, or a picture. Rounded
 // boxes, borders, blurs, gradients and paths are worked out per pixel as
 // render_cpu.nox does it; glyphs come from an atlas texture the renderer
-// fills as they are first drawn, path points from a storage buffer, and
+// fills as they are first drawn (colour glyphs, emoji, from a second one), path points from a storage buffer, and
 // each picture is a texture of its own, sent again when its version
 // changes. Clips are scissor rectangles.
 std := import("std.nox");
@@ -37,6 +37,7 @@ BOX: u32 = 0;
 GLYPH: u32 = 1;
 PATH: u32 = 2;
 IMAGE: u32 = 3;
+COLOR_GLYPH: u32 = 4;
 GRADIENT: u32 = 0x100;
 ACROSS: u32 = 0x200;
 FILLED: u32 = 0x400;
@@ -77,7 +78,10 @@ Picture := struct {
 };
 
 // Where a glyph is in the atlas.
-Slot := struct { face: u64, code: u32, x: u32, y: u32 };
+Slot := struct { face: u64, code: u32, x: u32, y: u32, color: bool = false };
+
+// Where the next glyph goes in an atlas texture.
+Shelf := struct { x: u32 = 0, y: u32 = 0, h: u32 = 0 };
 
 // Quads drawn with one scissor rectangle and one picture (0: any).
 Span := struct { first: u32, count: u32, clip: Area, image: ImageId = 0 };
@@ -123,6 +127,8 @@ Renderer := struct {
     view: gpu.Buffer,                   // the target's size, for the shader
     atlas: gpu.Texture,
     atlas_view: gpu.TextureView,
+    colors: gpu.Texture,                // colour glyphs: red, green, blue, opacity
+    colors_view: gpu.TextureView,
     sampler: gpu.Sampler,
     group: ?gpu.BindGroup = null,       // made again when `points` grows
     group_layout: gpu.BindGroupLayout,
@@ -138,9 +144,8 @@ Renderer := struct {
     quads: List(Quad) = .{ },
     spans: List(Span) = .{ },
     slots: HashMap(u64, Slot) = .{ },
-    shelf_x: u32 = 0,                   // where the next glyph goes in the atlas
-    shelf_y: u32 = 0,
-    shelf_h: u32 = 0,
+    shelf: Shelf = .{ },                // where the next glyph goes in the atlas
+    color_shelf: Shelf = .{ },          // and in the colour glyphs'
     full: bool = false,                 // a glyph didn't fit this frame
 };
 
@@ -183,6 +188,13 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
         .usage = .{ .texture_binding = true, .copy_dst = true },
     });
     atlas_view := atlas.view();
+    colors := device.texture(.{
+        .label = "ui colour glyphs"&,
+        .size = .{ .width = ATLAS, .height = ATLAS },
+        .format = .rgba8unorm,
+        .usage = .{ .texture_binding = true, .copy_dst = true },
+    });
+    colors_view := colors.view();
     picture_layout := pipeline.bind_group_layout(1);
     blank := picture_texture(device, 1, 1);
     blank_view := blank.view();
@@ -196,6 +208,8 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
         .view = view,
         .atlas = atlas,
         .atlas_view = atlas_view,
+        .colors = colors,
+        .colors_view = colors_view,
         .sampler = device.sampler(.{ .label = "ui pictures"&, .mag = .linear, .min = .linear }),
         .group_layout = pipeline.bind_group_layout(0),
         .picture_layout = picture_layout,
@@ -233,6 +247,7 @@ Renderer.main_group := proc(this: *mut Self) -> gpu.BindGroup {
         gpu.BindGroupEntry.view(1, this*.atlas_view),
         gpu.BindGroupEntry.buffer(2, this*.points),
         gpu.BindGroupEntry.sampler(3, this*.sampler),
+        gpu.BindGroupEntry.view(4, this*.colors_view),
     ]&);
     this*.group = g;
     return g;
@@ -330,6 +345,9 @@ Renderer.drop := proc(this: *mut Self) {
     this*.atlas_view.drop();
     this*.atlas.destroy();
     this*.atlas.drop();
+    this*.colors_view.drop();
+    this*.colors.destroy();
+    this*.colors.drop();
     this*.view.destroy();
     this*.view.drop();
     this*.pipeline.drop();
@@ -426,9 +444,8 @@ channel := proc(v: u8, srgb: bool) -> f64 {
 // Forgets the glyphs in the atlas: they are put there again as they are drawn.
 Renderer.forget_glyphs := proc(this: *mut Self) {
     this*.slots mut&.clear();
-    this*.shelf_x = 0;
-    this*.shelf_y = 0;
-    this*.shelf_h = 0;
+    this*.shelf = .{ };
+    this*.color_shelf = .{ };
 };
 
 Renderer.build := proc(this: *mut Self, list: DrawList, fonts: *mut Fonts, width: u32, height: u32) {
@@ -589,7 +606,7 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
     while i < bytes.len {
         (code:, n:) = fonts_mod.decode_utf8(bytes, i);
         i += n;
-        g := fonts.glyph(tc.font, prev, code);
+        g := fonts.glyph(tc.font, prev, code, tc.color);
         prev = code;
         pen += g.kern;
         gx := snap(pen) + g.left;
@@ -605,7 +622,7 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
             .u = f32.from(slot.x),
             .v = f32.from(slot.y),
             .fill = color,
-            .kind = GLYPH,
+            .kind = COLOR_GLYPH if g.color else GLYPH,
         });
     }
 };
@@ -615,27 +632,29 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
 Renderer.glyph := proc(this: *mut Self, face: u64, code: u32, g: fonts_mod.GlyphImage) -> ?Slot {
     key := mix(face, code);
     if this*.slots&.get(key)? => s: {
-        if s.face == face and s.code == code { return s }
+        if s.face == face and s.code == code and s.color == g.color { return s }
     }
-    if this*.shelf_x + g.w > ATLAS {
-        this*.shelf_y += this*.shelf_h + 1;
-        this*.shelf_x = 0;
-        this*.shelf_h = 0;
+    shelf := this*.color_shelf mut& if g.color else this*.shelf mut&;
+    if shelf*.x + g.w > ATLAS {
+        shelf*.y += shelf*.h + 1;
+        shelf*.x = 0;
+        shelf*.h = 0;
     }
-    if g.w > ATLAS or this*.shelf_y + g.h > ATLAS {
+    if g.w > ATLAS or shelf*.y + g.h > ATLAS {
         this*.full = true;
         return null;
     }
-    s := Slot{ .face = face, .code = code, .x = this*.shelf_x, .y = this*.shelf_y };
-    rows := (usize.from(g.h) - 1) * g.stride + usize.from(g.w);
+    s := Slot{ .face = face, .code = code, .x = shelf*.x, .y = shelf*.y, .color = g.color };
+    pixel: usize = 4 if g.color else 1;
+    rows := (usize.from(g.h) - 1) * g.stride + usize.from(g.w) * pixel;
     this*.device.queue.write_texture(
-        .{ .texture = this*.atlas, .origin = .{ .x = s.x, .y = s.y } },
+        .{ .texture = this*.colors if g.color else this*.atlas, .origin = .{ .x = s.x, .y = s.y } },
         g.pixels[0..rows],
         .{ .bytes_per_row = u32.truncate(g.stride) },
         .{ .width = g.w, .height = g.h },
     );
-    this*.shelf_x += g.w + 1;
-    if g.h > this*.shelf_h { this*.shelf_h = g.h }
+    shelf*.x += g.w + 1;
+    if g.h > shelf*.h { shelf*.h = g.h }
     oom(this*.slots mut&.put(this*.a, key, s));
     return s;
 };

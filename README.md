@@ -37,7 +37,8 @@ The look comes from a typed theme struct.
 | A style per widget kind (fields, checkboxes, radio buttons, toggles, sliders, tabs, rows) and theme files read when the program runs (`Theme.read`, `Theme.write`) | works |
 | Keyboard and gamepad reach: the arrows move the focus to the nearest widget that way; a gamepad's D-pad and stick do too (repeating while held), A presses, B goes back, the shoulder buttons (and Ctrl+Page Up/Down) switch tabs; trees open and close with the keys | works (gamepads: checked with made-up events) |
 | Keys in menus: Alt alone or F10 opens the bar, the arrows walk the items and the menus, Enter (or A) picks; the shortcuts that menu items list do what the items do | works |
-| Text in scripts beyond Latin (font fallback, shaping, right to left) | later |
+| Characters the font hasn't (Chinese, Japanese, Korean, emoji, Greek...) from fallback fonts: the system's, found the first time one is missing, or the program's own (`Fonts.add_fallback`); emoji and other colour glyphs drawn in colour by both renderers | works |
+| Shaping (ligatures, Arabic joining, marks), right to left and mixed text, variable fonts, rich text | next |
 
 Design choices: an immediate API with the layout solved late, a flexbox
 subset, and a typed theme.
@@ -153,6 +154,25 @@ regular := try std.fs.read_file(s, a, "Go-Regular.ttf"&);   // kept as long as t
 bold := try std.fs.read_file(s, a, "Go-Bold.ttf"&);
 u mut&.set_fonts(ui.Fonts.load(a, regular, bold, 15.0).ok orelse ...);
 ```
+
+A character the font hasn't comes from a fallback font. The first time
+one is missing, ui looks for the system's fallback fonts by name (media.text's
+`system_fonts`: Microsoft YaHei, Yu Gothic, Malgun Gothic, Segoe UI Emoji on
+Windows; PingFang, Apple Color Emoji on macOS; Noto CJK, Noto Color Emoji,
+WenQuanYi, DejaVu on Linux...), and reads one the first time a character
+may be in it: the one meant for the character's script first. Emoji come
+in colour (CBDT, sbix and COLR glyphs, kept in a colour atlas). A page has
+no system fonts, so it gives its own, as a program may anywhere:
+
+```nox
+_ = u*.fonts mut&.add_fallback(cjk_bytes, 0, .cjk);     // kept as long as the Ui; 0: the font in a .ttc
+_ = u*.fonts mut&.add_fallback(emoji_bytes, 0, .emoji);
+u*.fonts.fallbacks*.system = false;                     // only the program's
+```
+
+Joiners, direction marks and variation selectors a font hasn't are drawn
+as nothing. Until shaping comes, each character is one glyph: emoji built
+of several (families, flags, skin tones) show as their parts.
 
 ### High-DPI screens
 

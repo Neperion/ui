@@ -1,12 +1,14 @@
 // Fonts added to a Ui's: a picture font (glyphs drawn beforehand into a
 // coverage picture) at two sizes, and a TrueType font at another size,
-// measured and drawn with `Font.face`.
+// measured and drawn with `Font.face`. Fallback fonts for characters the
+// font hasn't, emoji drawn in colour, the system's fonts.
 //
 //     nox run tests/fonts_test.nox
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
 media := import("media/platform/types.nox");
+media_text := import("media/text.nox");
 
 static failed: u32 = 0;
 
@@ -77,6 +79,71 @@ main := proc() -> Result(Error, i32) {
     lit: u32 = 0;
     for px: in out[0..200 * 16] { if px* & 0xff > 0x80 { lit += 1 } }
     check(f32.from(lit), 144.0, "pixels lit by AB at 16 px (8 x 12 and 4 x 12)"&);
+
+    // fallback fonts: Go for the Greek the built-in Inter hasn't, emoji in colour
+    {
+        f := ui.Fonts.builtin(a);
+        defer f mut&.drop();
+        f.fallbacks*.system = false;
+        before := f&.get(.regular).measure("AΩB"&);
+        if f mut&.add_fallback(regular) == .err { panic("add_fallback") }
+        emoji := try std.fs.read_file(s, a, "../media/tests/fonts/emoji-cbdt.ttf"&);
+        defer a.free(emoji);
+        if f mut&.add_fallback(emoji, 0, .emoji) == .err { panic("add_fallback emoji") }
+        go_font := media_text.Font.parse(regular).ok orelse panic("Go");
+        omega := go_font&.advance(go_font&.glyph_index(0x3A9)) * go_font&.scale(14.0);
+        ab := f&.get(.regular).measure("AB"&);
+        check(f&.get(.regular).measure("AΩB"&), ab + omega, "AΩB: A and B from Inter, Ω from Go"&);
+        check(f32.from(u32.from(before != ab + omega)), 1.0, "without the fallback Ω was Inter's missing glyph"&);
+        og := f mut&.glyph(.regular, 'A', 0x3A9);
+        check(og.advance, omega, "Ω's glyph advance"&);
+        check(f32.from(u32.from(og.w > 4 and !og.color)), 1.0, "Ω drawn, in coverage"&);
+        check(f32.from(u32.from(og.kern == 0.0)), 1.0, "no kerning across fonts"&);
+        joiner := f mut&.glyph(.regular, 0, 0x200D);
+        check(joiner.advance + f32.from(joiner.w), 0.0, "a zero width joiner is nothing"&);
+        check(f&.get(.regular).measure("A\u{200D}B"&), ab, "and measures nothing"&);
+        eg := f mut&.glyph(.regular, 0, 0x1F600);
+        check(f32.from(u32.from(eg.color)), 1.0, "the emoji is a colour glyph"&);
+        check(f32.from(eg.w), 18.0, "the emoji's width at 14 px (136 * 14 / 109)"&);
+        yellow: u32 = 0;
+        for y: in 0..usize.from(eg.h) {
+            for x: in 0..usize.from(eg.w) {
+                at := y * eg.stride + x * 4;
+                if eg.pixels[at]* > 200 and eg.pixels[at + 1]* > 150 and eg.pixels[at + 2]* < 100 and eg.pixels[at + 3]* > 200 { yellow += 1 }
+            }
+        }
+        check(f32.from(u32.from(yellow > 60)), 1.0, "the emoji is yellow"&);
+
+        // drawn by the processor's renderer: yellow on a dark theme's text
+        v := ui.Ui.new(a, ui.Theme.dark());
+        defer v mut&.drop();
+        q := v mut&;
+        q*.fonts mut&.drop();
+        q*.fonts = f;
+        f = ui.Fonts.builtin(a);        // (the deferred drop drops this one)
+        q.begin([120, 40], none&[..]);
+        q.label("Hi \u{1F600} 中");
+        list2 := q.end();
+        out2 := try a.alloc(u32, 120 * 40);
+        defer a.free(out2);
+        ui.render(list2, q*.fonts mut&, out2, 120, 40);
+        drawn_yellow: u32 = 0;
+        for px: in out2 { if px* >> 16 & 0xff > 200 and px* >> 8 & 0xff > 150 and px* & 0xff < 100 { drawn_yellow += 1 } }
+        check(f32.from(u32.from(drawn_yellow > 60)), 1.0, "the emoji drawn in yellow"&);
+    }
+
+    // the system's fallback fonts (Linux with WenQuanYi Zen Hei: CJK)
+    wqy := "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"&;
+    if std.fs.exists(s, wqy) {
+        f := ui.Fonts.builtin(a);
+        defer f mut&.drop();
+        g := f mut&.glyph(.regular, 0, 0x4E2D);
+        check(f32.from(u32.from(g.w > 6 and g.advance > 10.0)), 1.0, "中 from the system's fonts"&);
+        w := f&.get(.regular).measure("中文"&);
+        check(f32.from(u32.from(w > 20.0)), 1.0, "中文 measured with them"&);
+    } else {
+        println("(no WenQuanYi Zen Hei here: the system's fonts not checked)");
+    }
 
     if failed > 0 {
         println(f"{failed} failed");

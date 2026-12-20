@@ -8,8 +8,8 @@ deps := .{
         .strip = 1,
     },
     .media = .{
-        .url = "https://github.com/Neperion/media/archive/531be7ecb4e53b200865ffa159e1e5425f62bc3d.tar.gz",
-        .hash = "sha256-f4da679dd172ab223d98f493654006924694675a306bc960de56adb5d92490bc",
+        .url = "https://github.com/Neperion/media/archive/8faea11ac2d55e1c613ecd2579e56c78f8b16074.tar.gz",
+        .hash = "sha256-c75da4efdce86b2d591fbcf05a4d9026720027c40fc3a8a29030ca0a78e4fa7e",
         .strip = 1,
     },
 };
