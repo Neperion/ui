@@ -1,0 +1,81 @@
+// Rich text and markdown: a markdown text on the left; on the right, a
+// paragraph of styled stretches and ui's own words in English or French
+// (a text field's menu, a confirmation).
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+
+export {
+    Rich,
+}
+
+MARKDOWN := "# Rich text and markdown\n\nui draws **markdown** as *rich text*: stretches in looks of their own, wrapped together. Words can be ***bold and leaning***, `code`, ~~struck~~ or [links](https://github.com/Neperion/ui).\n\n## What it reads\n\n- Headings, with `#` or underlined\n- *Emphasis*, **strong**, `code` and ~~lines through~~\n- Lists, numbered or not, inside each other:\n  1. first\n  2. second\n- Tasks:\n- [x] rich text\n- [x] markdown\n- [ ] accessibility\n\n> A quote is quieter, and further in.\n> It can hold *anything* the rest can.\n\n| Part | Where | Lines |\n|:-----|:------|------:|\n| Rich text | ui/rich.nox | 160 |\n| Markdown | ui/markdown.nox | 1190 |\n| Leaning faces | media.text | 20 |\n\n```\nif u.markdown(text)? => url: {\n    open(url);\n}\n```\n\nLinks: <https://github.com/Neperion/media>, https://github.com/Neperion/gpu and [the README][readme].\n\n[readme]: https://github.com/Neperion/ui#readme\n"&;
+
+FRENCH := "ok = OK\ncancel = Annuler\nyes = Oui\nno = Non\nclose = Fermer\ncut = Couper\ncopy = Copier\npaste = Coller\ndelete = Supprimer\nselect_all = Tout sélectionner\nundo = Annuler la frappe\nredo = Rétablir\n"&;
+
+LANGUAGES := ["English"&, "Français"&];
+
+Rich := struct {
+    clicks: u32 = 0,
+    last: String = .{ },
+    language: usize = 0,
+    field: String = .{ },
+    asking: bool = false,
+    answer: *str = "not asked yet"&,
+};
+
+Rich.drop := proc(this: *mut Self, a: std.mem.Allocator) {
+    this*.last mut&.drop(a);
+    this*.field mut&.drop(a);
+};
+
+Rich.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    t := u*.theme;
+    u.row(.{ .width = .grow, .height = .grow, .gap = 10.0, .padding = ui.Insets.all(10.0) }, proc() {
+        u.panel(.{ .width = .grow, .height = .grow }, proc() {
+            u.scroll("markdown"&, .{ .width = .grow, .height = .grow, .padding = .{ .right = 10.0 } }, proc() {
+                if u.markdown(MARKDOWN)? => url: { this.clicked(u, url) }
+            });
+        });
+        u.panel(.{ .width = .{ .fixed = 330.0 }, .height = .grow, .gap = 10.0 }, proc() {
+            u.heading("Styled stretches");
+            u.rich_open(.{ .width = .grow }, true);
+            u.span("One paragraph, ", .{ });
+            u.span("bold", .{ .font = .bold });
+            u.span(", ", .{ });
+            u.span("coloured", .{ .color = t.danger });
+            u.span(", ", .{ });
+            u.span("underlined", .{ .underline = true });
+            u.span(", ", .{ });
+            u.span("highlighted", .{ .background = t.selection });
+            u.span(" and ", .{ });
+            u.span("a link to click", .{ .link = 1 });
+            u.span(", wrapped together at the panel's width.", .{ });
+            if u.rich_close() == 1 { this.clicked(u, "the link to click"&) }
+            u.caption(f"{this*.clicks} link clicks; last: {this*.last.text}");
+            u.separator();
+            u.heading("ui's own words");
+            if u.dropdown("language"&, LANGUAGES&, this*.language mut&) {
+                if this*.language == 1 {
+                    u*.words = ui.Words.read(FRENCH).ok orelse ui.Words{ };
+                } else {
+                    u*.words = .{ };
+                }
+            }
+            u.caption("Right-click the field for its menu");
+            _ = u.text_field("words field"&, this*.field mut&);
+            if u.button("Ask") { this*.asking = true }
+            if u.confirm("sure"&, this*.asking mut&, "Sure?", "The question's buttons are ui's words.")? => yes: {
+                this*.answer = "OK"& if yes else "Cancel"&;
+            }
+            u.caption(f"Answer: {this*.answer}");
+        });
+    });
+};
+
+Rich.clicked := proc(this: *mut Self, u: *mut ui.Ui, url: *str) {
+    this*.clicks += 1;
+    this*.last mut&.clear();
+    _ = this*.last mut&.append(u*.a, url);
+    u.toast(f"Link: {url}");
+};

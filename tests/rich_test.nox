@@ -1,0 +1,401 @@
+// Rich text and markdown: stretches in looks of their own measured,
+// wrapped and lined up together; underlines, lines through, colours
+// behind; links lit and clicked; faux italics; markdown's blocks and
+// inline marks.
+//
+//     nox run tests/rich_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+W := 400;
+H := 900;
+
+State := struct {
+    big: ui.Font = .regular,
+    slanted: ui.Font = .regular,
+    width: f32 = 380.0,
+    clicked: u32 = 0,
+    clicks: u32 = 0,
+    page: u32 = 0,          // 0: rich text, 1: markdown
+    md: *str = ""&,
+    md_link: ?*str = null,
+    md_clicks: u32 = 0,
+    field: String = .{ },
+    asking: bool = false,
+    answer: ?bool = null,
+};
+
+MD := "# Title\nSome *italic*, **bold**, ***both***, `code`, ~~gone~~ and a [link](https://example.com/a \"t\").\nSecond line  \nafter a hard break. Keep snake_case_words, 2 * 3 * 4 and \\*stars\\* &amp; more.\n\nUnderlined\n----------\n\n- one\n- two\n  - nested\n\n1. first\n2. second\n\n> quoted words\n\n```\nfenced code\n\tindented\n```\n\n| Name | Size |\n|:-----|-----:|\n| alpha | 1 |\n| b | 22 |\n\n***\nSee <https://auto.example> and https://bare.example/x. and [ref][r].\n\n- [x] done task\n- [ ] open task\n\n[r]: https://ref.example\n"&;
+
+TEXT := "Plain words then a bold stretch, some big ones, code, a link and more words to wrap"&;
+
+State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.column(.{ .width = .grow, .padding = ui.Insets.all(10.0), .gap = 8.0 }, proc() {
+        if this*.page == 2 {
+            _ = u.text_field("name"&, this*.field mut&);
+            if u.button("Ask") { this*.asking = true }
+            if u.confirm("sure"&, this*.asking mut&, "Sure?", "Really?")? => yes: { this*.answer = yes }
+            return;
+        }
+        if this*.page == 1 {
+            if u.markdown(this*.md)? => url: {
+                this*.md_link = url;
+                this*.md_clicks += 1;
+            }
+            return;
+        }
+        u.box(.{ .width = .{ .fixed = this*.width } }, proc() {
+            u.rich_open(.{ .width = .grow }, true);
+            u.span("Plain words then ", .{ });
+            u.span("a bold stretch", .{ .font = .bold });
+            u.span(", ", .{ });
+            u.span("some big ones", .{ .font = this*.big });
+            u.span(", ", .{ });
+            u.span("code", .{ .background = ui.rgb(0x303030) });
+            u.span(", ", .{ });
+            u.span("a link", .{ .link = 1 });
+            u.span(" and ", .{ });
+            u.span("more", .{ .strike = true });
+            u.span(" words to wrap", .{ .font = this*.slanted });
+            n := u.rich_close();
+            if n != 0 {
+                this*.clicked = n;
+                this*.clicks += 1;
+            }
+        });
+    });
+};
+
+Run := struct {
+    u: ui.Ui,
+    st: State,
+    failed: u32 = 0,
+    list: ui.DrawList = undefined,
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    this*.u mut&.begin([W, H], events);
+    this*.st mut&.describe(this*.u mut&);
+    this*.list = this*.u mut&.end();
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+Run.click_at := proc(this: *mut Self, p: [2]f32) {
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = p[0], .y = p[1], .clicks = 1 } },
+        media.Event{ .button = .{ .button = .left, .down = false, .x = p[0], .y = p[1] } },
+    ];
+    this.frame(events&[..]);
+};
+
+Run.right_click := proc(this: *mut Self, p: [2]f32) {
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .right, .down = true, .x = p[0], .y = p[1] } },
+    ];
+    this.frame(events&[..]);
+    up := [media.Event{ .button = .{ .button = .right, .down = false, .x = p[0], .y = p[1] } }];
+    this.frame(up&[..]);
+    this.idle();
+};
+
+// The middle of the first element showing `text`.
+Run.at := proc(this: *mut Self, text: *str) -> [2]f32 {
+    if this*.u&.rect_of_text(text)? => r: { return [r.x + r.w / 2.0, r.y + r.h / 2.0] }
+    println(f"(nothing shows \"{text*}\")");
+    return [-100.0, -100.0];
+};
+
+Run.shows := proc(this: *mut Self, text: *str) -> bool {
+    return this*.u&.rect_of_text(text) != null;
+};
+
+Run.move_to := proc(this: *mut Self, p: [2]f32) {
+    events := [media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } }];
+    this.frame(events&[..]);
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: Format) {
+    if ok {
+        println(f"ok   {what}");
+    } else {
+        println(f"FAIL {what}");
+        this*.failed += 1;
+    }
+};
+
+near := proc(a: f32, b: f32) -> bool {
+    return a - b < 0.01 and b - a < 0.01;
+};
+
+// The text commands of the frame drawing bytes that start with `prefix`.
+Run.text_cmd := proc(this: *mut Self, prefix: *str) -> ?ui.TextCmd {
+    for c: in this*.list.cmds {
+        switch c* {
+            .text => t: do {
+                bytes := this*.list.text[usize.from(t.start)..usize.from(t.start + t.len)];
+                if bytes.starts_with(prefix) { return t }
+            }
+            else { }
+        }
+    }
+    return null;
+};
+
+// The text command drawing just `bytes`.
+Run.text_is := proc(this: *mut Self, bytes: *str) -> ?ui.TextCmd {
+    for c: in this*.list.cmds {
+        switch c* {
+            .text => t: do {
+                if this*.list.text[usize.from(t.start)..usize.from(t.start + t.len)].eq(bytes) { return t }
+            }
+            else { }
+        }
+    }
+    return null;
+};
+
+// The rectangles of the frame (without the boxes').
+Run.rects := proc(this: *mut Self, out: *mut List(ui.RectCmd)) {
+    for c: in this*.list.cmds {
+        switch c* {
+            .rect => r: do { _ = out.append(std.heap.allocator, r) }
+            else { }
+        }
+    }
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .st = .{ } };
+    run.u.motion = false;
+    defer run.u mut&.drop();
+    r := run mut&;
+    fonts := r*.u.fonts mut&;
+    r*.st.big = fonts.sized(.bold, 28.0).ok orelse panic("sized");
+    r*.st.slanted = fonts.slanted(.regular, 0.2).ok orelse panic("slanted");
+    r.idle();
+    r.idle();
+
+    // ------------------------------------------------ rich text
+    f := r*.u.fonts&;
+    regular := f.get(.regular);
+    bold := f.get(.bold);
+    big := f.get(r*.st.big);
+    k := r*.u.scale;
+
+    plain := r.text_cmd("Plain"&)? orelse panic("no plain words");
+    bolded := r.text_cmd("a bold"&)? orelse panic("no bold words");
+    bigs := r.text_cmd("some big"&)? orelse panic("no big words");
+    r.check(near(bolded.x, plain.x + regular.measure("Plain words then "&) * k), f"the bold stretch starts where the plain one ends ({bolded.x})");
+    r.check(bolded.font == .bold, "the bold stretch is bold");
+    r.check(near(bolded.baseline, plain.baseline) and near(bigs.baseline, plain.baseline) or bigs.baseline > plain.baseline, "stretches of a line share its baseline");
+    r.check(bigs.line_len > 0 and bigs.line_start == bigs.start, "a font's stretch is shaped as a piece of its own");
+
+    // the first line is as tall as its biggest font
+    first_line := r.text_cmd("Plain"&)? orelse panic("");
+    same_line := near(bigs.baseline, first_line.baseline);
+    if same_line {
+        up := (big*.line_height - (big*.ascent + big*.descent)) / 2.0 + big*.ascent;
+        r.check(near(first_line.baseline, (10.0 + up) * k), f"the first line's baseline below the big font's top ({first_line.baseline})");
+    }
+
+    // wrapped: narrower, more lines and a taller paragraph
+    rect := r*.u&.rect_of_text(TEXT)? orelse panic("no paragraph");
+    r.check(rect.w <= 380.0 and rect.h > regular*.line_height * 2.0, f"wrapped to {rect.w} x {rect.h}");
+    tall := rect.h;
+    r*.st.width = 160.0;
+    r.idle();
+    r.idle();
+    narrow := r*.u&.rect_of_text(TEXT)? orelse panic("no paragraph");
+    r.check(narrow.h > tall, f"narrower, taller: {narrow.h} > {tall}");
+    // the least it can be: its widest word
+    r*.st.width = 10.0;
+    r.idle();
+    r.idle();
+    least := r*.u&.rect_of_text(TEXT)? orelse panic("no paragraph");
+    r.check(least.w >= big.measure("some"&) - 0.01, f"no narrower than its widest word ({least.w})");
+    r*.st.width = 380.0;
+    r.idle();
+    r.idle();
+
+    // underline under the link, a line through "more", a colour behind "code"
+    link := r.text_cmd("a link"&)? orelse panic("no link");
+    struck := r.text_cmd("more"&)? orelse panic("no struck words");
+    code := r.text_cmd("code"&)? orelse panic("no code");
+    rects: List(ui.RectCmd) = .{ };
+    defer rects mut&.drop(a);
+    r.rects(rects mut&);
+    under := false;
+    through := false;
+    behind := false;
+    for c: in rects.elems {
+        q := c*.rect;
+        if near(q.x, link.x) and q.y > link.baseline and q.y < link.baseline + 4.0 * k and near(q.w, regular.measure("a link"&) * k) { under = true }
+        if near(q.x, struck.x) and q.y < struck.baseline and q.y > struck.baseline - regular*.ascent * k { through = true }
+        if q.x < code.x and q.x + q.w > code.x + regular.measure("code"&) * k and c*.fill.r == 0x30 { behind = true }
+    }
+    r.check(under, "the link is underlined");
+    r.check(through, "a line through the struck words");
+    r.check(behind, "a colour behind the code");
+    r.check(link.color.b > link.color.r, "the link in the theme's link colour");
+    leaning := r.text_cmd(" words to wrap"&)? orelse panic("no leaning words");
+    r.check(leaning.font == r*.st.slanted, "the leaning stretch in the slanted face");
+    face := f.get(r*.st.slanted);
+    r.check(face.outline()?.slant == 0.2, "a slanted face leans its outlines");
+
+    // the link: lit under the pointer (the hand), clicked
+    at := [link.x / k + 4.0, link.baseline / k - 3.0];
+    r.move_to(at);
+    r.idle();
+    r.check(r*.u.cursor == .hand, "the hand over a link");
+    lit := r.text_cmd("a link"&)? orelse panic("no link");
+    r.check(lit.color.r != link.color.r or lit.color.g != link.color.g, "a link under the pointer is lit");
+    r.click_at(at);
+    r.check(r*.st.clicked == 1 and r*.st.clicks == 1, f"clicking the link: {r*.st.clicks} click(s) on link {r*.st.clicked}");
+    r.idle();
+    r.click_at([plain.x / k + 2.0, plain.baseline / k - 3.0]);
+    r.check(r*.st.clicks == 1, "clicking plain words clicks no link");
+    r.move_to([300.0, 800.0]);
+    r.check(r*.u.cursor == .arrow, "the arrow again off the link");
+
+    // ------------------------------------------------ markdown
+    r*.st.page = 1;
+    r*.st.md = MD;
+    r.idle();
+    r.idle();
+    t := r*.u.theme;
+    title := r.text_cmd("Title"&)? orelse panic("no title");
+    r.check(f.get(title.font)*.px > 23.0 and f.get(title.font)*.px < 24.5, f"a heading bigger ({f.get(title.font)*.px} px)");
+    italic := r.text_cmd("italic"&)? orelse panic("no italic");
+    r.check(f.get(italic.font).outline()?.slant == 0.2 and f.get(italic.font)*.px == 14.0, "*italic* leans");
+    bolded2 := r.text_cmd("bold"&)? orelse panic("no bold");
+    r.check(bolded2.font == .bold, "**bold** is bold");
+    both := r.text_cmd("both"&)? orelse panic("no both");
+    r.check(f.get(both.font).outline()?.slant == 0.2 and !(both.font == italic.font), "***both*** leans bold");
+    codes := r.text_cmd("code"&)? orelse panic("no code");
+    gone := r.text_cmd("gone"&)? orelse panic("no gone");
+    mlink := r.text_cmd("link"&)? orelse panic("no link");
+    r.check(mlink.color.b > mlink.color.r, "the link in the link colour");
+    second := r.text_cmd("line"&)? orelse panic("no second line");
+    after := r.text_cmd("after a hard"&)? orelse panic("no hard break");
+    r.check(after.baseline > second.baseline + 1.0 and near(after.x, second.x) and second.len == 4, "a hard break starts a line");
+    r.check(r.text_cmd("Some "&) != null and r.text_cmd(", "&) != null, "the words around");
+    r.check(r.text_cmd("after a hard break. Keep snake_case_words, 2 * 3 * 4 and"&) != null and r.text_cmd("*stars* & more."&) != null, "literal _, *, escapes and entities");
+    under := r.text_cmd("Underlined"&)? orelse panic("no setext heading");
+    r.check(f.get(under.font)*.px > 19.0, "an underlined heading");
+    one := r.text_cmd("one"&)? orelse panic("no one");
+    nested := r.text_cmd("nested"&)? orelse panic("no nested");
+    r.check(nested.x > one.x + 5.0 and nested.baseline > one.baseline, "a nested item further in and below");
+    first := r.text_cmd("first"&)? orelse panic("no first");
+    num := r.text_cmd("2."&)? orelse panic("no 2.");
+    r.check(num.x < first.x and num.baseline > first.baseline, "numbers before ordered items");
+    quoted := r.text_cmd("quoted"&)? orelse panic("no quote");
+    r.check(quoted.color.r == t.text_dim.r and quoted.x > 15.0 * k, f"a quote quieter and further in ({quoted.x})");
+    fenced := r.text_cmd("fenced code"&)? orelse panic("no code block");
+    indented := r.text_cmd("    indented"&)? orelse panic("no tab in the code block");
+    r.check(near(fenced.x, indented.x) and indented.baseline > fenced.baseline, "a code block's lines, tabs as spaces");
+    name := r.text_cmd("Name"&)? orelse panic("no table");
+    r.check(name.font == .bold, "a table's head bold");
+    size := r.text_cmd("Size"&)? orelse panic("no Size");
+    small := r.text_is("1"&)? orelse panic("no 1");
+    wide := r.text_is("22"&)? orelse panic("no 22");
+    rw := regular.measure("22"&) * k;
+    r.check(near(wide.x + rw, small.x + regular.measure("1"&) * k) and near(size.x + bold.measure("Size"&) * k, wide.x + rw), f"a column to the right ({wide.x + rw}, {small.x + regular.measure("1"&) * k}, {size.x + bold.measure("Size"&) * k})");
+    alpha := r.text_cmd("alpha"&)? orelse panic("no alpha");
+    b := r.text_is("b"&)? orelse panic("no b");
+    r.check(near(alpha.x, b.x) and near(alpha.x, name.x), "a column to the left");
+    auto := r.text_cmd("https://auto.example"&)? orelse panic("no autolink");
+    bare := r.text_cmd("https://bare.example/x"&)? orelse panic("no bare link");
+    r.check(auto.color.b > auto.color.r and bare.color.b > bare.color.r and bare.len == 22, "autolinks and bare links");
+    ref := r.text_cmd("ref"&)? orelse panic("no ref link");
+    r.check(ref.color.b > ref.color.r, "a reference link");
+    r.check(r.text_cmd("[r]"&) == null and r.text_cmd("https://ref.example"&) == null, "the reference not shown");
+    r.check(r.text_cmd("done task"&) != null and r.text_cmd("open task"&) != null and r.text_cmd("[x]"&) == null, "tasks");
+    rects2: List(ui.RectCmd) = .{ };
+    defer rects2 mut&.drop(a);
+    r.rects(rects2 mut&);
+    code_bg := false;
+    struck2 := false;
+    rule := false;
+    ticked := false;
+    for c: in rects2.elems {
+        q := c*.rect;
+        if q.x < codes.x and q.x + q.w > codes.x + regular.measure("code"&) * k and c*.fill.r == t.field.r and q.h < 30.0 * k { code_bg = true }
+        if near(q.x, gone.x) and q.y < gone.baseline and q.y > gone.baseline - regular*.ascent * k { struck2 = true }
+        if q.h <= 1.01 * k and q.w > 300.0 * k { rule = true }
+        if c*.fill.r == t.accent.r and c*.fill.g == t.accent.g and q.w < 20.0 * k and q.h < 20.0 * k { ticked = true }
+    }
+    r.check(code_bg, "code in a sentence on the code colour");
+    r.check(struck2, "~~gone~~ struck through");
+    r.check(rule, "rules under headings and across");
+    r.check(ticked, "a done task ticked");
+    // clicking links gives their addresses
+    r.click_at([mlink.x / k + 3.0, mlink.baseline / k - 3.0]);
+    if r*.st.md_link? => url: { r.check(url.eq("https://example.com/a"&), f"the link's address: {url}") } else { r.check(false, "no link clicked") }
+    r.idle();
+    r.click_at([ref.x / k + 3.0, ref.baseline / k - 3.0]);
+    if r*.st.md_link? => url: { r.check(url.eq("https://ref.example"&), f"the reference's address: {url}") } else { r.check(false, "no reference clicked") }
+    r.idle();
+    r.click_at([bare.x / k + 3.0, bare.baseline / k - 3.0]);
+    if r*.st.md_link? => url: { r.check(url.eq("https://bare.example/x"&), f"the bare link's address: {url}") } else { r.check(false, "no bare link clicked") }
+    r.check(r*.st.md_clicks == 3, f"{r*.st.md_clicks} links clicked");
+
+    // ------------------------------------------------ ui's own words
+    words_file := "// French\ncut = Couper\ncopy = Copier\nselect_all = Tout sélectionner\ncancel = Annuler\n"&;
+    got := ui.Words.read(words_file);
+    r.check(got == .ok, "a words file reads");
+    w := got.ok orelse ui.Words{ };
+    r.check(w.cut.eq("Couper"&) and w.paste.eq("Paste"&), "words read, the rest English");
+    bad := ui.Words.read("cut = Couper\nnothing = x\n"&);
+    r.check(bad == .err and bad.err == .{ .unknown_key = 2 }, "an unknown word's line");
+    written: String = .{ };
+    defer written mut&.drop(a);
+    _ = w&.write(a, written mut&);
+    again := ui.Words.read(written.text).ok orelse ui.Words{ };
+    r.check(again.select_all.eq("Tout sélectionner"&) and again.ok.eq("OK"&), "words written read back");
+    r*.u.words = w;
+    r*.st.page = 2;
+    _ = r*.st.field mut&.append(a, "bonjour"&);
+    defer r*.st.field mut&.drop(a);
+    r.idle();
+    r.idle();
+    field := r.at("bonjour"&);
+    r.right_click(field);
+    r.check(r.shows("Couper"&) and r.shows("Tout sélectionner"&) and r.shows("Paste"&), "a field's menu in the program's words");
+    r.click_at(r.at("Tout sélectionner"&));
+    r.idle();
+    r.right_click(field);
+    r.click_at(r.at("Couper"&));
+    r.idle();
+    r.check(r*.st.field&.len() == 0 and r*.u.copied.text.eq("bonjour"&), f"Couper cut all of it ({r*.st.field&.len()} bytes left)");
+    r.right_click(field);
+    r.click_at(r.at("Paste"&));
+    r.idle();
+    r.check(r*.st.field.text.eq("bonjour"&), "Paste put it back");
+    r.click_at(r.at("Ask"&));
+    r.idle();
+    r.check(r.shows("OK"&) and r.shows("Annuler"&), "a confirmation's buttons in the program's words");
+    r.click_at(r.at("Annuler"&));
+    r.idle();
+    r.check(r*.st.answer == false and !r*.st.asking, "Annuler answers no");
+    r.click_at(r.at("Ask"&));
+    r.idle();
+    r.click_at(r.at("OK"&));
+    r.idle();
+    r.check(r*.st.answer == true, "OK answers yes");
+
+    if r*.failed > 0 {
+        println(f"{r*.failed} checks failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

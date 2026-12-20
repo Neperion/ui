@@ -22,6 +22,7 @@ export {
     SliderStyle,
     TabStyle,
     ThemeError,
+    Words,
 }
 
 // A clickable box with a label, in each of its states.
@@ -98,6 +99,52 @@ Theme := struct {
     spacing: f32 = 8.0,     // the usual gap between widgets
     scrollbar: f32 = 6.0,   // its width
     row_height: ?f32 = null,    // lists, tables, trees, menus; null: a line and `spacing`
+    link: ?Color = null,        // links in rich text and markdown; null: `accent`
+    code: ?Color = null,        // behind code in markdown; null: `field`
+};
+
+// The words ui shows of its own (a text field's menu, `Ui.confirm`'s
+// buttons): English unless the program gives others, in code or from a
+// file (`Words.read`).
+Words := struct {
+    ok: *str = "OK"&,
+    cancel: *str = "Cancel"&,
+    yes: *str = "Yes"&,
+    no: *str = "No"&,
+    close: *str = "Close"&,
+    cut: *str = "Cut"&,
+    copy: *str = "Copy"&,
+    paste: *str = "Paste"&,
+    delete: *str = "Delete"&,
+    select_all: *str = "Select all"&,
+    undo: *str = "Undo"&,
+    redo: *str = "Redo"&,
+};
+
+// Words from a text of `key = value` lines (`cut = Couper`), as
+// `Theme.read` reads a theme: the keys left out stay English. The words
+// are pieces of `text`: keep it as long as they are used.
+Words.read := proc(text: *[]u8) -> Result(ThemeError, Self) {
+    w := Self{ };
+    with lines := text.split("\n"&), n: u32 = 0 while lines mut&.next()? => line: {
+        n += 1;
+        if split_setting(line)? => kv: {
+            (key:, value:) = kv;
+            r := set_key(Self, w mut&, key, value);
+            if r == .unknown { return .{ .unknown_key = n } }
+            if r == .bad { return .{ .bad_value = n } }
+        } else if !blank(line) {
+            return .{ .bad_line = n };
+        }
+    }
+    return w;
+};
+
+// Writes the words to `out`, as `Words.read` reads them: a file to translate.
+Words.write := proc(this: *Self, a: Allocator, out: *mut String) -> Result(AllocError) {
+    try out.append(a, "// ui's words: see Words.read\n"&);
+    try write_keys(Self, this*, a, out, ""&);
+    return .ok;
 };
 
 Theme.dark := proc() -> Self {
@@ -299,6 +346,8 @@ read_value := proc(T: type, value: *[]u8) -> ?T {
         if value.eq("regular"&) { return Font{ .regular } }
         if value.eq("bold"&) { return Font{ .bold } }
         return null;
+    } else if T == *str {
+        return (*str).from_unchecked(value);
     } else if T == bool {
         if value.eq("true"&) { return true }
         if value.eq("false"&) { return false }
@@ -384,6 +433,8 @@ write_value := proc(T: type, v: T, a: Allocator, out: *mut String) -> Result(All
         } else {
             try out.print(a, f"{v.left} {v.top} {v.right} {v.bottom}");
         }
+    } else if T == *str {
+        try out.append(a, v);
     } else if T == Font {
         if v == .bold { try out.append(a, "bold"&) } else { try out.append(a, "regular"&) }
     } else if T.kind == .optional {

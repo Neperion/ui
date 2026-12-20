@@ -10,6 +10,7 @@ unicode := std.unicode;
 types := import("types.nox");
 core := import("core.nox");
 widgets := import("widgets.nox");
+tools := import("tools.nox");
 fonts_mod := import("font.nox");
 
 Ui := widgets.Ui;
@@ -500,32 +501,12 @@ Edit.keys := proc(this: *mut Self) -> bool {
                     this.go(text.len, shift);
                 }
             }
-            .a do {
-                if ctrl {
-                    this*.m*.anchor = 0;
-                    this.go(text.len, true);
-                }
-            }
-            .c do {
-                if ctrl and lo != hi and !this*.field.password { u.copy(text.part(lo, hi)) }
-            }
-            .x do {
-                if ctrl and lo != hi and !this*.field.password and !this*.field.read_only {
-                    u.copy(text.part(lo, hi));
-                    this.replace(lo, hi, ""&, 4);
-                }
-            }
-            .v do {
-                if ctrl {
-                    if u.paste()? => got: { this.replace(lo, hi, got, 4) }
-                }
-            }
-            .z do {
-                if ctrl and !this*.field.read_only { this.undo(!shift) }
-            }
-            .y do {
-                if ctrl and !this*.field.read_only { this.undo(false) }
-            }
+            .a do { if ctrl { this.command(.select_all) } }
+            .c do { if ctrl { this.command(.copy) } }
+            .x do { if ctrl { this.command(.cut) } }
+            .v do { if ctrl { this.command(.paste) } }
+            .z do { if ctrl { this.command(.redo if shift else .undo) } }
+            .y do { if ctrl { this.command(.redo) } }
             .enter, .kp_enter do {
                 if this*.multi and !ctrl {
                     this.replace(lo, hi, "\n"&, 3);
@@ -546,6 +527,63 @@ Edit.keys := proc(this: *mut Self) -> bool {
 // it): a click puts the caret there (Shift: selects to there), a double
 // click selects the word, a triple click the line; a drag after them
 // selects by characters, words or lines.
+// What a text field's keys and its menu do.
+EditCmd := union { cut:, copy:, paste:, delete:, select_all:, undo:, redo: };
+
+Edit.command := proc(this: *mut Self, c: EditCmd) {
+    u := this*.u;
+    text := this.text();
+    (lo:, hi:) = this.range();
+    ro := this*.field.read_only;
+    some := lo != hi and !this*.field.password;
+    switch c {
+        .copy do { if some { u.copy(text.part(lo, hi)) } }
+        .cut do {
+            if some and !ro {
+                u.copy(text.part(lo, hi));
+                this.replace(lo, hi, ""&, 4);
+            }
+        }
+        .paste do { if u.paste()? => got: { this.replace(lo, hi, got, 4) } }
+        .delete do { if lo != hi { this.replace(lo, hi, ""&, 4) } }
+        .select_all do {
+            this*.m*.anchor = 0;
+            this.go(text.len, true);
+        }
+        .undo do { if !ro { this.undo(true) } }
+        .redo do { if !ro { this.undo(false) } }
+    }
+};
+
+// The field's menu, on the right button over element `i`: undo, redo,
+// cut, copy, paste, delete and select all, in `Ui.words`.
+Edit.menu := proc(this: *mut Self, i: u32) {
+    u := this*.u;
+    w := u*.words;
+    picked: ?EditCmd = null;
+    (lo:, hi:) = this.range();
+    some := lo != hi and !this*.field.password;
+    ro := this*.field.read_only;
+    u.context_menu_of(i, proc() {
+        u.enabled(!ro, proc() {
+            if u.menu_item(f"{w.undo}", "Ctrl+Z"&) { picked = .undo }
+            if u.menu_item(f"{w.redo}", "Ctrl+Y"&) { picked = .redo }
+        });
+        u.separator();
+        u.enabled(some and !ro, proc() { if u.menu_item(f"{w.cut}", "Ctrl+X"&) { picked = .cut } });
+        u.enabled(some, proc() { if u.menu_item(f"{w.copy}", "Ctrl+C"&) { picked = .copy } });
+        u.enabled(!ro, proc() { if u.menu_item(f"{w.paste}", "Ctrl+V"&) { picked = .paste } });
+        u.enabled(some and !ro, proc() { if u.menu_item(f"{w.delete}") { picked = .delete } });
+        u.separator();
+        if u.menu_item(f"{w.select_all}", "Ctrl+A"&) { picked = .select_all }
+    });
+    if picked? => c: {
+        this.command(c);
+        u*.focus = this*.id;
+        u*.changed = true;
+    }
+};
+
 Edit.mouse := proc(this: *mut Self, pressed: bool, held: bool, at: usize) {
     u := this*.u;
     if pressed {
@@ -658,6 +696,7 @@ text_field_of := proc(this: *mut Ui, name: *str, s: *mut String, field: Field) -
         entered = e mut&.keys();
         this*.history.after = core.hash_bytes(0, s*.text);
     }
+    e mut&.menu(i);
     // keep the caret in view
     cursor_x := e mut&.x_of(m.cursor);
     whole := e mut&.x_of(s.len());
@@ -782,6 +821,7 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
         _ = e mut&.keys();
         this*.history.after = core.hash_bytes(0, s*.text);
     }
+    e mut&.menu(i);
     // the wheel, and the caret kept in view
     lines := e mut&.lines();
     whole := f32.from(lines.len) * lh;

@@ -171,6 +171,17 @@ Ui.ask := proc(this: *mut Self, name: *str, open: *mut bool, title: Format, mess
     return null;
 };
 
+// A question to answer OK or Cancel (`Ui.words`): true for OK, false for
+// Cancel (or Escape, or the close button), null while it is open or shut.
+Ui.confirm := proc(this: *mut Self, name: *str, open: *mut bool, title: Format, message: Format) -> ?bool {
+    w := this*.words;
+    buttons := [w.ok, w.cancel];
+    was := open*;
+    if this.ask(name, open, title, message, buttons&)? => i: { return i == 0 }
+    if was and !open* { return false }
+    return null;
+};
+
 dialog_begin := proc(this: *mut Ui, name: *str, open: *mut bool, title: Format) -> ?Dialog {
     id := this.id_of(name);
     m := this.recall(id);

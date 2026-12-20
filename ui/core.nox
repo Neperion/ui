@@ -23,6 +23,7 @@ Cmd := types.Cmd;
 DrawList := types.DrawList;
 Fonts := fonts_mod.Fonts;
 Theme := theme_mod.Theme;
+Words := theme_mod.Words;
 
 export {
     Ui,
@@ -39,6 +40,8 @@ export {
     Line,
     TextRun,
     TextMark,
+    Style,
+    StyleMark,
     NONE,
     MAX_MENU_DEPTH,
     Menu,
@@ -60,10 +63,35 @@ TextRun := struct {
     dx: f32 = 0.0,              // shifted left or right (a text field scrolled)
     marks: u32 = 0,             // its colour changes: the frame's marks from `marks`,
     nmarks: u32 = 0,            // `nmarks` of them (`Ui.color_text`)
+    styles: u32 = 0,            // rich text (`Ui.rich_open`): its looks, the frame's
+    nstyles: u32 = 0,           //   `styles` from `styles`, `nstyles` of them (0: plain)
 };
 
 // Where an element's text changes colour: from byte `at` of it on, `color`.
 TextMark := struct { at: u32, color: Color };
+
+// How a stretch of rich text looks (`Ui.span`).
+Style := struct {
+    font: ?Font = null,         // null: regular
+    color: ?Color = null,       // null: the theme's text (a link's: `Theme.link`)
+    underline: bool = false,
+    strike: bool = false,       // a line through it
+    background: Color = types.CLEAR,    // behind it (code in a sentence, a highlight)
+    link: u32 = 0,              // 1 and up: it is link number `link` (`Ui.rich_close` says when it is clicked)
+};
+
+// Where a rich text's look changes: from byte `at` of it on, `style`
+// (its font and colour filled in).
+StyleMark := struct { at: u32, style: Style };
+
+// The rich text being made (`Ui.rich_open` to `Ui.rich_close`).
+Rich := struct {
+    element: u32 = NONE,
+    start: u32 = 0,             // its first byte in the frame's text
+    styles: u32 = 0,            // its first look in the frame's `styles`
+    links: u32 = 0,             // the highest link number in it
+    wrap: bool = true,
+};
 
 // A shape, a picture or text drawn with an element (`Ui.paint`): its
 // coordinates are from the element's top left corner, placed when the
@@ -270,12 +298,18 @@ Ui := struct {
     a: Allocator,
     fonts: Fonts,
     theme: Theme,
+    words: Words = .{ },                // the words ui shows of its own
     size: [2]f32 = [0.0, 0.0],
     frame: u64 = 0,
     elements: List(Element) = .{ },
     stack: List(u32) = .{ },            // the open elements, the root first
     text: List(u8) = .{ },
     marks: List(TextMark) = .{ },       // the colour changes of the frame's text
+    styles: List(StyleMark) = .{ },     // the looks of its rich texts
+    making: Rich = .{ },                // the rich text being made
+    md_faces: [8]Font = [Font{ .regular }].repeat(8),   // markdown's made faces (leaning, headings)
+    md_for: u64 = 0,                    //   made from these faces (0: none made)
+    md_url: List(u8) = .{ },            // the last markdown link clicked
     decos: List(Deco) = .{ },
     paints: List(Paint) = .{ },         // shapes and pictures placed against elements
     paint_points: List([2]f32) = .{ },  // their paths' points, from their element's corner
@@ -456,6 +490,9 @@ Ui.drop := proc(this: *mut Self) {
     this*.elements mut&.drop(a);
     this*.stack mut&.drop(a);
     this*.text mut&.drop(a);
+    this*.marks mut&.drop(a);
+    this*.styles mut&.drop(a);
+    this*.md_url mut&.drop(a);
     this*.decos mut&.drop(a);
     this*.grid_sizes mut&.drop(a);
     this*.paints mut&.drop(a);
@@ -575,6 +612,8 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.stack mut&.clear();
     this*.text mut&.clear();
     this*.marks mut&.clear();
+    this*.styles mut&.clear();
+    this*.making = .{ };
     this*.decos mut&.clear();
     this*.grid_sizes mut&.clear();
     this*.paints mut&.clear();
@@ -1368,12 +1407,27 @@ line_height := proc(this: *Ui, f: Font) -> f32 {
 // The widest word of a text (what it can't be narrower than when wrapped).
 widest_word := proc(this: *Ui, run: TextRun) -> f32 {
     text := this.text_of(run);
-    font := this*.fonts&.get(run.font);
     widest: f32 = 0.0;
     start: usize = 0;
     for i: in 0..=text.len {
         if i == text.len or text[i]* == ' ' or text[i]* == '\n' {
-            w := font.measure(text[start..i]);
+            w := run_width(this, run, start, i);
+            if w > widest { widest = w }
+            start = i + 1;
+        }
+    }
+    return widest;
+};
+
+// How wide a text is unwrapped: a rich text's widest line.
+content_width := proc(this: *Ui, run: TextRun) -> f32 {
+    text := this.text_of(run);
+    if run.nstyles == 0 { return this*.fonts&.get(run.font).measure(text) }
+    widest: f32 = 0.0;
+    start: usize = 0;
+    for i: in 0..=text.len {
+        if i == text.len or text[i]* == '\n' {
+            w := run_width(this, run, start, i);
             if w > widest { widest = w }
             start = i + 1;
         }
@@ -1385,6 +1439,11 @@ widest_word := proc(this: *Ui, run: TextRun) -> f32 {
 // Breaks at spaces and at '\n'; a word wider than the width is a line of
 // its own.
 break_lines := proc(font: *fonts_mod.Face, text: *[]u8, width: f32, line: proc(usize, usize)) {
+    break_by(text, width, proc(s: usize, e: usize) -> f32 { return font.measure(text[s..e]) }, line);
+};
+
+// As `break_lines`, measuring with `measure(start, end)`.
+break_by := proc(text: *[]u8, width: f32, measure: proc(usize, usize) -> f32, line: proc(usize, usize)) {
     start: usize = 0;
     while start <= text.len {
         // the longest piece from start that fits, ending before a space
@@ -1394,7 +1453,7 @@ break_lines := proc(font: *fonts_mod.Face, text: *[]u8, width: f32, line: proc(u
         i := start;
         while i <= text.len {
             if i == text.len or text[i]* == ' ' or text[i]* == '\n' {
-                if !found or font.measure(text[start..i]) <= width {
+                if !found or measure(start, i) <= width {
                     fit = i;
                     found = true;
                 } else {
@@ -1415,6 +1474,102 @@ count_lines := proc(this: *Ui, run: TextRun, width: f32) -> u32 {
     n: u32 = 0;
     break_lines(this*.fonts&.get(run.font), this.text_of(run), width, proc(s: usize, e: usize) { n += 1 });
     return n;
+};
+
+// ---------------------------------------------------------------- rich text
+
+UNBOUNDED: f32 = 1.0e30;
+
+styles_of := proc(this: *Ui, run: TextRun) -> *[]StyleMark {
+    return this*.styles.elems[usize.from(run.styles)..usize.from(run.styles + run.nstyles)];
+};
+
+// The look at byte `at` of a rich run, and where the next look starts (at
+// most `e`).
+style_stretch := proc(run: TextRun, marks: *[]StyleMark, at: usize, e: usize) -> (Style, usize) {
+    st := Style{ .font = run.font, .color = run.color };
+    for m: in marks {
+        p := usize.from(m*.at);
+        if p <= at {
+            st = m*.style;
+        } else {
+            return (st, p if p < e else e);
+        }
+    }
+    return (st, e);
+};
+
+// The font at byte `at` of a rich run, and where the font changes next (at
+// most `e`).
+font_stretch := proc(this: *Ui, run: TextRun, marks: *[]StyleMark, at: usize, e: usize) -> (Font, usize) {
+    (st:, _) = style_stretch(run, marks, at, e);
+    f := st.font? orelse run.font;
+    key := this*.fonts&.key(f);
+    for m: in marks {
+        p := usize.from(m*.at);
+        if p >= e { break }
+        if p > at and this*.fonts&.key(m*.style.font? orelse run.font) != key { return (f, p) }
+    }
+    return (f, e);
+};
+
+// How wide bytes `s` to `e` of an element's text are (a rich text's in
+// each stretch's font).
+run_width := proc(this: *Ui, run: TextRun, s: usize, e: usize) -> f32 {
+    text := this.text_of(run);
+    if run.nstyles == 0 { return this*.fonts&.get(run.font).measure(text[s..e]) }
+    marks := styles_of(this, run);
+    total: f32 = 0.0;
+    a := s;
+    while a < e {
+        (f:, b:) = font_stretch(this, run, marks, a, e);
+        total += this*.fonts&.get(f).measure(text[a..b]);
+        a = b;
+    }
+    return total;
+};
+
+// Where a face's baseline is below the top of its line.
+baseline_in := proc(f: *fonts_mod.Face) -> f32 {
+    return (f*.line_height - (f*.ascent + f*.descent)) / 2.0 + f*.ascent;
+};
+
+// The height of a line of bytes `s` to `e`, and where its baseline is
+// below its top: the tallest of its fonts', baselines lined up.
+line_box := proc(this: *Ui, run: TextRun, s: usize, e: usize) -> (f32, f32) {
+    if run.nstyles == 0 {
+        f := this*.fonts&.get(run.font);
+        return (f*.line_height, baseline_in(f));
+    }
+    marks := styles_of(this, run);
+    above: f32 = 0.0;
+    below: f32 = 0.0;
+    a := s;
+    while true {
+        (f:, b:) = font_stretch(this, run, marks, a, e);
+        face := this*.fonts&.get(f);
+        up := baseline_in(face);
+        if up > above { above = up }
+        if face*.line_height - up > below { below = face*.line_height - up }
+        a = b;
+        if a >= e { break }
+    }
+    return (above + below, above);
+};
+
+// How tall an element's text is at `width` (its lines').
+text_height := proc(this: *Ui, run: TextRun, width: f32) -> f32 {
+    if run.nstyles == 0 {
+        lines: u32 = 1;
+        if run.wrap { lines = count_lines(this, run, width) }
+        return line_height(this, run.font) * f32.from(lines);
+    }
+    total: f32 = 0.0;
+    break_by(this.text_of(run), width if run.wrap else UNBOUNDED, proc(s: usize, e: usize) -> f32 { return run_width(this, run, s, e) }, proc(s: usize, e: usize) {
+        (h:, _) = line_box(this, run, s, e);
+        total += h;
+    });
+    return total;
 };
 
 sum_or_max := proc(main: bool, total: f32, v: f32) -> f32 {
@@ -1439,7 +1594,7 @@ Ui.layout := proc(this: *mut Self) {
         content: f32 = 0.0;
         least: f32 = 0.0;
         if e*.has_text {
-            content = this*.fonts&.get(e*.text.font).measure(this.text_of(e*.text));
+            content = content_width(this, e*.text);
             least = widest_word(this, e*.text) if e*.text.wrap else content;
         }
         row := b.direction == .row;
@@ -1485,11 +1640,7 @@ Ui.layout := proc(this: *mut Self) {
         b := e*.box;
         content: f32 = 0.0;
         if e*.has_text {
-            lh := line_height(this, e*.text.font);
-            inner := e*.w - b.padding.left - b.padding.right;
-            lines: u32 = 1;
-            if e*.text.wrap { lines = count_lines(this, e*.text, inner) }
-            content = lh * f32.from(lines);
+            content = text_height(this, e*.text, e*.w - b.padding.left - b.padding.right);
         }
         column := b.direction == .column;
         flow := e*.children - e*.floats;
@@ -2460,6 +2611,7 @@ scaled := proc(r: Rect, k: f32) -> Rect {
 Ui.set_fonts := proc(this: *mut Self, fonts: Fonts) {
     this*.fonts mut&.drop();
     this*.fonts = fonts;
+    this*.md_for = 0;
 };
 
 Ui.draw := proc(this: *mut Self) {
@@ -2540,7 +2692,7 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
         this.cmd(.{ .clip = inner_clip });
     }
     draw_decos(this, index, false);     // cut by the box when it clips
-    if e*.has_text { draw_text(this, e) }
+    if e*.has_text { draw_text(this, e, inner_clip) }
     if e*.painted { draw_paints(this, index, false) }
     // the children; sticky ones last, over what scrolls under them
     for sticky: in [false, true] {
@@ -2628,9 +2780,13 @@ draw_paints := proc(this: *mut Ui, index: u32, over: bool) {
     }
 };
 
-draw_text := proc(this: *mut Ui, e: *mut Element) {
+draw_text := proc(this: *mut Ui, e: *mut Element, clip: Rect) {
     b := e*.box;
     run := e*.text;
+    if run.nstyles > 0 {
+        draw_rich(this, e, clip);
+        return;
+    }
     font := this*.fonts&.get(run.font);
     inner_w := e*.w - b.padding.left - b.padding.right;
     inner_h := e*.h - b.padding.top - b.padding.bottom;
@@ -2677,5 +2833,84 @@ text_cmds := proc(this: *mut Ui, run: TextRun, font: *fonts_mod.Face, x: f32, ba
         this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline,
             .start = run.start + u32.from(from), .len = u32.from(end - from), .font = run.font, .color = color,
             .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
+    }
+};
+
+// A rich text: line by line, each line's stretches in their looks.
+draw_rich := proc(this: *mut Ui, e: *mut Element, clip: Rect) {
+    b := e*.box;
+    run := e*.text;
+    inner_w := e*.w - b.padding.left - b.padding.right;
+    inner_h := e*.h - b.padding.top - b.padding.bottom;
+    width := inner_w if run.wrap else UNBOUNDED;
+    y := e*.y + b.padding.top + offset_for(b.align_y, inner_h - text_height(this, run, width));
+    break_by(this.text_of(run), width, proc(s: usize, end: usize) -> f32 { return run_width(this, run, s, end) }, proc(s: usize, end: usize) {
+        (h:, up:) = line_box(this, run, s, end);
+        x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - run_width(this, run, s, end));
+        rich_line(this, e, s, end, x, y, h, up, clip);
+        y += h;
+    });
+};
+
+// Bytes `s` to `end` of a rich text, a line from (`x`, `top`), `h` tall,
+// its baseline `up` below the top: backgrounds, then text (a command for
+// each stretch of one look, shaped with the rest of its font's stretch),
+// then underlines, lines through and where links take clicks.
+rich_line := proc(this: *mut Ui, e: *Element, s: usize, end: usize, x: f32, top: f32, h: f32, up: f32, clip: Rect) {
+    run := e*.text;
+    text := this.text_of(run);
+    marks := styles_of(this, run);
+    baseline := top + up;
+    for pass: in 0..3 {
+        seg_x := x;
+        a := s;
+        while a < end {
+            (f:, fe:) = font_stretch(this, run, marks, a, end);
+            face := this*.fonts&.get(f);
+            p := a;
+            while p < fe {
+                (st:, q:) = style_stretch(run, marks, p, fe);
+                px := seg_x + face.measure(text[a..p]);
+                pw := face.measure(text[p..q]);
+                switch pass {
+                    0 do {
+                        if st.background.a > 0 {
+                            pad := f32.from(u32.from(face*.px / 8.0 + 0.5));
+                            this.cmd(.{ .rect = .{
+                                .rect = .{ .x = px - pad, .y = baseline - face*.ascent - 1.0, .w = pw + 2.0 * pad, .h = face*.ascent + face*.descent + 2.0 },
+                                .fill = st.background, .radius = pad + 1.0,
+                            } });
+                        }
+                    }
+                    1 do {
+                        this.cmd(.{ .text = .{ .x = px, .baseline = baseline,
+                            .start = run.start + u32.from(p), .len = u32.from(q - p), .font = f, .color = st.color? orelse run.color,
+                            .line_x = seg_x, .line_start = run.start + u32.from(a), .line_len = u32.from(fe - a) } });
+                    }
+                    else {
+                        color := st.color? orelse run.color;
+                        thick := 1.0 if face*.px < 24.0 else f32.from(u32.from(face*.px / 16.0 + 0.5));
+                        if st.underline {
+                            below := f32.from(u32.from(face*.descent * 0.4 + 0.5));
+                            if below < 1.0 { below = 1.0 }
+                            this.cmd(.{ .rect = .{ .rect = .{ .x = px, .y = baseline + below, .w = pw, .h = thick }, .fill = color } });
+                        }
+                        if st.strike {
+                            this.cmd(.{ .rect = .{ .rect = .{ .x = px, .y = baseline - f32.from(u32.from(face*.ascent * 0.3 + 0.5)), .w = pw, .h = thick }, .fill = color } });
+                        }
+                        if st.link != 0 {
+                            hit := Rect{ .x = px, .y = top, .w = pw, .h = h }.intersect(clip);
+                            if hit.w > 0.0 and hit.h > 0.0 {
+                                oom(this*.hits mut&.append(this*.a, Hit{ .id = hash_u64(e*.id, u64.from(st.link)), .rect = hit, .interact = .click,
+                                    .context = false, .on_float = this*.in_float, .popup = e*.popup, .cursor = .hand }));
+                            }
+                        }
+                    }
+                }
+                p = q;
+            }
+            seg_x += face.measure(text[a..fe]);
+            a = fe;
+        }
     }
 };

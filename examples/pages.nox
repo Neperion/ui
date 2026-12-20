@@ -1,5 +1,5 @@
-// The page's demos under six tabs: the tool UI, the settings demo, text
-// to edit, the everyday widgets, drawing, and layout and look. Shared by examples/page.nox
+// The page's demos under seven tabs: the tool UI, the settings demo, text
+// to edit, the everyday widgets, drawing, layout and look, and rich text. Shared by examples/page.nox
 // (drawn on the processor) and examples/page_gpu.nox (drawn by the GPU).
 std := import("std.nox");
 using std.prelude;
@@ -11,6 +11,7 @@ text_demo := import("text_demo.nox");
 controls_demo := import("controls_demo.nox");
 drawing_demo := import("drawing_demo.nox");
 look_demo := import("look_demo.nox");
+rich_demo := import("rich_demo.nox");
 
 export {
     Pages,
@@ -34,7 +35,7 @@ page_fonts := proc(u: *mut ui.Ui) {
     _ = u*.fonts mut&.add_fallback(PAGE_DEVANAGARI&, 0, .indic);
 };
 
-TABS := ["Tools"&, "Settings"&, "Text"&, "Controls"&, "Drawing"&, "Layout"&];
+TABS := ["Tools"&, "Settings"&, "Text"&, "Controls"&, "Drawing"&, "Layout"&, "Rich text"&];
 
 Pages := struct {
     d: demo.Demo = .{ },
@@ -43,6 +44,7 @@ Pages := struct {
     controls: controls_demo.Controls = .{ },
     drawing: drawing_demo.Drawing = .{ },
     look: look_demo.Look = .{ },
+    rich: rich_demo.Rich = .{ },
     tab: usize = 0,
     drawn_by: *str = "the processor"&,     // said on the tab bar
 };
@@ -58,6 +60,7 @@ Pages.drop := proc(this: *mut Self, a: std.mem.Allocator) {
     this*.text mut&.drop(a);
     this*.controls mut&.drop(a);
     this*.look mut&.drop(a);
+    this*.rich mut&.drop(a);
 };
 
 Pages.describe := proc(this: *mut Self, u: *mut ui.Ui) {
@@ -80,8 +83,10 @@ Pages.describe := proc(this: *mut Self, u: *mut ui.Ui) {
             this*.controls mut&.describe(u);
         } else if this*.tab == 4 {
             this*.drawing mut&.describe(u);
-        } else {
+        } else if this*.tab == 5 {
             this*.look mut&.describe(u);
+        } else {
+            this*.rich mut&.describe(u);
         }
     });
 };
