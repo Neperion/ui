@@ -22,6 +22,7 @@ markdown := import("ui/markdown.nox");
 access := import("ui/access.nox");
 drag := import("ui/drag.nox");
 dock := import("ui/dock.nox");
+driver := import("ui/driver.nox");
 
 export {
     Ui,
@@ -76,6 +77,7 @@ export {
     Canvas,
     Drop,
     Dock,
+    Driver,
     Side,
     move_item,
     FILES,
@@ -151,6 +153,7 @@ move_item := drag.move_item;
 FILES := drag.FILES;
 Dock := dock.Dock;              // docking (ui/dock.nox)
 Side := dock.Side;
+Driver := driver.Driver;          // a test driver (ui/driver.nox)
 Icon := paint.Icon;
 Image := types.Image;
 ImageId := types.ImageId;

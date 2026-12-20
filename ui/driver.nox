@@ -1,0 +1,353 @@
+// A test driver: runs a Ui frame by frame, finds widgets the way a screen
+// reader does (by role and name, in the accessibility tree of
+// ui/access.nox), then points at them, clicks, types and drags as a person
+// would, or asks them for what a reader asks (`ask`). What a check found
+// wrong is said with the tree as it was (`dump`):
+//
+//     describe := proc(ctx: usize, u: *mut ui.Ui) { (*mut App).from(ctx).describe(u) };
+//     d := ui.Driver.new(u mut&, [800, 600], usize.from(app mut&), describe&);
+//     d mut&.click(.button, "Save"&);
+//     d mut&.check(app.saved == 1, "Save saves"&);
+//     d mut&.type_into(.text_input, "Name"&, "Ada"&);
+//     d mut&.check(d mut&.value_is(.text_input, "Name"&, "Ada"&), "the name is typed"&);
+//     d mut&.drag(.list_item, "Night train"&, .list_item, "Morning tide"&);
+//     ... return d.done();     (prints how many checks failed; false if any)
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+access := import("access.nox");
+drag := import("drag.nox");
+media := import("media/platform/types.nox");
+
+Ui := drag.Ui;
+Role := access.Role;
+Action := access.Action;
+Tree := access.Tree;
+
+export {
+    Ui,
+    Driver,
+    MAX_SETTLE,
+}
+
+MAX_SETTLE := 30;           // frames `settle` waits at most for the Ui to stop changing
+
+Driver := struct {
+    u: *mut Ui,
+    size: [2]u32,
+    ctx: usize,
+    describe: *proc(ctx: usize, u: *mut Ui),     // describes the program's UI (given `ctx` back)
+    list: types.DrawList = undefined,             // the last frame's
+    mouse: [2]f32 = [-1.0, -1.0],                 // where the pointer is (device pixels)
+    failed: u32 = 0,
+    checks: u32 = 0,
+    quiet: bool = false,                          // say only what fails
+    dump_on_fail: bool = true,                    // and then the tree
+};
+
+// A driver for the Ui `u` in a window of `size` (device pixels): each
+// frame calls `describe(ctx, u)`. It builds the tree every frame, stills
+// motion (what moves goes there at once) and runs the first frames.
+Driver.new := proc(u: *mut Ui, size: [2]u32, ctx: usize, describe: *proc(ctx: usize, u: *mut Ui)) -> Self {
+    u*.access_on = true;
+    u*.motion = false;
+    d := Self{ .u = u, .size = size, .ctx = ctx, .describe = describe };
+    d mut&.idle();
+    d mut&.idle();
+    return d;
+};
+
+// One frame with these events.
+Driver.frame := proc(this: *mut Self, events: *[]media.Event) {
+    u := this*.u;
+    u.begin(this*.size, events);
+    this*.describe*(this*.ctx, u);
+    this*.list = u.end();
+};
+
+// One frame with no input.
+Driver.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+// Frames until the Ui stops changing (what opens, what moves, events kept
+// for later frames), at most MAX_SETTLE.
+Driver.settle := proc(this: *mut Self) {
+    for _ in 0..MAX_SETTLE {
+        this.idle();
+        if !this*.u*.changed and this*.u*.queue.elems.len == 0 { return }
+    }
+};
+
+// The tree of the last frame.
+Driver.tree := proc(this: *Self) -> *Tree {
+    return this*.u*.access_tree&;
+};
+
+// The first node of this role and name in the last frame's tree, in view
+// or not (null: none).
+Driver.find := proc(this: *Self, role: Role, name: *str) -> ?u32 {
+    return this.tree().find_named(role, name);
+};
+
+// Whether the last frame shows a node of this role and name.
+Driver.has := proc(this: *Self, role: Role, name: *str) -> bool {
+    return this.find(role, name) != null;
+};
+
+// Its middle, in device pixels (null: none, or out of view).
+Driver.center := proc(this: *Self, role: Role, name: *str) -> ?[2]f32 {
+    i := this.find(role, name)? orelse return null;
+    n := this.tree().node(i);
+    if n*.offscreen or n*.rect.w <= 0.0 or n*.rect.h <= 0.0 { return null }
+    return [n*.rect.x + n*.rect.w / 2.0, n*.rect.y + n*.rect.h / 2.0];
+};
+
+// Its value (a field's text, a slider's value as read out; null: none).
+Driver.value := proc(this: *Self, role: Role, name: *str) -> ?*[]u8 {
+    i := this.find(role, name)? orelse return null;
+    return this.tree().value(i);
+};
+
+// Whether its value is `text`.
+Driver.value_is := proc(this: *Self, role: Role, name: *str, text: *str) -> bool {
+    v := this.value(role, name)? orelse return false;
+    return v.eq(text);
+};
+
+// Whether it is ticked (a checkbox, a toggle) or picked (a tab, a row, a radio button).
+Driver.is_on := proc(this: *Self, role: Role, name: *str) -> bool {
+    i := this.find(role, name)? orelse return false;
+    n := this.tree().node(i);
+    return n*.toggle == .on or n*.selected == true;
+};
+
+// Whether it has the keyboard.
+Driver.has_focus := proc(this: *Self, role: Role, name: *str) -> bool {
+    i := this.find(role, name)? orelse return false;
+    return this.tree()*.focus == i;
+};
+
+// Moves the pointer to `p` (device pixels).
+Driver.move_to := proc(this: *mut Self, p: [2]f32) {
+    this*.mouse = p;
+    events := [media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } }];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+// Clicks at `p` (device pixels) with `button`.
+Driver.click_at := proc(this: *mut Self, p: [2]f32, button: media.Button = .left, clicks: u8 = 1) {
+    this.move_to(p);
+    down := [media.Event{ .button = .{ .button = button, .down = true, .x = p[0], .y = p[1], .clicks = clicks } }];
+    this.frame(down&[..]);
+    up := [media.Event{ .button = .{ .button = button, .down = false, .x = p[0], .y = p[1] } }];
+    this.frame(up&[..]);
+    this.settle();
+};
+
+// Points at the widget of this role and name. False (a failed check)
+// when it isn't in view.
+Driver.hover := proc(this: *mut Self, role: Role, name: *str) -> bool {
+    p := this.must_see(role, name)? orelse return false;
+    this.move_to(p);
+    this.settle();
+    return true;
+};
+
+// Clicks the widget of this role and name. False (a failed check) when it
+// isn't in view.
+Driver.click := proc(this: *mut Self, role: Role, name: *str) -> bool {
+    p := this.must_see(role, name)? orelse return false;
+    this.click_at(p);
+    return true;
+};
+
+// Clicks it with the right button (its context menu).
+Driver.right_click := proc(this: *mut Self, role: Role, name: *str) -> bool {
+    p := this.must_see(role, name)? orelse return false;
+    this.click_at(p, .right);
+    return true;
+};
+
+// Double-clicks it.
+Driver.double_click := proc(this: *mut Self, role: Role, name: *str) -> bool {
+    p := this.must_see(role, name)? orelse return false;
+    this.click_at(p, .left, 1);
+    this.click_at(p, .left, 2);
+    return true;
+};
+
+// Presses a key (with `mods`), and lets it go.
+Driver.press_key := proc(this: *mut Self, k: media.Key, mods: media.Mods = core.NO_MODS) {
+    down := [media.Event{ .key = .{ .key = k, .down = true, .repeat = false, .mods = mods } }];
+    this.frame(down&[..]);
+    up := [media.Event{ .key = .{ .key = k, .down = false, .repeat = false, .mods = mods } }];
+    this.frame(up&[..]);
+    this.settle();
+};
+
+// Types `text` (as the keyboard's characters come) where the keyboard is.
+Driver.type_text := proc(this: *mut Self, text: *str) {
+    with it := text.chars() while it mut&.next()? => c: {
+        ev := [media.Event{ .text = c }];
+        this.frame(ev&[..]);
+    }
+    this.settle();
+};
+
+// Clicks the field of this role and name, selects what is in it and types
+// `text` over it.
+Driver.type_into := proc(this: *mut Self, role: Role, name: *str, text: *str) -> bool {
+    if !this.click(role, name) { return false }
+    ctrl := core.NO_MODS;
+    ctrl.ctrl = true;
+    this.press_key(.a, ctrl);
+    this.type_text(text);
+    return true;
+};
+
+// Drags the widget `from` onto the widget `to` (their middles), in steps.
+Driver.drag := proc(this: *mut Self, from_role: Role, from: *str, to_role: Role, to: *str) -> bool {
+    a := this.must_see(from_role, from)? orelse return false;
+    b := this.must_see(to_role, to)? orelse return false;
+    this.drag_points(a, b);
+    return true;
+};
+
+// Drags from `a` to `b` (device pixels), in steps.
+Driver.drag_points := proc(this: *mut Self, a: [2]f32, b: [2]f32) {
+    this.move_to(a);
+    down := [media.Event{ .button = .{ .button = .left, .down = true, .x = a[0], .y = a[1], .clicks = 1 } }];
+    this.frame(down&[..]);
+    for step: in 1..=8 {
+        k := f32.from(step) / 8.0;
+        p := [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+        ev := [media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } }];
+        this.frame(ev&[..]);
+    }
+    this*.mouse = b;
+    up := [media.Event{ .button = .{ .button = .left, .down = false, .x = b[0], .y = b[1] } }];
+    this.frame(up&[..]);
+    this.settle();
+};
+
+// Turns the wheel over the widget (`dy` lines: down when more than 0).
+Driver.scroll := proc(this: *mut Self, role: Role, name: *str, dy: f32) -> bool {
+    p := this.must_see(role, name)? orelse return false;
+    this.move_to(p);
+    ev := [media.Event{ .wheel = .{ .dx = 0.0, .dy = dy } }];
+    this.frame(ev&[..]);
+    this.settle();
+    return true;
+};
+
+// Asks the widget for an action, as a screen reader would (it needn't be
+// in view): a click, focus, expand... `number` or `text` for set_value.
+Driver.ask := proc(this: *mut Self, role: Role, name: *str, action: Action, number: f64 = 0.0, text: ?*[]u8 = null) -> bool {
+    if this.find(role, name) == null {
+        fail(this, role, name, "isn't in the tree"&);
+        return false;
+    }
+    i := this.find(role, name)? orelse return false;
+    this*.u.request(.{ .id = this.tree().node(i)*.id, .action = action, .number = number, .text = text });
+    this.idle();
+    this.settle();
+    return true;
+};
+
+// Its middle, failing a check when it isn't in view.
+Driver.must_see := proc(this: *mut Self, role: Role, name: *str) -> ?[2]f32 {
+    if this.center(role, name)? => p: { return p }
+    say := "isn't in the tree"&;
+    if this.find(role, name) != null { say = "is out of view"& }
+    fail(this, role, name, say);
+    return null;
+};
+
+fail := proc(this: *mut Driver, role: Role, name: *str, why: *str) {
+    this*.checks += 1;
+    this*.failed += 1;
+    println(f"FAIL {name*} ({Role.tag_name(role)}) {why*}");
+    if this*.dump_on_fail { this.print_tree() }
+};
+
+// Counts a check: says it, and (when it failed) the tree.
+Driver.check := proc(this: *mut Self, ok: bool, what: *str) {
+    this*.checks += 1;
+    if ok {
+        if !this*.quiet { println(f"ok   {what*}") }
+        return;
+    }
+    this*.failed += 1;
+    println(f"FAIL {what*}");
+    if this*.dump_on_fail {
+        this.print_tree();
+        this*.dump_on_fail = false;         // (once is enough)
+    }
+};
+
+// Says how the checks went; true when none failed.
+Driver.done := proc(this: *Self) -> bool {
+    if this*.failed > 0 {
+        println(f"{this*.failed} of {this*.checks} checks failed");
+        return false;
+    }
+    println(f"all {this*.checks} checks pass");
+    return true;
+};
+
+// The tree as text, a node a line, indented by depth: its role, "name",
+// = value, and its states in brackets. For a test to compare with one it
+// keeps (a snapshot), or to read when a check fails.
+Driver.dump := proc(this: *Self, a: Allocator) -> *mut str {
+    s: String = .{ };
+    tree := this.tree();
+    if tree.len() > 0 { dump_node(tree, 0, 0, a, s mut&) }
+    return s mut&.to_owned_str(a).ok orelse panic("ui: out of memory");
+};
+
+Driver.print_tree := proc(this: *Self) {
+    a := this*.u*.a;
+    text := this.dump(a);
+    println(f"     the tree:\n{text*}");
+    a.free(text);
+};
+
+dump_node := proc(tree: *Tree, i: u32, depth: usize, a: Allocator, s: *mut String) {
+    n := tree.node(i);
+    ok := true;
+    for _ in 0..depth { ok = ok and s.append(a, "  "&) == .ok }
+    name := tree.name(i);
+    ok = ok and s.print(a, f"{Role.tag_name(n*.role)}") == .ok;
+    if name.len > 0 { ok = ok and s.print(a, f" \"{name#s}\"") == .ok }
+    if tree.value(i)? => v: {
+        if !n*.protected { ok = ok and s.print(a, f" = \"{v#s}\"") == .ok }
+    }
+    if n*.number? => r: { ok = ok and s.print(a, f" = {r.value}") == .ok }
+    marks: [8]*str = undefined;
+    nm: usize = 0;
+    if n*.toggle == .on { marks[nm] = "on"&; nm += 1 }
+    if n*.toggle == .off { marks[nm] = "off"&; nm += 1 }
+    if n*.selected == true { marks[nm] = "selected"&; nm += 1 }
+    if n*.expanded? => e: {
+        marks[nm] = "open"& if e else "closed"&;
+        nm += 1;
+    }
+    if tree*.focus == i { marks[nm] = "focus"&; nm += 1 }
+    if n*.disabled { marks[nm] = "disabled"&; nm += 1 }
+    if n*.offscreen { marks[nm] = "out of view"&; nm += 1 }
+    if nm > 0 {
+        ok = ok and s.append(a, " ["&) == .ok;
+        for m: in marks&[0..nm], k: usize in 0.. {
+            if k > 0 { ok = ok and s.append(a, ", "&) == .ok }
+            ok = ok and s.append(a, m*) == .ok;
+        }
+        ok = ok and s.append(a, "]"&) == .ok;
+    }
+    ok = ok and s.append(a, "\n"&) == .ok;
+    if !ok { panic("ui: out of memory") }
+    for k: in tree.children(i) { dump_node(tree, k*, depth + 1, a, s) }
+};

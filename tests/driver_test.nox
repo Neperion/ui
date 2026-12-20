@@ -1,0 +1,84 @@
+// The test driver (ui/driver.nox) on two of the examples: it finds their
+// widgets by role and name in the accessibility tree and drives them as a
+// person would (clicks, keys, typing, the wheel, drags) or as a screen
+// reader would (asked actions); then the tree as text.
+//
+//     nox run tests/driver_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+access_demo := import("../examples/access_demo.nox");
+desk := import("../examples/desk_demo.nox");
+
+describe_access := proc(ctx: usize, u: *mut ui.Ui) {
+    (*mut access_demo.Access).from(ctx).describe(u);
+};
+
+describe_desk := proc(ctx: usize, u: *mut ui.Ui) {
+    (*mut desk.Desk).from(ctx).describe(u);
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    failed := false;
+
+    // ---- widgets of every kind
+    app: access_demo.Access = .{ };
+    defer app mut&.drop(a);
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    d := ui.Driver.new(u mut&, [760, 640], usize.from(app mut&), describe_access&);
+    r := d mut&;
+    r.check(r.has(.button, "Save"&) and r.has(.check_box, "I agree"&) and r.has(.slider, "Volume"&), "finds widgets by role and name"&);
+    r.check(!r.has(.button, "I agree"&), "a name under another role isn't one"&);
+    _ = r.click(.button, "Save"&);
+    _ = r.click(.button, "Save"&);
+    r.check(app.saves == 2, "clicks a button"&);
+    _ = r.click(.check_box, "I agree"&);
+    r.check(app.agree and r.is_on(.check_box, "I agree"&), "ticks a checkbox, and the tree says so"&);
+    _ = r.type_into(.text_input, "Name"&, "Ada"&);
+    r.check(app.name.text.eq("Ada"&) and r.value_is(.text_input, "Name"&, "Ada"&), "types into a field"&);
+    r.check(r.has_focus(.text_input, "Name"&), "which keeps the keyboard"&);
+    _ = r.type_into(.text_input, "Name"&, "Grace"&);
+    r.check(app.name.text.eq("Grace"&), "types over what was in it"&);
+    r.press_key(.tab);
+    r.check(r.has_focus(.combo_box, "Fruit"&), "Tab moves the keyboard on"&);
+    _ = r.click(.tab, "Network"&);
+    r.check(app.tab == 1 and r.is_on(.tab, "Network"&), "picks a tab"&);
+    _ = r.click(.list_item, "report 2.txt"&);
+    r.check(app.row == 1, "picks a list row"&);
+    _ = r.scroll(.list_box, "Files"&, -4.0);
+    r.check(r.has(.list_item, "report 13.txt"&) and !r.has(.list_item, "report 1.txt"&), "the wheel scrolls a list (only the rows in view are there)"&);
+    _ = r.ask(.slider, "Volume"&, .set_value, 0.8);
+    r.check(app.volume > 0.79 and app.volume < 0.81, "asks a slider for a value, as a screen reader does"&);
+    _ = r.ask(.tree_item, "Folders"&, .expand);
+    r.check(r.has(.tree_item, "Music"&), "asks a tree node to open"&);
+    _ = r.click(.menu_item, "File"&);
+    r.check(r.has(.menu_item, "Ask"&), "opens a menu"&);
+    _ = r.click(.menu_item, "Ask"&);
+    r.check(r.has(.dialog, "Really?"&), "a menu item opens a dialog"&);
+    _ = r.click(.button, "OK"&);
+    r.check(app.opened == 100 and !r.has(.dialog, "Really?"&), "a dialog's button answers it"&);
+    tree := r.dump(a);
+    defer a.free(tree);
+    r.check(tree.contains("check_box \"I agree\" [on]"&) and tree.contains("text_input \"Name\" = \"Grace\""&), "the tree as text"&);
+    r.check(r.center(.button, "Nowhere"&) == null and r.center(.list_item, "report 1.txt"&) == null, "no middle for a widget that isn't there, or is out of view"&);
+    if !r.done() { failed = true }
+
+    // ---- dragging, docking
+    dk := desk.Desk.new(a);
+    defer dk mut&.drop();
+    ud := ui.Ui.new(a, ui.Theme.dark());
+    defer ud mut&.drop();
+    d2 := ui.Driver.new(ud mut&, [960, 640], usize.from(dk mut&), describe_desk&);
+    r2 := d2 mut&;
+    r2.check(r2.has(.tab, "Playlist"&) and r2.has(.tab_panel, "Desktop"&), "finds the dock's tabs and panes"&);
+    _ = r2.drag(.list_item, "1 Morning tide"&, .list_item, "3 Night train"&);
+    r2.check(dk.order[0] == 1, "drags a list row onto another"&);
+    _ = r2.click(.tab, "Notes"&);
+    r2.check(r2.has(.tab_panel, "Notes"&) and !r2.has(.tab_panel, "Desktop"&), "picks a dock tab"&);
+    _ = r2.drag(.tab, "Notes"&, .tab, "Folders"&);
+    r2.check(dk.dock&.group_of(desk.NOTES) == dk.dock&.group_of(desk.FOLDERS_PANE), "drags a tab onto another group's tabs"&);
+    if !r2.done() { failed = true }
+    return 1 if failed else 0;
+};
