@@ -329,7 +329,8 @@ Ui.table := proc(this: *mut Self, name: *str, b: Box, columns: *[]Column, count:
         if p.hover { this.element(ce)*.box.fill = t.hover }
         this.heading(f"{c*.name*}");
         if sort*.column == ci {
-            if sort*.descending { this.caption("▼") } else { this.caption("▲") }
+            arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 10.0 }, .height = .{ .fixed = 10.0 } });
+            this.paint_icon(arrow, .chevron_down if sort*.descending else .chevron_up, [0.0, 0.0], 10.0, t.text_dim);
         }
         this.spacer();
         if !c*.grow {
@@ -386,9 +387,8 @@ Ui.tree := proc(this: *mut Self, f: Format, body: proc()) -> bool {
     m.keep = m.open;            // its children's memory while they hide
     this.remember(id, m);
     if p.hover { this.element(i)*.box.fill = t.hover }
-    arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .align_x = .center });
-    (as:, al:) = this.keep_text("▼"& if m.open else "▶"&);
-    this.set_text(arrow, as, al, .regular, t.text_dim, false);
+    arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .height = .{ .fixed = 12.0 } });
+    this.paint_icon(arrow, .chevron_down if m.open else .chevron_right, [0.0, 0.0], 12.0, t.text_dim);
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .regular, t.text, false);
     this.close();
@@ -483,7 +483,8 @@ Ui.menu := proc(this: *mut Self, f: Format, body: proc()) {
         label := this.leaf(this.id_next(), .{ });
         this.set_text(label, start, len, .regular, t.text, false);
         this.spacer();
-        this.caption("›");
+        chevron := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .height = .{ .fixed = 12.0 } });
+        this.paint_icon(chevron, .chevron_right, [0.0, 0.0], 12.0, t.text_dim);
     }
     if open {
         place: types.Float = .{ .fy = 1.0, .y = 2.0 };
@@ -516,6 +517,7 @@ popup_open_box := proc(this: *mut Ui, id: u64, place: types.Float, min_width: f3
         .radius = t.radius,
         .border = 1.0,
         .border_color = t.border,
+        .shadow = t.shadow,
     });
     return was;
 };

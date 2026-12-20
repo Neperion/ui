@@ -169,6 +169,20 @@ Run.at := proc(this: *mut Self, text: *str) -> [2]f32 {
     return [-100.0, -100.0];
 };
 
+// The middle of the last box in the row that holds `title`: a dialog's
+// close button.
+Run.close_button := proc(this: *mut Self, title: *str) -> [2]f32 {
+    es := this*.u.elements.elems;
+    for e: in es {
+        if e*.has_text and this*.u&.text_of(e*.text).starts_with(title) {
+            row := es[usize.from(e*.parent)];
+            x := es[usize.from(row*.last)];
+            return [x*.x + x*.w / 2.0, x*.y + x*.h / 2.0];
+        }
+    }
+    return [-100.0, -100.0];
+};
+
 // Lets `seconds` go by.
 Run.wait := proc(this: *mut Self, seconds: f64) {
     clock_now += seconds;
@@ -356,7 +370,7 @@ main := proc() -> i32 {
     r.check(!st*.dialog and st*.closes == 1, "a button in it closes it"&);
     r.click_at(r.at("Dialog"&));
     r.idle();
-    r.click_at(r.at("\u{d7}"&));
+    r.click_at(r.close_button("Settings"&));
     r.check(!st*.dialog and st*.closes == 1, "so does the button in its title bar"&);
 
     // ---- message boxes

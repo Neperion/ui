@@ -1,7 +1,8 @@
 # ui
 
 User interfaces for Nox programs: boxes, text, buttons, checkboxes,
-sliders, text fields, dropdowns, dialogs, lists that scroll. Drawn by the library itself, the
+sliders, text fields, dropdowns, dialogs, lists that scroll, pictures,
+icons and canvases to draw in. Drawn by the library itself, the
 same on every system, in Nox down to the pixels: no Qt, GTK, Dear ImGui
 or browser DOM underneath.
 
@@ -21,7 +22,9 @@ The look comes from a typed theme struct.
 | Text editing: carets that step over whole characters (an accented letter, an emoji, a flag), double and triple clicks (word, line), hints, passwords, read-only fields, a length limit; text areas that wrap, scroll and describe only the lines in view | works (double and triple clicks: once media reports them) |
 | Input methods (Chinese, Japanese, Korean): the text being composed drawn at the caret, the choices placed beside it; the pointer's shape (an I-beam over text, arrows over the bars to drag), through `Ui.use_window` | works |
 | Drawing on the processor (for `media.Window.present`, or a picture), also in a page through the media library's canvas (`examples/web/`) | works |
-| Drawing on the GPU (gpu: Vulkan, Direct3D 12, Metal, a page's WebGPU), the same picture as the processor's | works on Linux (lavapipe); page: next |
+| Drawing on the GPU (gpu: Vulkan, Direct3D 12, Metal, a page's WebGPU), the same picture as the processor's | works (checked on Linux with lavapipe, in Chrome's WebGPU) |
+| Pictures (`Ui.add_image`, a `media.image` picture), scaled, tinted, rounded, part of one; 18 built-in icons drawn as lines at any size, icon buttons; a canvas to draw lines, shapes, circles, arcs, pictures and text in; soft shadows and gradients on any box | works |
+| A texture of the program's in place of a picture on the GPU (a game's view in a panel: `Renderer.show`) | works |
 | Fonts: a built-in Inter at 14 px (no file needed), or any TrueType or OpenType font at any size, through media.text and a glyph atlas | works |
 | More fonts and sizes beside the widgets' two (`Fonts.add`, `Font.face`), and picture fonts: glyphs drawn beforehand into a coverage picture, as games ship them, scaled to any size (`BitmapFont`, `Fonts.add_bitmap`) | works |
 | High-DPI screens: layout in layout pixels, drawing at `scale` device pixels each, following the screen's (the media library's `.scale` events) | works |
@@ -180,14 +183,56 @@ r mut&.draw(list, u*.fonts mut&, encoder, view, width, height, u*.theme.backgrou
 device.queue.submit([encoder.finish()]&);
 ```
 
-One pipeline draws every rectangle and glyph as an instanced quad; the
-rounded corners and borders are worked out per pixel exactly as the
-processor's renderer does it, glyphs come from an atlas texture filled as
-they are first drawn, clips are scissor rectangles. Both renderers make the
-same picture (`tests/render_gpu_test.nox` checks it to within one level a
-channel). With an sRGB format blending happens on linear colours, which
+One pipeline draws every rectangle, glyph, piece of a line or shape and
+picture as an instanced quad; rounded corners, borders, blurs, gradients
+and lines are worked out per pixel exactly as the processor's renderer
+does it. Glyphs come from an atlas texture filled as they are first drawn,
+the points of lines from a storage buffer, each picture is a texture of its
+own (sent again when its pixels change), clips are scissor rectangles.
+Both renderers make the same picture (`tests/render_gpu_test.nox` checks
+it to within two levels a channel, on the desktop and in a browser).
+
+`r.show(id, view)` draws a texture view of the program's own wherever
+picture `id` is (`Ui.add_blank_image(width, height)` makes one with the
+size the layout uses): a game's view in a panel, drawn by the game before
+the UI. `r.show(id, null)` puts the picture's pixels back. With an sRGB format blending happens on linear colours, which
 thins text a little: `.bgra8unorm` instead of `.bgra8unorm_srgb` keeps the
 processor's look (`examples/settings_gpu.nox` does that).
+
+### Pictures, icons and drawing
+
+```nox
+id := u.add_image(width, height, rgba);         // RGBA bytes; or u.add_picture(media picture)
+u.image(id);                                    // at its size
+u.image(id, .{ .width = .{ .fixed = 64.0 } }, 8.0);  // 64 wide, its shape kept, corners rounded
+u.icon(.folder);                                // 16 pixels, the text's colour
+if u.icon_button("delete"&, .trash) { ... }
+u.tooltip("Delete");
+u.box(.{ .fill = ui.rgb(0x5b8def), .gradient = .{ .to = ui.rgb(0x8e5bef) },
+         .shadow = .{ .color = ui.rgba(0x00000090), .y = 6.0, .blur = 18.0 } }, proc() { ... });
+
+c := u.canvas("chart"&, .{ .width = .grow, .height = .{ .fixed = 120.0 } });
+c.lines(points&[..], 2.0, theme.accent);        // coordinates from its top left corner
+c.shape(outline&[..], fill, stroke, 1.0);       // filled, its edge drawn
+c.circle(center, 8.0, fill);
+c.arc(center, 30.0, from, to, 6.0, color);
+c.image(id, rect);
+c.text([4.0, 4.0], f"{value}", theme.text);
+if c.pointer? => p: { ... }                     // where the pointer is over it; c.press: what it did
+```
+
+A picture's pixels stay in the Ui (premultiplied) until `remove_image`;
+`set_image` gives it new ones (a video's frame), and a renderer that sent
+them to the GPU sends them again. `c.size` is the canvas's size in the
+frame before (its fixed size at first): what a drawing scaled to the box
+uses. The 18 icons (`ui.Icon`: check, close, plus, minus, the four
+chevrons, search, menu, folder, file, info, warning, trash, edit, play,
+pause) are lines on a 16 by 16 grid, so they need no font or picture; the
+checkbox, menus, trees, sorted columns, dropdowns, sections and dialogs
+use them. `Theme.shadow` is the shadow under pop-ups, dialogs, tooltips
+and toasts. Widgets of their own draw with `paint(element, cmd)`,
+`paint_fit` and `paint_path`: commands placed against an element's final
+box, under its children or over them.
 
 ### Theme
 
@@ -363,10 +408,12 @@ against an element's final box: a knob, a cursor).
 - `ui/widgets.nox`: the widgets (methods of `Ui`).
 - `ui/edit.nox`: text fields and text areas, and the editing they share (keys, clicks, undo, input methods).
 - `ui/tools.nox`: split panes, lists, tables, trees, menus, tabs.
+- `ui/paint.nox`: pictures, icons, icon buttons, the canvas.
+- `ui/icons.nox`: the built-in icons, drawn as lines.
 - `ui/controls.nox`: tooltips, dialogs, message boxes, dropdowns, radio buttons, toggles, number fields, progress bars, spinners, links, sections.
 - `ui/theme.nox`: `Theme`, `ButtonStyle`, the dark and light themes.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
-- `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels.
+- `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels: boxes, text, pictures, lines and shapes.
 - `ui_gpu.nox`, `ui/render_gpu.nox`, `ui/render_gpu.wgsl`: draws a draw list with the GPU (gpu).
 - `examples/demo.nox`: a settings panel and a list, used by the example and the tests.
 - `examples/settings.nox`: the demo in a window, drawn on the processor.
@@ -375,7 +422,8 @@ against an element's final box: a knob, a cursor).
 - `examples/tools.nox`: that in a window.
 - `examples/text_demo.nox`, `examples/text.nox`: text fields and a text area, used by the tests, in a window.
 - `examples/controls_demo.nox`, `examples/controls.nox`: the everyday widgets, in a window.
-- `examples/page.nox`, `examples/web/`: the four demos under tabs, in a page.
+- `examples/drawing_demo.nox`, `examples/drawing.nox`: pictures, icons, a canvas, shadows and gradients, in a window.
+- `examples/pages.nox`: the five demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 
 ## Tests
 
@@ -387,12 +435,19 @@ nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, repl
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
 nox run tests/edit_test.nox       # text fields and areas: characters, words, clicks, undo, passwords, lines, input methods, the pointer
 nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock
+nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
 nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (gpu next to it too)
 ```
 
-In a page: `nox build --target wasm32-freestanding -O fast examples/page.nox -o examples/web/page.wasm`,
-then serve `examples/web/` with the media library's `js/media.js` and the compiler's `lib/js/nox.js` beside it.
+In a page: `nox build --target wasm32-freestanding -O fast examples/page.nox -o examples/web/page.wasm` and
+`nox build --target wasm32-freestanding -O fast examples/page_gpu.nox -o examples/web/page_gpu.wasm --js examples/web/page_gpu.js`,
+then serve `examples/web/` with the media library's `js/media.js` and `js/media-sound.js`, gpu's `js/gpu.js` and the compiler's `lib/js/nox.js` beside it.
+
+`tests/render_gpu_test.nox` runs in a browser too (WebGPU against the
+processor, without the TrueType fonts): build it for `wasm32-freestanding`
+with `--js` and run it in headless Chrome with `tests/page/render_gpu.mjs`
+(Playwright).
 
 WGPU_FLAGS are wgpu-native's, as in gpu's README. Without a GPU, Mesa's
 lavapipe (`VK_ICD_FILENAMES=.../lvp_icd.json`) runs them on the processor.

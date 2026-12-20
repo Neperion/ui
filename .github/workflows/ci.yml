@@ -56,6 +56,7 @@ jobs:
           nox run tests/edit_test.nox
           nox run tests/controls_test.nox
           nox run tests/fonts_test.nox
+          nox run tests/draw_test.nox -- /tmp/ui-out
           nox run tests/render_test.nox -- /tmp/ui-out
           nox run tests/render_gpu_test.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
             --cflag -L/tmp/wgpu/lib --cflag -Wl,-rpath,/tmp/wgpu/lib
@@ -66,4 +67,13 @@ jobs:
           nox build examples/tools.nox --target x86_64-windows -o /tmp/tools.exe
           nox build examples/text.nox --target x86_64-windows -o /tmp/text.exe
           nox build examples/controls.nox --target x86_64-windows -o /tmp/controls.exe
+          nox build examples/drawing.nox --target x86_64-windows -o /tmp/drawing.exe
           nox build --target wasm32-freestanding -O fast examples/page.nox -o /tmp/page.wasm
+          nox build --target wasm32-freestanding -O fast examples/page_gpu.nox -o /tmp/page_gpu.wasm --js /tmp/page_gpu.js
+          nox build --target wasm32-freestanding -O fast tests/render_gpu_test.nox -o /tmp/render_gpu_test.wasm --js /tmp/render_gpu_test.js
+      - name: The GPU test in Chrome (WebGPU)
+        working-directory: ui
+        run: |
+          (cd /tmp && npm install --no-save --silent playwright-core)
+          PLAYWRIGHT=/tmp/node_modules/playwright-core/index.mjs CHROME=$(command -v google-chrome) \
+            node tests/page/render_gpu.mjs ../nox/lib/js/nox.js /tmp/render_gpu_test.wasm

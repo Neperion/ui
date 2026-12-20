@@ -30,6 +30,8 @@ export {
     Memory,
     Input,
     Deco,
+    Paint,
+    Fit,
     Clipboard,
     Host,
     History,
@@ -59,6 +61,23 @@ TextRun := struct {
 
 // Where an element's text changes colour: from byte `at` of it on, `color`.
 TextMark := struct { at: u32, color: Color };
+
+// A shape, a picture or text drawn with an element (`Ui.paint`): its
+// coordinates are from the element's top left corner, placed when the
+// layout is done; a path's points are in `Ui.paint_points`.
+Paint := struct {
+    element: u32,
+    cmd: Cmd,
+    over: bool = false,         // drawn after the children
+    fit: Fit = .none,           // a picture's place: from the element's box
+};
+
+// Where a painted picture goes in its element's box.
+Fit := union {
+    none:,                      // where its command says
+    fill:,                      // the whole box
+    contain:,                   // as large as fits, its shape kept, in the middle
+};
 
 // A rectangle drawn with an element, placed against its final box:
 // x = box.x + fx * box.w + px, w = fw * box.w + pw (the same for y, h).
@@ -101,6 +120,7 @@ Element := struct {
     has_text: bool = false,
     interact: Interact = .none,
     context: bool = false,      // has a context menu (`Ui.context_menu`)
+    painted: bool = false,      // has paints (`Ui.paint`)
     popup: u64 = 0,             // the pop-up it is in (0: none)
     cursor: media.Cursor = .arrow,  // the pointer's shape over it (when it takes clicks)
     dim: bool = false,          // disabled (`Ui.enabled`): drawn faded, takes no input
@@ -190,6 +210,10 @@ Ui := struct {
     text: List(u8) = .{ },
     marks: List(TextMark) = .{ },       // the colour changes of the frame's text
     decos: List(Deco) = .{ },
+    paints: List(Paint) = .{ },         // shapes and pictures placed against elements
+    paint_points: List([2]f32) = .{ },  // their paths' points, from their element's corner
+    points: List([2]f32) = .{ },        // the draw list's paths' points
+    images: List(types.Image) = .{ },   // the pictures (`add_image`): image i at i - 1
     cmds: List(Cmd) = .{ },
     hits: List(Hit) = .{ },             // this frame's, in draw order
     last_hits: List(Hit) = .{ },        // the frame before's
@@ -325,6 +349,11 @@ Ui.drop := proc(this: *mut Self) {
     this*.stack mut&.drop(a);
     this*.text mut&.drop(a);
     this*.decos mut&.drop(a);
+    this*.paints mut&.drop(a);
+    this*.paint_points mut&.drop(a);
+    this*.points mut&.drop(a);
+    for im: in this*.images.elems { a.free(im*.pixels) }
+    this*.images mut&.drop(a);
     this*.cmds mut&.drop(a);
     this*.hits mut&.drop(a);
     this*.last_hits mut&.drop(a);
@@ -437,6 +466,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.text mut&.clear();
     this*.marks mut&.clear();
     this*.decos mut&.clear();
+    this*.paints mut&.clear();
+    this*.paint_points mut&.clear();
+    this*.points mut&.clear();
     this*.cmds mut&.clear();
     this*.focusables mut&.clear();
     this*.focus_seen = false;
@@ -671,7 +703,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         if e.value*.seen + 1 < this*.frame and !e.value*.keep { oom(this*.gone mut&.append(this*.a, e.key*)) }
     }
     for id: in this*.gone.elems { _ = this*.memory mut&.remove(id*) }
-    return .{ .cmds = this*.cmds.elems, .text = this*.text.elems };
+    return .{ .cmds = this*.cmds.elems, .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
 };
 
 same_input := proc(a: ?media.TextInput, b: ?media.TextInput) -> bool {
@@ -698,6 +730,112 @@ Ui.set_composition := proc(this: *mut Self, text: *str, caret: usize) {
 };
 
 DIM: f32 = 0.4;      // how much of a disabled widget's colour is left
+
+// ---------------------------------------------------------------- pictures
+
+// Keeps a picture to draw (`Ui.image`, `Ui.paint_image`): `width` x
+// `height` pixels of RGBA, four bytes each, not premultiplied (as
+// media.image reads them), rows from the top. Its id is good until
+// `remove_image`.
+Ui.add_image := proc(this: *mut Self, width: u32, height: u32, rgba: *[]u8) -> types.ImageId {
+    return this.keep_image(width, height, image_pixels(this*.a, width, height, rgba));
+};
+
+// A picture with clear pixels, `width` x `height`: one the GPU renderer
+// draws from a texture of the program's (`Renderer.show`), a game's view
+// in a panel, say.
+Ui.add_blank_image := proc(this: *mut Self, width: u32, height: u32) -> types.ImageId {
+    pixels := this*.a.alloc(u32, usize.from(width) * usize.from(height)).ok orelse panic("ui: out of memory");
+    for p: in pixels { p* = 0 }
+    return this.keep_image(width, height, pixels);
+};
+
+Ui.keep_image := proc(this: *mut Self, width: u32, height: u32, pixels: *mut []u32) -> types.ImageId {
+    this*.changed = true;
+    for im: in this*.images.elems, i: usize in 0.. {
+        if im*.width == 0 and im*.pixels.len == 0 {
+            im* = .{ .width = width, .height = height, .pixels = pixels, .version = im*.version + 1 };
+            return u32.from(i + 1);
+        }
+    }
+    oom(this*.images mut&.append(this*.a, types.Image{ .width = width, .height = height, .pixels = pixels }));
+    return u32.from(this*.images.elems.len);
+};
+
+// Keeps a picture media.image read (`media.image.decode`).
+Ui.add_picture := proc(this: *mut Self, pic: *media_lib.image.Image) -> types.ImageId {
+    bytes := ([*]u8).from(pic*.pixels.ptr)[0..pic*.pixels.len * 4];
+    return this.add_image(pic*.width, pic*.height, bytes);
+};
+
+// Puts other pixels in picture `id` (a video's next frame, a thumbnail
+// drawn again).
+Ui.set_image := proc(this: *mut Self, id: types.ImageId, width: u32, height: u32, rgba: *[]u8) {
+    im := this*.images.elems[usize.from(id) - 1];
+    this*.a.free(im*.pixels);
+    im* = .{ .width = width, .height = height, .pixels = image_pixels(this*.a, width, height, rgba), .version = im*.version + 1 };
+    this*.changed = true;
+};
+
+// Forgets picture `id` (its id may come back from `add_image`).
+Ui.remove_image := proc(this: *mut Self, id: types.ImageId) {
+    im := this*.images.elems[usize.from(id) - 1];
+    this*.a.free(im*.pixels);
+    im* = .{ .width = 0, .height = 0, .pixels = std.mem.empty(u32), .version = im*.version + 1 };
+    this*.changed = true;
+};
+
+// Picture `id`'s size in pixels ([0, 0]: none).
+Ui.image_size := proc(this: *Self, id: types.ImageId) -> [2]u32 {
+    if id == 0 or usize.from(id) > this*.images.elems.len { return [0, 0] }
+    im := this*.images.elems[usize.from(id) - 1];
+    return [im*.width, im*.height];
+};
+
+// RGBA bytes as premultiplied pixels, red in the low byte.
+image_pixels := proc(a: Allocator, width: u32, height: u32, rgba: *[]u8) -> *mut []u32 {
+    n := usize.from(width) * usize.from(height);
+    assert(rgba.len >= n * 4);
+    pixels := a.alloc(u32, n).ok orelse panic("ui: out of memory");
+    for p: in pixels, i: usize in 0.. {
+        r := u32.from(rgba[i * 4]*);
+        g := u32.from(rgba[i * 4 + 1]*);
+        b := u32.from(rgba[i * 4 + 2]*);
+        al := u32.from(rgba[i * 4 + 3]*);
+        if al < 255 {
+            r = (r * al + 127) / 255;
+            g = (g * al + 127) / 255;
+            b = (b * al + 127) / 255;
+        }
+        p* = r | g << 8 | b << 16 | al << 24;
+    }
+    return pixels;
+};
+
+// ---------------------------------------------------------------- paints
+
+// Draws `c` with element `i`, its coordinates from the element's top left
+// corner (placed when the layout is done); under its children, or over
+// them with `over`. For a path, give its points with `paint_path`.
+Ui.paint := proc(this: *mut Self, i: u32, c: Cmd, over: bool = false) {
+    this.paint_fit(i, c, .none, over);
+};
+
+// As `paint`, a picture placed by `fit` in the element's box.
+Ui.paint_fit := proc(this: *mut Self, i: u32, c: Cmd, fit: Fit, over: bool = false) {
+    oom(this*.paints mut&.append(this*.a, Paint{ .element = i, .cmd = c, .over = over, .fit = fit }));
+    this.element(i)*.painted = true;
+};
+
+// Lines through `points` (from element `i`'s corner) as `Ui.paint` draws
+// them: see `PathCmd`.
+Ui.paint_path := proc(this: *mut Self, i: u32, points: *[][2]f32, path: types.PathCmd, over: bool = false) {
+    pc := path;
+    pc.start = u32.from(this*.paint_points.elems.len);
+    pc.count = u32.from(points.len);
+    oom(this*.paint_points mut&.extend(this*.a, points));
+    this.paint(i, .{ .path = pc }, over);
+};
 
 // ---------------------------------------------------------------- toasts
 
@@ -751,6 +889,7 @@ show_toasts := proc(this: *mut Ui) {
             .radius = th.radius + 2.0,
             .border = 1.0,
             .border_color = th.border.fade(k),
+            .shadow = types.Shadow{ .color = th.shadow.color.fade(k), .x = th.shadow.x, .y = th.shadow.y, .blur = th.shadow.blur, .spread = th.shadow.spread },
         });
         e := this.element(i);
         e*.interact = .click;
@@ -1354,7 +1493,9 @@ place_floats := proc(this: *mut Ui, e: *mut Element) {
 
 // ---------------------------------------------------------------- draw list
 
-// Adds a draw command, from layout pixels to device pixels.
+// Adds a draw command, from layout pixels to device pixels. (A path's
+// points are the last `count` of `points`, in layout pixels: they are
+// scaled here.)
 Ui.cmd := proc(this: *mut Self, c: Cmd) {
     k := this*.scale;
     out := c;
@@ -1364,12 +1505,24 @@ Ui.cmd := proc(this: *mut Self, c: Cmd) {
                 rr := r;
                 rr.fill = r.fill.fade(DIM);
                 rr.border_color = r.border_color.fade(DIM);
+                if r.gradient? => g: { rr.gradient = .{ .to = g.to.fade(DIM), .across = g.across } }
                 out = .{ .rect = rr };
             }
             .text => t: do {
                 tt := t;
                 tt.color = t.color.fade(DIM);
                 out = .{ .text = tt };
+            }
+            .image => im: do {
+                ii := im;
+                ii.tint = im.tint.fade(DIM);
+                out = .{ .image = ii };
+            }
+            .path => pc: do {
+                pp := pc;
+                pp.fill = pc.fill.fade(DIM);
+                pp.stroke = pc.stroke.fade(DIM);
+                out = .{ .path = pp };
             }
             .clip do { }
         }
@@ -1384,7 +1537,12 @@ Ui.cmd := proc(this: *mut Self, c: Cmd) {
                     border = f32.from(math.floor(f64.from(border * k) + 0.5));
                     if border < 1.0 { border = 1.0 }
                 }
-                out = .{ .rect = .{ .rect = scaled(r.rect, k), .fill = r.fill, .radius = r.radius * k, .border = border, .border_color = r.border_color } };
+                rr := r;
+                rr.rect = scaled(r.rect, k);
+                rr.radius = r.radius * k;
+                rr.border = border;
+                rr.blur = r.blur * k;
+                out = .{ .rect = rr };
             }
             .text => t: do {
                 tt := t;
@@ -1393,6 +1551,20 @@ Ui.cmd := proc(this: *mut Self, c: Cmd) {
                 out = .{ .text = tt };
             }
             .clip => r: do { out = .{ .clip = scaled(r, k) } }
+            .image => im: do {
+                ii := im;
+                ii.rect = scaled(im.rect, k);
+                ii.radius = im.radius * k;
+                out = .{ .image = ii };
+            }
+            .path => pc: do {
+                for p: in this*.points.elems[usize.from(pc.start)..usize.from(pc.start + pc.count)] {
+                    p* = [p*[0] * k, p*[1] * k];
+                }
+                pp := pc;
+                pp.width = pc.width * k;
+                out = .{ .path = pp };
+            }
         }
     }
     oom(this*.cmds mut&.append(this*.a, out));
@@ -1465,8 +1637,14 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     if visible.w <= 0.0 or visible.h <= 0.0 { return }
     was_fading := this*.fading;
     if e*.dim { this*.fading = true }
-    if b.fill.a > 0 or (b.border > 0.0 and b.border_color.a > 0) {
-        this.cmd(.{ .rect = .{ .rect = rect, .fill = b.fill, .radius = b.radius, .border = b.border, .border_color = b.border_color } });
+    if b.shadow? => s: {
+        if s.color.a > 0 {
+            r := Rect{ .x = rect.x + s.x - s.spread, .y = rect.y + s.y - s.spread, .w = rect.w + 2.0 * s.spread, .h = rect.h + 2.0 * s.spread };
+            this.cmd(.{ .rect = .{ .rect = r, .fill = s.color, .radius = b.radius + s.spread, .blur = s.blur } });
+        }
+    }
+    if b.fill.a > 0 or b.gradient != null or (b.border > 0.0 and b.border_color.a > 0) {
+        this.cmd(.{ .rect = .{ .rect = rect, .fill = b.fill, .radius = b.radius, .border = b.border, .border_color = b.border_color, .gradient = b.gradient } });
     }
     clips := b.clip or b.scroll or e*.has_text and e*.text.dx != 0.0;
     inner_clip := clip;
@@ -1476,6 +1654,7 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     }
     draw_decos(this, index, false);     // cut by the box when it clips
     if e*.has_text { draw_text(this, e) }
+    if e*.painted { draw_paints(this, index, false) }
     with c := e*.first while c != NONE {
         if this.element(c)*.box.float == null {
             draw_element(this, c, inner_clip);
@@ -1495,8 +1674,60 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
         this.cmd(.{ .rect = .{ .rect = r, .fill = t.text_dim.fade(0.5), .radius = t.scrollbar / 2.0 } });
     }
     draw_decos(this, index, true);
+    if e*.painted { draw_paints(this, index, true) }
     if clips { this.cmd(.{ .clip = clip }) }
     this*.fading = was_fading;
+};
+
+// The element's paints (`Ui.paint`), placed against its box.
+draw_paints := proc(this: *mut Ui, index: u32, over: bool) {
+    e := this.element(index);
+    ox := e*.x;
+    oy := e*.y;
+    for p: in this*.paints.elems {
+        if p*.element != index or p*.over != over { continue }
+        switch p*.cmd {
+            .rect => r: do {
+                rr := r;
+                rr.rect.x += ox;
+                rr.rect.y += oy;
+                this.cmd(.{ .rect = rr });
+            }
+            .image => im: do {
+                ii := im;
+                ii.rect.x += ox;
+                ii.rect.y += oy;
+                switch p*.fit {
+                    .none do { }
+                    .fill do { ii.rect = rect_of(e) }
+                    .contain do {
+                        k := e*.w / im.source.w;
+                        if im.source.h * k > e*.h { k = e*.h / im.source.h }
+                        w := im.source.w * k;
+                        h := im.source.h * k;
+                        ii.rect = .{ .x = ox + (e*.w - w) / 2.0, .y = oy + (e*.h - h) / 2.0, .w = w, .h = h };
+                    }
+                }
+                this.cmd(.{ .image = ii });
+            }
+            .path => pc: do {
+                start := this*.points.elems.len;
+                for q: in this*.paint_points.elems[usize.from(pc.start)..usize.from(pc.start + pc.count)] {
+                    oom(this*.points mut&.append(this*.a, [q*[0] + ox, q*[1] + oy]));
+                }
+                pp := pc;
+                pp.start = u32.from(start);
+                this.cmd(.{ .path = pp });
+            }
+            .text => t: do {
+                tt := t;
+                tt.x += ox;
+                tt.baseline += oy;
+                this.cmd(.{ .text = tt });
+            }
+            .clip do { }
+        }
+    }
 };
 
 draw_text := proc(this: *mut Ui, e: *mut Element) {

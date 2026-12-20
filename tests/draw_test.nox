@@ -1,0 +1,286 @@
+// Checks drawing on the processor, pixel tol pixel: shapes, lines and dots
+// on a canvas, pictures (scaled, tinted, rounded, part of one), soft
+// shadows, gradients, icons, at scale 1 and 2; the picture store (ids
+// coming back, versions); how `Ui.image` sizes its box; the canvas's
+// pointer. Writes the drawing demo (examples/drawing_demo.nox) as PNG
+// files to look at.
+//
+//     nox run tests/draw_test.nox [-- out-directory]    (default /tmp)
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+drawing := import("../examples/drawing_demo.nox");
+image := import("media/image.nox");
+media := import("media/platform/types.nox");
+
+W: u32 = 400;
+H: u32 = 300;
+BG := ui.rgb(0x16181d);         // the dark theme's background
+RED := ui.rgb(0xff0000);
+BLUE := ui.rgb(0x0000ff);
+
+Scene := struct {
+    four: ui.ImageId = 0,           // 2 x 2: red, green / blue, white
+    pointer: ?[2]f32 = null,
+    canvas_size: [2]f32 = [0.0, 0.0],
+    tall: ui.ImageId = 0,           // 10 x 40
+};
+
+Scene.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.row(.{ }, proc() {
+        c := u.canvas("c"&, .{ .width = .{ .fixed = 200.0 }, .height = .{ .fixed = 200.0 } });
+        this*.pointer = c.pointer;
+        this*.canvas_size = c.size;
+        // a red square from 10,10 to 50,50
+        c.shape([[10.0, 10.0], [50.0, 10.0], [50.0, 50.0], [10.0, 50.0]]&, RED);
+        // a blue line 4 wide along y = 80, from x 10 to 190
+        c.line([10.0, 80.0], [190.0, 80.0], 4.0, BLUE);
+        // a ring: a shape with a stroke only
+        c.shape([[60.0, 10.0], [100.0, 10.0], [100.0, 50.0], [60.0, 50.0]]&, ui.CLEAR, ui.rgb(0x00ff00), 2.0);
+        // the four colours, scaled to 40 x 40 at 110,10
+        c.image(this*.four, .{ .x = 110.0, .y = 10.0, .w = 40.0, .h = 40.0 });
+        // the same tinted half red
+        c.image(this*.four, .{ .x = 150.0, .y = 10.0, .w = 40.0, .h = 40.0 }, ui.rgb(0x800000));
+        // its bottom right pixel (white), large
+        c.image(this*.four, .{ .x = 10.0, .y = 100.0, .w = 30.0, .h = 30.0 }, ui.WHITE, .{ .x = 1.0, .y = 1.0, .w = 1.0, .h = 1.0 });
+        // a long zigzag (more segments than one piece holds)
+        zig: [40][2]f32 = undefined;
+        for k: in 0..40 {
+            dy: f32 = 6.0 if k % 2 == 0 else -6.0;
+            zig[k] = [50.0 + f32.from(k) * 3.5, 120.0 + dy];
+        }
+        c.lines(zig&[..], 2.0, ui.rgb(0xffffff));
+        c.arc([100.0, 170.0], 20.0, 0.0, 3.14159, 4.0, ui.rgb(0xffff00));
+        column(this, u);
+    });
+};
+
+column := proc(this: *mut Scene, u: *mut ui.Ui) {
+    u.column(.{ .gap = 30.0, .padding = .{ .left = 20.0, .top = 20.0 } }, proc() {
+        u.box(.{ .width = .{ .fixed = 80.0 }, .height = .{ .fixed = 40.0 }, .fill = RED, .gradient = .{ .to = BLUE } }, proc() { });
+        u.box(.{ .width = .{ .fixed = 80.0 }, .height = .{ .fixed = 30.0 }, .fill = ui.rgb(0x404040), .shadow = .{ .color = ui.rgb(0x000000), .y = 10.0, .blur = 10.0 } }, proc() { });
+        u.row(.{ .gap = 4.0 }, proc() {
+            u.icon(.close, 20.0, ui.rgb(0xffffff));
+            u.image(this*.tall, .{ .height = .{ .fixed = 20.0 } });
+            u.image(this*.tall);
+        });
+    });
+};
+
+Run := struct {
+    u: ui.Ui,
+    scene: Scene = .{ },
+    pixels: *mut []u32,
+    failed: u32 = 0,
+    w: u32 = W,
+    h: u32 = H,
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: *str) {
+    if !ok {
+        println(f"FAILED: {what*}");
+        this*.failed += 1;
+    }
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    u := this*.u mut&;
+    u.begin([this*.w, this*.h], events);
+    this*.scene mut&.describe(u);
+    list := u.end();
+    view := this*.pixels[0..usize.from(this*.w) * usize.from(this*.h)];
+    for p: in view { p* = 0 }
+    ui.render(list, u*.fonts mut&, view, this*.w, this*.h);
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+// The pixel at `x`, `y` (in layout pixels, so the same at any scale).
+Run.at := proc(this: *Self, x: f32, y: f32) -> ui.Color {
+    k := this*.u.scale;
+    px := usize.from(x * k);
+    py := usize.from(y * k);
+    v := this*.pixels[py * usize.from(this*.w) + px]*;
+    return .{ .r = u8.truncate(v >> 16), .g = u8.truncate(v >> 8), .b = u8.truncate(v), .a = 255 };
+};
+
+near := proc(a: ui.Color, b: ui.Color, tol: i32) -> bool {
+    d := proc(x: u8, y: u8) -> i32 {
+        v := i32.from(x) - i32.from(y);
+        return -v if v < 0 else v;
+    };
+    return d(a.r, b.r) <= tol and d(a.g, b.g) <= tol and d(a.b, b.b) <= tol;
+};
+
+Run.is := proc(this: *mut Self, x: f32, y: f32, want: ui.Color, tol: i32, what: *str) {
+    got := this.at(x, y);
+    if !near(got, want, tol) {
+        println(f"  at {x},{y}: {got.r},{got.g},{got.b}, wanted {want.r},{want.g},{want.b}");
+    }
+    this.check(near(got, want, tol), what);
+};
+
+Run.pictures := proc(this: *mut Self) {
+    this.is(30.0, 30.0, RED, 0, "a shape's inside is filled"&);
+    this.is(5.0, 30.0, BG, 0, "and not outside it"&);
+    this.is(30.0, 9.0, BG, 0, "it starts where it says"&);
+    this.is(100.0, 80.0, BLUE, 0, "a line is drawn along its length"&);
+    this.is(100.0, 81.5, BLUE, 0, "as wide as asked"&);
+    this.is(100.0, 85.0, BG, 0, "and no wider"&);
+    this.is(80.0, 30.0, BG, 0, "a shape with only a stroke is hollow"&);
+    this.is(60.0, 30.0, ui.rgb(0x00ff00), 0, "and has its edge"&);
+    this.is(115.0, 15.0, RED, 2, "a picture's top left pixel, scaled"&);
+    this.is(145.0, 15.0, ui.rgb(0x00ff00), 2, "its top right"&);
+    this.is(115.0, 45.0, BLUE, 2, "its bottom left"&);
+    this.is(145.0, 45.0, ui.rgb(0xffffff), 2, "its bottom right"&);
+    this.is(130.0, 30.0, ui.rgb(0x808080), 10, "between them, a mix"&);
+    this.is(155.0, 15.0, ui.rgb(0x800000), 2, "a tint multiplies the picture"&);
+    this.is(185.0, 45.0, ui.rgb(0x800000), 2, "white tinted is the tint"&);
+    this.is(25.0, 115.0, ui.rgb(0xffffff), 2, "part of a picture, scaled"&);
+    this.check(this.at(51.0, 120.0).r > 200, "a long line's first segments"&);
+    this.check(this.at(184.0, 120.0).r > 200, "and its last ones"&);
+    this.check(this.at(50.0 + 20.0 * 3.5, 126.0).r > 200, "and the ones where its pieces meet"&);
+    this.is(100.0, 190.0, ui.rgb(0xffff00), 8, "an arc's bottom"&);
+    this.is(100.0, 150.0, BG, 0, "and not its top half"&);
+    // the column at x 220: the gradient box 220,20 to 300,60
+    top := this.at(260.0, 20.5);
+    bottom := this.at(260.0, 59.5);
+    middle := this.at(260.0, 40.0);
+    this.check(top.r > 240 and top.b < 15, "a gradient starts with the fill"&);
+    this.check(bottom.b > 240 and bottom.r < 15, "and ends with the other colour"&);
+    this.check(middle.r > 100 and middle.r < 155 and middle.b > 100 and middle.b < 155, "between, a mix"&);
+    // the shadowed box 220,90 to 300,120; its shadow 10 lower
+    this.is(260.0, 105.0, ui.rgb(0x404040), 0, "a box with a shadow is drawn"&);
+    below := this.at(260.0, 126.0);
+    this.check(below.r < BG.r - 4, "its shadow darkens under it"&);
+    this.is(260.0, 145.0, BG, 0, "the shadow fades out"&);
+    this.is(260.0, 87.0, BG, 1, "and is moved down"&);
+    // the icon at 220,150, 20 square: an x through its middle
+    this.is(230.0, 160.0, ui.rgb(0xffffff), 30, "an icon is drawn in its box"&);
+    this.is(230.0, 152.0, BG, 0, "only where its lines are"&);
+};
+
+// Writes `pixels` (`w` x `h`) as a PNG file.
+save := proc(a: Allocator, s: std.Stream, pixels: *[]u32, w: u32, h: u32, path: *str) -> Result(Error) {
+    pic := image.Image.new(a, w, h).ok orelse panic("no memory");
+    defer pic mut&.drop(a);
+    for p: in pic.pixels, q: in pixels {
+        p* = .{ .r = u8.truncate(q* >> 16), .g = u8.truncate(q* >> 8), .b = u8.truncate(q*), .a = 255 };
+    }
+    png := image.png.encode(a, pic&).ok orelse panic("no memory");
+    defer a.free(png);
+    try std.fs.write_file(s, path, png);
+    return .ok;
+};
+
+main := proc() -> Result(Error) {
+    a := std.heap.allocator;
+    s := std.Stream.blocking();
+    args := std.process.args();
+    dir := args[1]* if args.len > 1 else "/tmp"&;
+    pixels := try a.alloc(u32, usize.from(W * H * 4));
+    defer a.free(pixels);
+    r := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .pixels = pixels };
+    defer r.u mut&.drop();
+    return body(a, s, dir, r mut&);
+};
+
+body := proc(a: Allocator, s: std.Stream, dir: *[]u8, r: *mut Run) -> Result(Error) {
+
+    // the picture store
+    four: [16]u8 = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    tall_bytes := try a.alloc(u8, 10 * 40 * 4);
+    defer a.free(tall_bytes);
+    for b: in tall_bytes, i: usize in 0.. { b* = 255 if i % 4 == 3 else 200 }
+    r*.scene.four = r*.u mut&.add_image(2, 2, four&[..]);
+    r*.scene.tall = r*.u mut&.add_image(10, 40, tall_bytes);
+    r.check(r*.scene.four == 1 and r*.scene.tall == 2, "pictures get ids from 1"&);
+    r.check(r*.u&.image_size(r*.scene.tall)[0] == 10 and r*.u&.image_size(r*.scene.tall)[1] == 40, "and keep their size"&);
+    half: [4]u8 = [255, 255, 255, 128];
+    gone := r*.u mut&.add_image(1, 1, half&[..]);
+    r.check(r*.u.images.elems[usize.from(gone) - 1]*.pixels[0]* == 0x80808080, "pixels are kept premultiplied"&);
+    r*.u mut&.remove_image(gone);
+    r.check(r*.u&.image_size(gone)[0] == 0, "a picture let go of has no size"&);
+    again := r*.u mut&.add_image(1, 1, half&[..]);
+    r.check(again == gone, "and its id comes back"&);
+    v := r*.u.images.elems[usize.from(again) - 1]*.version;
+    r*.u mut&.set_image(again, 1, 1, four&[0..4]);
+    r.check(r*.u.images.elems[usize.from(again) - 1]*.version != v, "new pixels give a new version"&);
+
+    r.idle();
+    r.idle();
+    r.check(r*.scene.canvas_size[0] == 200.0 and r*.scene.canvas_size[1] == 200.0, "a canvas knows its size"&);
+    r.pictures();
+    scene := try f"{dir*#s}/ui-draw-scene.png".allocate(a);
+    defer a.free(scene);
+    try save(a, s, r*.pixels, W, H, scene);
+    // Ui.image: 20 high keeps the shape (5 x 20); without a box, its own size
+    // (the row at 220,150: the icon, 20 wide, then 4 apart)
+    r.is(244.0, 160.0, ui.rgb(0xc8c8c8), 2, "a picture 20 high is 5 wide"&);
+    r.is(248.0, 160.0, ui.rgb(0xc8c8c8), 2, "a picture 20 high is 5 wide"&);
+    r.is(250.0, 160.0, BG, 0, "and no wider"&);
+    r.is(244.0, 172.0, BG, 0, "and 20 high"&);
+    r.is(253.0, 188.0, ui.rgb(0xc8c8c8), 2, "a picture without a box is its own size"&);
+    r.is(262.0, 151.0, ui.rgb(0xc8c8c8), 2, "a picture without a box is its own size"&);
+    r.is(264.0, 170.0, BG, 0, "10 wide"&);
+    r.is(255.0, 191.0, BG, 0, "40 high"&);
+
+    // the pointer over the canvas, in its coordinates
+    events := [media.Event{ .motion = .{ .x = 30.0, .y = 40.0, .dx = 0.0, .dy = 0.0 } }];
+    r.frame(events&[..]);
+    r.idle();
+    if r*.scene.pointer? => p: {
+        r.check(p[0] == 30.0 and p[1] == 40.0, "the canvas gives the pointer in its coordinates"&);
+    } else {
+        r.check(false, "the canvas sees the pointer"&);
+    }
+
+    // twice the scale: the same pictures in twice the pixels
+    r*.u.scale = 2.0;
+    r*.w = W * 2;
+    r*.h = H * 2;
+    r.idle();
+    r.idle();
+    r.pictures();
+
+    // the drawing demo, to look at
+    for times: in 1..3 {
+        scale := f32.from(times);
+        u := ui.Ui.new(a, ui.Theme.dark());
+        defer u mut&.drop();
+        u.scale = scale;
+        d: drawing.Drawing = .{ };
+        dw: u32 = 900;
+        dh: u32 = 600;
+        w := u32.from(f32.from(dw) * scale);
+        h := u32.from(f32.from(dh) * scale);
+        big := try a.alloc(u32, usize.from(w * h));
+        defer a.free(big);
+        none: [0]media.Event = [];
+        hover := [media.Event{ .motion = .{ .x = 600.0 * scale, .y = 120.0 * scale, .dx = 0.0, .dy = 0.0 } }];
+        for k: in 0..2 {
+            u mut&.begin([w, h], hover&[..] if k == 1 else none&[..]);
+            d mut&.describe(u mut&);
+            _ = u mut&.end();
+        }
+        u mut&.begin([w, h], none&[..]);
+        d mut&.describe(u mut&);
+        list := u mut&.end();
+        for p: in big { p* = 0 }
+        ui.render(list, u.fonts mut&, big, w, h);
+        path := try f"{dir*#s}/ui-drawing{"-2x"& if times > 1 else ""&}.png".allocate(a);
+        defer a.free(path);
+        try save(a, s, big, w, h, path);
+        println(f"drawing demo: {list.cmds.len} draw commands, written to {path*}");
+    }
+
+    if r*.failed > 0 {
+        println(f"{r*.failed} checks failed");
+        std.process.exit(1);
+    }
+    println("all passed");
+    return .ok;
+};

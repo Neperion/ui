@@ -1,7 +1,7 @@
 // The page's demo (examples/web/): the tool UI, the settings demo, text to
-// edit and the everyday widgets under four tabs, drawn on the processor
-// into the page's canvas. It runs
-// in a window too:
+// edit, the everyday widgets and drawing under five tabs (pages.nox),
+// drawn on the processor into the page's canvas; a browser with WebGPU
+// gets examples/page_gpu.nox. It runs in a window too:
 //
 //     nox run examples/page.nox          (close the window to quit)
 std := import("std.nox");
@@ -9,10 +9,7 @@ using std.prelude;
 builtin := import("builtin");
 media := import("media");
 ui := import("../ui.nox");
-demo := import("demo.nox");
-tools := import("tools_demo.nox");
-text_demo := import("text_demo.nox");
-controls_demo := import("controls_demo.nox");
+pages := import("pages.nox");
 
 web := builtin.target.arch == .wasm32;     // in a page (examples/web/)
 MAX_W := 3840;
@@ -21,11 +18,7 @@ MAX_H := 2160;
 App := struct {
     win: media.Window,
     u: ui.Ui,
-    d: demo.Demo = .{ },
-    t: tools.Tools = .{ },
-    text: text_demo.Text = .{ },
-    controls: controls_demo.Controls = .{ },
-    tab: usize = 0,
+    p: pages.Pages,
     frame: usize = 0,
     drawn: bool = false,
 };
@@ -46,7 +39,7 @@ App.step := proc(this: *mut Self) -> bool {
     // only draw again when something happened
     if got.len > 0 or !this*.drawn or u.busy() {
         u.begin([w, h], got);
-        describe(this, u);
+        this*.p mut&.describe(u);
         list := u.end();
         view := pixels mut&[0..usize.from(w) * usize.from(h)];
         ui.render(list, u*.fonts mut&, view, w, h);
@@ -59,30 +52,13 @@ App.step := proc(this: *mut Self) -> bool {
     return true;
 };
 
-TABS := ["Tools"&, "Settings"&, "Text"&, "Controls"&];
-
-describe := proc(this: *mut App, u: *mut ui.Ui) {
-    u.column(.{ .width = .grow, .height = .grow }, proc() {
-        _ = u.tabs("pages"&, TABS&[..], this*.tab mut&);
-        if this*.tab == 0 {
-            this*.t mut&.describe(u);
-        } else if this*.tab == 1 {
-            this*.d mut&.describe(u);
-        } else if this*.tab == 2 {
-            this*.text mut&.describe(u);
-        } else {
-            this*.controls mut&.describe(u);
-        }
-    });
-};
-
 static app: App = undefined;
 static pixels: [MAX_W * MAX_H]u32 = undefined;
 
 main := proc() -> i32 {
     switch media.Window.open(.{ .title = "ui"&, .size = [900, 600], .scaled = true }) {
         .ok => w: do {
-            app = .{ .win = w, .u = ui.Ui.new(std.heap.allocator, ui.Theme.dark()) };
+            app = .{ .win = w, .u = ui.Ui.new(std.heap.allocator, ui.Theme.dark()), .p = pages.Pages.new(std.heap.allocator) };
         }
         .err => why: do {
             println(f"no window: {why.describe()}");
@@ -91,7 +67,6 @@ main := proc() -> i32 {
     }
     app.u mut&.use_window(app.win mut&);     // clipboard, pointer, input methods (app is static: it stays put)
     app.u.scale = app.win&.scale();     // a high-DPI screen: 1.5, 2 (its `.scale` events change it)
-    _ = app.d.name mut&.append(std.heap.allocator, "Otus"&);
     media.run(app mut&, App.step);
     return 0;
 };

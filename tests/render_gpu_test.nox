@@ -1,24 +1,35 @@
 // Draws the demo UI with the GPU (gpu) and with the processor, and
 // checks that both pictures agree: once with the built-in font, once with
-// TrueType fonts (the Go fonts of media's tests, at 15 pixels). Writes
-// the GPU's pictures as PNG files.
+// TrueType fonts (the Go fonts of media's tests, at 15 pixels); then the
+// drawing demo (pictures, icons, lines and shapes, shadows, gradients),
+// at scale 1 and 2, and again after its picture changed. Writes the GPU's
+// pictures as PNG files.
 //
 //     nox run tests/render_gpu_test.nox WGPU_FLAGS [-- out-directory]   (default /tmp)
+//
+// In a browser (WebGPU), with gpu's runner, without the TrueType fonts
+// and the files:
+//
+//     nox build --target wasm32-freestanding -O fast tests/render_gpu_test.nox -o T.wasm --js T.js
+//     node tests/page/render_gpu.mjs NOX.JS T.wasm
 //
 // WGPU_FLAGS: wgpu-native's, as in gpu's README. Without a GPU, Mesa's
 // lavapipe (VK_ICD_FILENAMES=.../lvp_icd.json) runs it on the processor.
 std := import("std.nox");
 using std.prelude;
+builtin := import("builtin");
 ui := import("../ui.nox");
 ui_gpu := import("../ui_gpu.nox");
 gpu := import("gpu");
 demo := import("../examples/demo.nox");
+drawing := import("../examples/drawing_demo.nox");
 image := import("media/image.nox");
 media := import("media/platform/types.nox");
 
-W: u32 = 720;
-H: u32 = 440;
-ROW: u32 = 2816 + 256;      // W * 4 rounded up to 256, as a texture copy wants
+web := builtin.target.arch == .wasm32;     // in a page: no files
+W: u32 = 900;
+H: u32 = 600;
+ROW: u32 = 3840;            // W * 4 rounded up to 256, as a texture copy wants
 
 Gpu := struct {
     device: gpu.Device,
@@ -41,15 +52,25 @@ frame := proc(a: Allocator, u: *mut ui.Ui) -> ui.DrawList {
     return u.end();
 };
 
-// Draws `u`'s frame both ways; returns how many pixels differ by more
-// than a little.
-compare := proc(a: Allocator, s: std.Stream, g: *mut Gpu, u: *mut ui.Ui, name: *str, dir: *[]u8) -> Result(Error, usize) {
-    list := frame(a, u);
-    cpu := try a.alloc(u32, usize.from(W * H));
-    defer a.free(cpu);
-    for p: in cpu { p* = 0 }
-    ui.render(list, u*.fonts mut&, cpu, W, H);
+// The drawing demo's third frame, the pointer over its chart in the
+// second, at `u`'s scale (the layout is W x H over it).
+drawing_frame := proc(u: *mut ui.Ui, d: *mut drawing.Drawing) -> ui.DrawList {
+    k := u*.scale;
+    none: [0]media.Event = [];
+    hover := [media.Event{ .motion = .{ .x = 600.0 * k, .y = 120.0 * k, .dx = 0.0, .dy = 0.0 } }];
+    for i: in 0..2 {
+        u.begin([W, H], hover&[..] if i == 1 else none&[..]);
+        d.describe(u);
+        _ = u.end();
+    }
+    u.begin([W, H], none&[..]);
+    d.describe(u);
+    return u.end();
+};
 
+// Draws `list` with the GPU and reads the picture back into `bytes` (ROW
+// bytes a row).
+draw := proc(s: std.Stream, g: *mut Gpu, u: *mut ui.Ui, list: ui.DrawList, bytes: *mut []u8) {
     encoder := g*.device.encoder("frame"&);
     view := g*.target.view();
     defer view.drop();
@@ -57,10 +78,59 @@ compare := proc(a: Allocator, s: std.Stream, g: *mut Gpu, u: *mut ui.Ui, name: *
     encoder.copy_texture_to_buffer(.{ .texture = g*.target }, .{ .buffer = g*.readback, .bytes_per_row = ROW }, .{ .width = W, .height = H });
     g*.device.queue.submit([encoder.finish()]&);
     if g*.readback.map(s, .read) == .err { panic("the picture can't be read back") }
-    bytes := try a.alloc(u8, usize.from(ROW * H));
-    defer a.free(bytes);
     g*.readback.read(0, bytes);
     g*.readback.unmap();
+};
+
+// A texture of the program's shown in place of a picture's pixels
+// (`Renderer.show`); then the pixels again. Returns how many checks failed.
+shown := proc(a: Allocator, s: std.Stream, g: *mut Gpu) -> Result(Error, usize) {
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    id := u mut&.add_blank_image(20, 10);
+    texture := g*.device.texture(.{ .label = "game view"&, .size = .{ .width = 4, .height = 4 }, .format = .rgba8unorm, .usage = .{ .texture_binding = true, .copy_dst = true } });
+    defer { texture.destroy(); texture.drop() }
+    texels: [64]u8 = undefined;
+    color: [4]u8 = [0, 128, 255, 255];
+    for b: in texels mut&[..], i: usize in 0.. { b* = color[i % 4] }
+    g*.device.queue.write_texture(.{ .texture = texture }, texels&[..], .{ .bytes_per_row = 16 }, .{ .width = 4, .height = 4 });
+    view := texture.view();
+    defer view.drop();
+    g*.renderer mut&.show(id, view);
+    bytes := try a.alloc(u8, usize.from(ROW * H));
+    defer a.free(bytes);
+    none: [0]media.Event = [];
+    failed: usize = 0;
+    for pass: in 0..2 {
+        u mut&.begin([W, H], none&[..]);
+        u mut&.image(id, .{ .width = .{ .fixed = 40.0 } });
+        list := u mut&.end();
+        draw(s, g, u mut&, list, bytes);
+        // the middle of the picture (40 x 20 at the top left), and past it
+        inside := [bytes[usize.from(ROW) * 10 + 20 * 4]*, bytes[usize.from(ROW) * 10 + 20 * 4 + 1]*, bytes[usize.from(ROW) * 10 + 20 * 4 + 2]*];
+        outside := bytes[usize.from(ROW) * 25 + 20 * 4 + 1]*;
+        want: [3]u8 = [0, 128, 255] if pass == 0 else [0x16, 0x18, 0x1d];     // then the background through it
+        if inside[0] != want[0] or inside[1] != want[1] or inside[2] != want[2] or outside != 0x18 {
+            println(f"FAILED: a shown texture (pass {pass}): {inside#d} inside, {outside} under it");
+            failed += 1;
+        }
+        g*.renderer mut&.show(id, null);      // its (clear) pixels again
+    }
+    println(f"shown texture: {"passed"& if failed == 0 else "failed"&}");
+    return failed;
+};
+
+// Draws `list` (`u`'s frame) both ways; returns how many pixels differ by
+// more than a little.
+compare := proc(a: Allocator, s: std.Stream, g: *mut Gpu, u: *mut ui.Ui, list: ui.DrawList, name: *str, dir: *[]u8) -> Result(Error, usize) {
+    cpu := try a.alloc(u32, usize.from(W * H));
+    defer a.free(cpu);
+    for p: in cpu { p* = 0 }
+    ui.render(list, u*.fonts mut&, cpu, W, H);
+
+    bytes := try a.alloc(u8, usize.from(ROW * H));
+    defer a.free(bytes);
+    draw(s, g, u, list, bytes);
 
     pic := image.Image.new(a, W, H).ok orelse panic("no memory");
     defer pic mut&.drop(a);
@@ -86,6 +156,10 @@ compare := proc(a: Allocator, s: std.Stream, g: *mut Gpu, u: *mut ui.Ui, name: *
             }
         }
     }
+    if web {
+        println(f"{name*}: {list.cmds.len} draw commands; {off} pixels differ by more than 2 (most {worst})");
+        return off;
+    }
     png := image.png.encode(a, pic&).ok orelse panic("no memory");
     defer a.free(png);
     path := try f"{dir*#s}/ui-gpu-{name*}.png".allocate(a);
@@ -95,11 +169,28 @@ compare := proc(a: Allocator, s: std.Stream, g: *mut Gpu, u: *mut ui.Ui, name: *
     return off;
 };
 
-main := proc() -> Result(Error) {
+main := proc() -> i32 {
+    switch run() {
+        .ok => off: do {
+            if off == 0 {
+                println("all passed");
+                return 0;
+            }
+        }
+        .err => e: do { println(f"FAILED: {e}") }
+    }
+    return 1;
+};
+
+// Draws every picture; how many pixels differ, and GPU errors.
+run := proc() -> Result(Error, usize) {
     a := std.heap.allocator;
     s := std.Stream.blocking();
-    args := std.process.args();
-    dir := args[1]* if args.len > 1 else "/tmp"&;
+    dir: *[]u8 = "/tmp"&;
+    if !web {
+        args := std.process.args();
+        if args.len > 1 { dir = args[1]* }
+    }
 
     instance := gpu.Instance.new();
     defer instance.drop();
@@ -117,26 +208,41 @@ main := proc() -> Result(Error) {
 
     u := ui.Ui.new(a, ui.Theme.dark());
     defer u mut&.drop();
-    off := try compare(a, s, g mut&, u mut&, "builtin"&, dir);
+    off := try compare(a, s, g mut&, u mut&, frame(a, u mut&), "builtin"&, dir);
 
-    regular := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Regular.ttf"&);
-    defer a.free(regular);
-    bold := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Bold.ttf"&);
-    defer a.free(bold);
-    t := ui.Ui.new(a, ui.Theme.light());
-    t mut&.set_fonts(ui.Fonts.load(a, regular, bold, 15.0).ok orelse panic("the Go fonts don't load"));
-    defer t mut&.drop();
-    off += try compare(a, s, g mut&, t mut&, "truetype"&, dir);
+    if !web {
+        regular := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Regular.ttf"&);
+        defer a.free(regular);
+        bold := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Bold.ttf"&);
+        defer a.free(bold);
+        t := ui.Ui.new(a, ui.Theme.light());
+        t mut&.set_fonts(ui.Fonts.load(a, regular, bold, 15.0).ok orelse panic("the Go fonts don't load"));
+        defer t mut&.drop();
+        off += try compare(a, s, g mut&, t mut&, frame(a, t mut&), "truetype"&, dir);
+    }
+
+    // the drawing demo: at scale 1; at scale 2 (the layout half the size);
+    // then its picture drawn again in other colours, sent again
+    d: drawing.Drawing = .{ };
+    off += try compare(a, s, g mut&, u mut&, drawing_frame(u mut&, d mut&), "drawing"&, dir);
+    u.scale = 2.0;
+    off += try compare(a, s, g mut&, u mut&, drawing_frame(u mut&, d mut&), "drawing-2x"&, dir);
+    u.scale = 1.0;
+    size := u&.image_size(d.picture);
+    n := usize.from(size[0] * size[1]);
+    rgba := try a.alloc(u8, n * 4);
+    defer a.free(rgba);
+    for b: in rgba, i: usize in 0.. { b* = u8.truncate(i * 7) if i % 4 != 3 else 255 }
+    u mut&.set_image(d.picture, size[0], size[1], rgba);
+    off += try compare(a, s, g mut&, u mut&, drawing_frame(u mut&, d mut&), "drawing-changed"&, dir);
+
+    off += try shown(a, s, g mut&);
 
     errors := device.errors();
     g.target.destroy();
     g.target.drop();
     g.readback.destroy();
     g.readback.drop();
-    if off > 0 or errors > 0 {
-        println(f"FAILED: {off} pixels differ, {errors} GPU errors");
-        std.process.exit(1);
-    }
-    println("all passed");
-    return .ok;
+    if off > 0 or errors > 0 { println(f"FAILED: {off} pixels differ, {errors} GPU errors") }
+    return off + usize.from(errors);
 };

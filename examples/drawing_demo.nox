@@ -1,0 +1,198 @@
+// Drawing beyond boxes and text: a picture the program makes, shown at
+// its size, scaled and rounded; the built-in icons and icon buttons; a
+// canvas with a chart that follows the pointer, shapes, circles and a
+// gauge; cards with soft shadows and gradients. Shared by
+// examples/drawing.nox (in a window), the page's "Drawing" tab
+// (examples/page.nox) and tests/render_gpu_test.nox.
+std := import("std.nox");
+using std.prelude;
+math := std.math;
+ui := import("../ui.nox");
+
+export {
+    Drawing,
+}
+
+ICONS: [18]ui.Icon = [
+    .check, .close, .plus, .minus, .chevron_right, .chevron_left, .chevron_down, .chevron_up, .search,
+    .menu, .folder, .file, .info, .warning, .trash, .edit, .play, .pause,
+];
+PICTURE_W: u32 = 120;
+PICTURE_H: u32 = 80;
+SAMPLES := 48;
+
+Drawing := struct {
+    picture: ui.ImageId = 0,
+    level: f32 = 0.62,
+    playing: bool = false,
+    phase: f64 = 0.0,
+    last: f64 = 0.0,           // the clock at the frame before, while playing
+};
+
+// A small landscape: sky going to the horizon, a sun, two hills, a rim
+// that fades out (so the picture's own transparency shows).
+picture_bytes := proc(a: std.mem.Allocator) -> *mut []u8 {
+    w := usize.from(PICTURE_W);
+    h := usize.from(PICTURE_H);
+    bytes := a.alloc(u8, w * h * 4).ok orelse panic("no memory");
+    for y: in 0..h {
+        for x: in 0..w {
+            fx := f32.from(x) + 0.5;
+            fy := f32.from(y) + 0.5;
+            k := fy / f32.from(h);
+            c: [3]f32 = [40.0 + 170.0 * k, 90.0 + 110.0 * k, 200.0 - 40.0 * k];
+            sx := fx - 84.0;
+            sy := fy - 30.0;
+            sun := 14.0 - f32.from(math.sqrt(f64.from(sx * sx + sy * sy)));
+            if sun > 0.0 {
+                s := sun if sun < 1.0 else 1.0;
+                c = [c[0] + (255.0 - c[0]) * s, c[1] + (220.0 - c[1]) * s, c[2] + (120.0 - c[2]) * s];
+            }
+            far := 52.0 + 8.0 * f32.from(math.sin(f64.from(fx) * 0.06));
+            near := 62.0 + 10.0 * f32.from(math.sin(f64.from(fx) * 0.045 + 2.0));
+            if fy > far { c = [70.0, 120.0, 90.0] }
+            if fy > near { c = [50.0, 150.0, 70.0] }
+            // fade the outer 6 pixels
+            edge := fx if fx < f32.from(w) - fx else f32.from(w) - fx;
+            ey := fy if fy < f32.from(h) - fy else f32.from(h) - fy;
+            if ey < edge { edge = ey }
+            alpha := edge / 6.0 if edge < 6.0 else 1.0;
+            at := (y * w + x) * 4;
+            bytes[at]* = u8.from(c[0]);
+            bytes[at + 1]* = u8.from(c[1]);
+            bytes[at + 2]* = u8.from(c[2]);
+            bytes[at + 3]* = u8.from(alpha * 255.0 + 0.5);
+        }
+    }
+    return bytes;
+};
+
+Drawing.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    if this*.picture == 0 {
+        bytes := picture_bytes(u*.a);
+        defer u*.a.free(bytes);
+        this*.picture = u.add_image(PICTURE_W, PICTURE_H, bytes);
+    }
+    if this*.playing {
+        now := u*.now;
+        if this*.last > 0.0 { this*.phase += now - this*.last }
+        this*.last = now;
+        u.wake(now + 1.0 / 60.0);
+    } else {
+        this*.last = 0.0;
+    }
+    t := u*.theme;
+    u.row(.{ .width = .grow, .height = .grow, .gap = 12.0, .padding = ui.Insets.all(12.0) }, proc() {
+        u.panel(.{ .width = .{ .fixed = 300.0 }, .height = .grow, .gap = 10.0 }, proc() {
+            u.heading("Pictures");
+            u.row(.{ .gap = 10.0, .align_y = .end }, proc() {
+                u.image(this*.picture);
+                u.image(this*.picture, .{ .width = .{ .fixed = 60.0 } }, 8.0);
+            });
+            u.image(this*.picture, .{ .width = .grow, .height = .{ .fixed = 90.0 } }, 12.0);
+            u.heading("Icons");
+            for row: in 0..2 {
+                u.row(.{ .gap = 10.0 }, proc() {
+                    for k: in 0..9 { u.icon(ICONS[row * 9 + k], 18.0) }
+                });
+            }
+            u.row(.{ .gap = 6.0, .align_y = .center }, proc() {
+                if u.icon_button("play"&, .pause if this*.playing else .play) { this*.playing = !this*.playing }
+                u.tooltip("Stop the chart" if this*.playing else "Move the chart");
+                if u.icon_button("less"&, .minus) { this*.level = math.max(0.0, this*.level - 0.1) }
+                u.tooltip("Lower the gauge");
+                if u.icon_button("more"&, .plus) { this*.level = math.min(1.0, this*.level + 0.1) }
+                u.tooltip("Raise the gauge");
+                u.label(f"{i32.from(this*.level * 100.0 + 0.5)}%");
+            });
+        });
+        u.column(.{ .width = .grow, .height = .grow, .gap = 12.0 }, proc() {
+            u.panel(.{ .width = .grow, .gap = 8.0 }, proc() {
+                u.heading("Canvas");
+                chart(this, u);
+                shapes(this, u);
+            });
+            u.row(.{ .width = .grow, .gap = 16.0, .padding = .{ .top = 4.0, .bottom = 12.0 } }, proc() {
+                card(u, "Soft shadow"&, t.text, .{ .fill = t.panel, .shadow = .{ .color = ui.rgba(0x00000090), .y = 6.0, .blur = 18.0 } });
+                card(u, "Gradient"&, ui.WHITE, .{ .fill = ui.rgb(0x5b8def), .gradient = .{ .to = ui.rgb(0x8e5bef) } });
+                card(u, "Across"&, ui.WHITE, .{
+                    .fill = ui.rgb(0xf2a65a),
+                    .gradient = .{ .to = ui.rgb(0xe5534b), .across = true },
+                    .shadow = .{ .color = ui.rgba(0xe5534b60), .y = 4.0, .blur = 14.0 },
+                });
+            });
+        });
+    });
+};
+
+card := proc(u: *mut ui.Ui, title: *str, color: ui.Color, look: ui.Box) {
+    b := look;
+    b.width = .grow;
+    b.height = .{ .fixed = 76.0 };
+    b.radius = 10.0;
+    b.padding = ui.Insets.all(12.0);
+    u.box(b, proc() {
+        u.label_styled(f"{title*}", .bold, color);
+    });
+};
+
+// A chart of a moving wave: the area under it filled, its line, and the
+// value under the pointer.
+chart := proc(this: *mut Drawing, u: *mut ui.Ui) {
+    t := u*.theme;
+    c := u.canvas("chart"&, .{ .width = .grow, .height = .{ .fixed = 150.0 } });
+    w := c.size[0];
+    h := c.size[1];
+    if w <= 0.0 or h <= 0.0 { return }
+    c.rect(.{ .w = w, .h = h }, t.field, t.radius);
+    for k: in 1..4 {
+        y := h * f32.from(k) / 4.0;
+        c.line([0.0, y], [w, y], 1.0, t.border);
+    }
+    line: [SAMPLES][2]f32 = undefined;
+    area: [SAMPLES + 2][2]f32 = undefined;
+    for i: in 0..SAMPLES {
+        x := w * f32.from(i) / f32.from(SAMPLES - 1);
+        v := 0.5 + 0.3 * f32.from(math.sin(f64.from(i) * 0.25 + this*.phase * 2.0)) + 0.12 * f32.from(math.sin(f64.from(i) * 0.71 + this*.phase * 3.1));
+        line[i] = [x, h - v * h];
+        area[i] = line[i];
+    }
+    area[SAMPLES] = [w, h];
+    area[SAMPLES + 1] = [0.0, h];
+    c.shape(area&[..], t.accent.fade(0.25));
+    c.lines(line&[..], 2.0, t.accent);
+    if c.pointer? => p: {
+        i := usize.from(math.clamp(p[0] / w * f32.from(SAMPLES - 1) + 0.5, 0.0, f32.from(SAMPLES - 1)));
+        q := line[i];
+        c.line([q[0], 0.0], [q[0], h], 1.0, t.text_dim);
+        c.circle(q, 5.0, t.background, t.accent, 2.0);
+        value := (h - q[1]) / h * 100.0;
+        tx := q[0] + 8.0 if q[0] < w - 60.0 else q[0] - 52.0;
+        c.text([tx, 6.0], f"{i32.from(value + 0.5)}", t.text);
+    }
+};
+
+// A star, circles, a picture tinted, and a gauge.
+shapes := proc(this: *mut Drawing, u: *mut ui.Ui) {
+    t := u*.theme;
+    c := u.canvas("shapes"&, .{ .width = .grow, .height = .{ .fixed = 110.0 } });
+    star: [10][2]f32 = undefined;
+    for k: in 0..10 {
+        r: f32 = 46.0 if k % 2 == 0 else 20.0;
+        a := f64.from(k) * math.pi / 5.0 - math.pi / 2.0;
+        star[k] = [55.0 + r * f32.from(math.cos(a)), 55.0 + r * f32.from(math.sin(a))];
+    }
+    c.shape(star&[..], ui.rgb(0xf2c94c), ui.rgb(0xb7862a), 2.0);
+    c.circle([150.0, 55.0], 34.0, ui.rgb(0x45b36b));
+    c.circle([210.0, 55.0], 24.0, ui.CLEAR, t.text, 3.0);
+    c.circle([256.0, 55.0], 12.0, t.danger.fade(0.6));
+    c.image(this*.picture, .{ .x = 290.0, .y = 15.0, .w = 120.0, .h = 80.0 }, ui.rgb(0xff9070));
+    // the gauge: three quarters of a circle, filled to the level
+    center: [2]f32 = [480.0, 60.0];
+    from := f32.from(math.pi) * 0.75;
+    c.arc(center, 38.0, from, from + f32.from(math.pi) * 1.5, 8.0, t.border);
+    if this*.level > 0.0 {
+        c.arc(center, 38.0, from, from + f32.from(math.pi) * 1.5 * this*.level, 8.0, t.accent);
+    }
+    c.text([center[0] - 16.0, center[1] - 8.0], f"{i32.from(this*.level * 100.0 + 0.5)}%", t.text, .bold);
+};
