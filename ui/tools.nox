@@ -19,6 +19,9 @@ export {
     Pick,
     Column,
     Sort,
+    popup_open_box,
+    popup_close_box,
+    menu_row,
 }
 
 oom := proc(r: Result(AllocError)) {
@@ -82,6 +85,7 @@ Ui.split := proc(this: *mut Self, name: *str, direction: Direction, size: f32, f
     this.box(first_pane, first);
     b := this.leaf(bar_id, bar);
     this.element(b)*.interact = .click;
+    this.element(b)*.cursor = .resize_ew if row else .resize_ns;
     line := t.accent if p.held or p.hover else t.border;
     thick: f32 = 2.0 if p.held or p.hover else 1.0;
     if row {
@@ -331,6 +335,7 @@ Ui.table := proc(this: *mut Self, name: *str, b: Box, columns: *[]Column, count:
         if !c*.grow {
             ei := this.leaf(edge_id, .{ .width = .{ .fixed = 6.0 }, .height = .grow });
             this.element(ei)*.interact = .click;
+            this.element(ei)*.cursor = .resize_ew;
             this.deco(.{ .element = ei, .fx = 1.0, .fh = 1.0, .px = -1.0, .py = 4.0, .pw = 1.0, .ph = -8.0, .fill = t.accent if ep.hover or ep.held else t.border });
         }
         this.close();
@@ -490,24 +495,35 @@ Ui.menu := proc(this: *mut Self, f: Format, body: proc()) {
 
 // What the pop-up `id` holds: a column above the rest.
 popup_box := proc(this: *mut Ui, id: u64, place: types.Float, body: proc()) {
+    was := popup_open_box(this, id, place, 180.0);
+    body();
+    popup_close_box(this, was);
+};
+
+// Opens the box of the pop-up `id` (`popup_close_box` closes it, with what
+// this returns).
+popup_open_box := proc(this: *mut Ui, id: u64, place: types.Float, min_width: f32) -> (usize, u64) {
     t := this*.theme;
-    old := this*.popup_depth;
-    old_popup := this*.popup;
-    this*.popup_depth = old + 1;
+    was := (this*.popup_depth, this*.popup);
+    this*.popup_depth += 1;
     this*.popup = id;                   // (the box is in the pop-up too)
     _ = this.open(this.id_next(), .{
         .float = place,
         .direction = .column,
-        .min_width = 180.0,
+        .min_width = min_width,
         .padding = Insets.all(4.0),
         .fill = t.panel,
         .radius = t.radius,
         .border = 1.0,
         .border_color = t.border,
     });
-    body();
-    this*.popup_depth = old;
-    this*.popup = old_popup;
+    return was;
+};
+
+popup_close_box := proc(this: *mut Ui, was: (usize, u64)) {
+    (depth:, popup:) = was;
+    this*.popup_depth = depth;
+    this*.popup = popup;
     this.close();
 };
 

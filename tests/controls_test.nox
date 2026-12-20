@@ -1,0 +1,393 @@
+// Drives the everyday widgets with made-up events and a made-up clock, and
+// checks them: tooltips (the delay, a click hides them, disabled widgets),
+// dialogs (the keyboard stays in them and comes back), message boxes,
+// dropdowns (clicks, keys, typing to jump), radio buttons, toggles,
+// number fields (dragging, typing, limits), links, sections that open and
+// close, toasts, and that an idle Ui asks for no frames.
+//
+//     nox run tests/controls_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+W := 640;
+H := 720;
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+
+// The Ui's clock: the test moves it.
+static clock_now: f64 = 100.0;
+
+fake_clock := proc() -> f64 {
+    return clock_now;
+};
+
+FRUIT := ["Apple"&, "Banana"&, "Blueberry"&, "Cherry"&, "Date"&, "Elderberry"&, "Fig"&, "Grape"&, "Kiwi"&, "Lemon"&, "Mango"&, "Nectarine"&, "Orange"&, "Papaya"&];
+ANSWERS := ["Save"&, "Discard"&, "Cancel"&];
+
+State := struct {
+    saves: u32 = 0,
+    gone: u32 = 0,
+    fruit: usize = 0,
+    fruit_changes: u32 = 0,
+    size: usize = 0,
+    wifi: bool = false,
+    px: f64 = 5.0,
+    zoom: f64 = 1.0,
+    links: u32 = 0,
+    dialog: bool = false,
+    dialog_text: String = .{ },
+    closes: u32 = 0,
+    asking: bool = false,
+    answer: ?usize = null,
+    working: bool = false,
+};
+
+State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.column(.{ .width = .grow, .padding = ui.Insets.all(10.0), .gap = 8.0 }, proc() {
+        if u.button("Save") {
+            this*.saves += 1;
+            u.toast("Saved");
+        }
+        u.tooltip("Writes the file");
+        u.enabled(false, proc() {
+            if u.button("Gone") { this*.gone += 1 }
+            u.tooltip("Not now");
+        });
+        if u.dropdown("fruit"&, FRUIT&, this*.fruit mut&) { this*.fruit_changes += 1 }
+        u.row(.{ .gap = 12.0 }, proc() {
+            _ = u.radio("Small", this*.size mut&, 0);
+            _ = u.radio("Large", this*.size mut&, 1);
+        });
+        _ = u.toggle("Wi-Fi", this*.wifi mut&);
+        _ = u.number("px"&, this*.px mut&, .{ .lo = 0.0, .hi = 100.0, .suffix = " px"& });
+        _ = u.number("zoom"&, this*.zoom mut&, .{ .lo = 0.25, .hi = 4.0, .step = 0.25, .digits = 2, .suffix = " x"& });
+        if u.link("Open the site") { this*.links += 1 }
+        _ = u.collapsing("More", proc() { u.label("Hidden inside"); });
+        if u.button("Dialog") { this*.dialog = true }
+        if u.button("Ask") { this*.asking = true }
+        if this*.working {
+            u.spinner();
+            u.progress(-1.0);
+        }
+        u.progress(0.5);
+    });
+    u.dialog("settings"&, this*.dialog mut&, "Settings", proc() {
+        _ = u.text_field("dialog text"&, this*.dialog_text mut&);
+        if u.button("Close") {
+            this*.closes += 1;
+            this*.dialog = false;
+        }
+    });
+    if u.ask("quit"&, this*.asking mut&, "Quit?", "The changes aren't saved.", ANSWERS&)? => i: { this*.answer = i }
+};
+
+Run := struct {
+    u: ui.Ui,
+    st: State,
+    failed: u32 = 0,
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    this*.u mut&.begin([W, H], events);
+    this*.st mut&.describe(this*.u mut&);
+    _ = this*.u mut&.end();
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+Run.click_at := proc(this: *mut Self, p: [2]f32) {
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = p[0], .y = p[1], .clicks = 1 } },
+        media.Event{ .button = .{ .button = .left, .down = false, .x = p[0], .y = p[1] } },
+    ];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.move_to := proc(this: *mut Self, p: [2]f32) {
+    events := [media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } }];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.down_at := proc(this: *mut Self, p: [2]f32) {
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = p[0], .y = p[1], .clicks = 1 } },
+    ];
+    this.frame(events&[..]);
+};
+
+Run.up_at := proc(this: *mut Self, p: [2]f32) {
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = false, .x = p[0], .y = p[1] } },
+    ];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.keys := proc(this: *mut Self, keys: *[]media.Key) {
+    for k: in keys {
+        events := [media.Event{ .key = .{ .key = k*, .down = true, .repeat = false, .mods = NO_MODS } }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+// Types `text` a character a frame.
+Run.type_text := proc(this: *mut Self, text: *str) {
+    with it := text.chars() while it mut&.next()? => c: {
+        events := [media.Event{ .text = c }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: *str) {
+    if ok {
+        println(f"ok   {what*}");
+    } else {
+        println(f"FAIL {what*}");
+        this*.failed += 1;
+    }
+};
+
+Run.shows := proc(this: *mut Self, text: *str) -> bool {
+    return this*.u&.rect_of_text(text) != null;
+};
+
+// The middle of the first element showing `text`.
+Run.at := proc(this: *mut Self, text: *str) -> [2]f32 {
+    if this*.u&.rect_of_text(text)? => r: { return [r.x + r.w / 2.0, r.y + r.h / 2.0] }
+    println(f"(nothing shows \"{text*}\")");
+    return [-100.0, -100.0];
+};
+
+// Lets `seconds` go by.
+Run.wait := proc(this: *mut Self, seconds: f64) {
+    clock_now += seconds;
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .st = .{ } };
+    defer run.u mut&.drop();
+    defer run.st.dialog_text mut&.drop(a);
+    r := run mut&;
+    r*.u.clock = fake_clock&;
+    r.idle();
+    r.idle();
+    st := r*.st mut&;
+
+    // ---- an idle Ui asks for nothing
+    r.check(!r*.u&.busy(), "with nothing moving, the Ui asks for no frame"&);
+
+    // ---- tooltips
+    save := r.at("Save"&);
+    r.move_to(save);
+    r.check(!r.shows("Writes the file"&), "no tip as soon as the pointer comes"&);
+    r.check(r*.u.wake_at == clock_now + 0.5 and !r*.u&.busy(), "the Ui asks for a frame half a second later"&);
+    r.wait(0.3);
+    r.move_to([save[0] + 1.0, save[1]]);
+    r.wait(0.3);
+    r.check(r*.u&.busy(), "when the time comes, it is busy"&);
+    r.idle();
+    r.check(r.shows("Writes the file"&), "the tip shows after the pointer rests"&);
+    r.move_to([save[0] + 30.0, save[1] + 200.0]);
+    r.check(!r.shows("Writes the file"&), "it goes when the pointer leaves"&);
+    r.move_to(save);
+    r.wait(0.6);
+    r.idle();
+    r.down_at(save);
+    r.check(!r.shows("Writes the file"&), "a press hides it"&);
+    r.up_at(save);
+    r.wait(1.0);
+    r.idle();
+    r.check(!r.shows("Writes the file"&) and st*.saves == 1, "and it stays hidden while the pointer stays"&);
+    r.move_to([save[0] + 30.0, save[1] + 200.0]);
+    r.click_at(save);           // a quick click, pressed and released in one frame
+    r.wait(1.0);
+    r.idle();
+    r.check(!r.shows("Writes the file"&) and st*.saves == 2, "a quick click hides it too"&);
+    gone := r.at("Gone"&);
+    r.move_to(gone);
+    r.wait(0.6);
+    r.idle();
+    r.check(r.shows("Not now"&), "a disabled button has its tip too"&);
+    r.click_at(gone);
+    r.check(st*.gone == 0, "a disabled button can't be clicked"&);
+
+    // ---- toasts
+    r.check(r.shows("Saved"&), "a toast shows"&);
+    r.wait(3.8);
+    r.check(r*.u&.busy(), "the Ui wakes when it starts to go"&);
+    r.idle();
+    r.wait(0.5);
+    r.idle();
+    r.idle();
+    r.check(!r.shows("Saved"&), "and it is gone after four seconds"&);
+    r.click_at(save);
+    r.click_at(r.at("Saved"&));
+    r.wait(0.31);
+    r.idle();
+    r.idle();
+    r.check(!r.shows("Saved"&) and st*.saves == 3, "a click on a toast dismisses it"&);
+
+    // ---- radio buttons and toggles
+    r.click_at(r.at("Large"&));
+    r.check(st*.size == 1, "a click picks a radio button"&);
+    r.click_at(r.at("Small"&));
+    r.check(st*.size == 0, "and another the other"&);
+    r.click_at(r.at("Wi-Fi"&));
+    r.check(st*.wifi and r*.u.wake_at > 0.0, "a toggle turns on, its knob sliding"&);
+    r.wait(0.05);
+    r.idle();
+    r.wait(0.05);
+    r.idle();
+    r.wait(0.05);
+    r.idle();
+    r.idle();
+    r.check(r*.u.wake_at == 0.0, "the slide ends"&);
+    r.keys([media.Key{ .space }]&);
+    r.check(!st*.wifi, "Space turns it off"&);
+
+    // ---- dropdowns
+    apple := r.at("Apple"&);
+    r.click_at(apple);
+    r.check(r.shows("Cherry"&), "a click opens the dropdown's list"&);
+    r.click_at(r.at("Cherry"&));
+    r.check(st*.fruit == 3 and !r.shows("Date"&) and st*.fruit_changes == 1, "a click on an item picks it and closes the list"&);
+    r.keys([media.Key{ .down }]&);
+    r.check(st*.fruit == 4, "Down picks the next one"&);
+    r.keys([media.Key{ .up }]&);
+    r.check(st*.fruit == 3, "Up the one before"&);
+    r.type_text("b"&);
+    r.check(st*.fruit == 1, "typing a letter goes to the next name starting with it"&);
+    r.type_text("b"&);
+    r.check(st*.fruit == 2, "the same letter again: the one after"&);
+    r.wait(2.0);
+    r.type_text("bl"&);
+    r.check(st*.fruit == 2, "typing more of a name goes to it"&);
+    r.wait(2.0);
+    r.type_text("ma"&);
+    r.check(st*.fruit == 10, "after a pause, typing starts again"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(r.shows("Papaya"&), "Enter opens the list"&);
+    r.keys([media.Key{ .end }, media.Key{ .enter }]&);
+    r.check(st*.fruit == 13 and !r.shows("Apple"&), "End goes to the last; Enter picks it and closes the list"&);
+    r.keys([media.Key{ .enter }, media.Key{ .home }, media.Key{ .escape }]&);
+    r.check(st*.fruit == 13 and !r.shows("Apple"&), "Escape closes the list and keeps the choice"&);
+
+    // ---- number fields
+    px := r.at("5 px"&);
+    r.down_at(px);
+    r.move_to([px[0] + 10.0, px[1]]);
+    r.up_at([px[0] + 10.0, px[1]]);
+    r.check(st*.px == 15.0 and r.shows("15 px"&), "dragging sideways changes a number"&);
+    r.click_at(r.at("15 px"&));
+    r.check(r.shows("15"&) and !r.shows("15 px"&), "a click turns it into a text field"&);
+    r.type_text("42"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(st*.px == 42.0 and r.shows("42 px"&), "what is typed replaces it; Enter takes it"&);
+    r.type_text("7"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(st*.px == 7.0, "typing a digit while it has the keyboard starts typing"&);
+    r.type_text("99"&);
+    r.keys([media.Key{ .escape }]&);
+    r.check(st*.px == 7.0 and r.shows("7 px"&), "Escape leaves it as it was"&);
+    r.type_text("500"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(st*.px == 100.0, "a number past its limit is held to it"&);
+    r.keys([media.Key{ .up }]&);
+    r.check(st*.px == 100.0, "Up doesn't pass it either"&);
+    r.keys([media.Key{ .down }, media.Key{ .page_down }]&);
+    r.check(st*.px == 89.0, "Down steps it, Page Down ten steps"&);
+    r.type_text("3"&);
+    r.click_at(save);
+    r.check(st*.px == 3.0, "leaving the field takes what was typed"&);
+    r.check(r.shows("1.00 x"&), "digits after the point, and a suffix"&);
+    zoom := r.at("1.00 x"&);
+    r.click_at(zoom);
+    r.keys([media.Key{ .escape }, media.Key{ .up }]&);
+    r.check(st*.zoom == 1.25 and r.shows("1.25 x"&), "steps of a quarter"&);
+
+    // ---- links and sections
+    r.move_to(r.at("Open the site"&));
+    r.check(r*.u.cursor == .hand, "over a link the pointer is a hand"&);
+    r.click_at(r.at("Open the site"&));
+    r.check(st*.links == 1, "a click on a link"&);
+    r.check(!r.shows("Hidden inside"&), "a section starts closed"&);
+    r.click_at(r.at("More"&));
+    r.check(r.shows("Hidden inside"&), "a click opens it"&);
+    r.click_at(r.at("More"&));
+    r.check(!r.shows("Hidden inside"&), "and closes it"&);
+
+    // ---- dialogs
+    r.click_at(r.at("Dialog"&));
+    r.check(st*.dialog and r.shows("Settings"&), "a dialog opens"&);
+    r.type_text("x"&);
+    r.check(st*.dialog_text.text.eq("x"&), "the keyboard goes to its first widget"&);
+    r.keys([media.Key{ .tab }, media.Key{ .tab }]&);
+    r.type_text("y"&);
+    r.check(st*.dialog_text.text.eq("y"&), "Tab goes round its widgets only (back in the field, all of it selected)"&);
+    fast := [
+        media.Event{ .text = 'q' },
+        media.Event{ .key = .{ .key = .tab, .down = true, .repeat = false, .mods = NO_MODS } },
+        media.Event{ .text = '7' },
+    ];
+    r.frame(fast&[..]);
+    r.check(r*.u&.busy(), "events after a Tab wait for the next frame"&);
+    r.idle();
+    r.check(st*.dialog_text.text.eq("yq"&), "what is typed after a Tab in the same frame doesn't go to the field it left"&);
+    saves := st*.saves;
+    r.click_at(save);
+    r.check(st*.saves == saves, "what is under it takes no clicks"&);
+    r.keys([media.Key{ .escape }]&);
+    r.check(!st*.dialog and !r.shows("Settings"&), "Escape closes it"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(st*.dialog, "and the keyboard goes back where it was (Enter on the button that opened it)"&);
+    r.click_at(r.at("Close"&));
+    r.check(!st*.dialog and st*.closes == 1, "a button in it closes it"&);
+    r.click_at(r.at("Dialog"&));
+    r.idle();
+    r.click_at(r.at("\u{d7}"&));
+    r.check(!st*.dialog and st*.closes == 1, "so does the button in its title bar"&);
+
+    // ---- message boxes
+    r.click_at(r.at("Ask"&));
+    r.idle();
+    r.check(r.shows("The changes aren't saved."&), "a message box opens"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(st*.answer == 0 and !st*.asking, "Enter picks its first button"&);
+    r.click_at(r.at("Ask"&));
+    r.idle();
+    r.keys([media.Key{ .escape }]&);
+    r.check(st*.answer == 2 and !st*.asking, "Escape its last"&);
+    r.click_at(r.at("Ask"&));
+    r.idle();
+    r.click_at(r.at("Discard"&));
+    r.check(st*.answer == 1 and !st*.asking, "a click the one clicked"&);
+
+    // ---- what moves by itself asks for frames
+    st*.working = true;
+    r.idle();
+    r.wait(0.1);
+    r.check(r*.u&.busy(), "a spinner keeps the Ui busy"&);
+    st*.working = false;
+    r.idle();
+    r.wait(0.1);
+    r.check(!r*.u&.busy(), "and stops when it goes"&);
+
+    if r*.failed > 0 {
+        println(f"{r*.failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

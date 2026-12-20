@@ -226,6 +226,8 @@ main := proc() -> Result(Error) {
     kind_x := r.center("Kind"&)[0];
     name := r*.u&.rect_of_text("Name"&)? orelse panic("no Name");
     edge := [name.x - 8.0 + 140.0 - 3.0, name.y + name.h / 2.0];
+    r.move(edge);
+    r.check(r*.u.cursor == .resize_ew, "over a column's edge the pointer shows left and right arrows"&);
     r.drag(edge, [edge[0] + 60.0, edge[1]]);
     widened := r.center("Kind"&)[0] - kind_x;
     r.check(widened > 55.0 and widened < 65.0, "dragging a column's edge makes it wider"&);
@@ -233,6 +235,8 @@ main := proc() -> Result(Error) {
 
     // the panes' bar
     name_x := r.center("Name"&)[0];
+    r.move([203.0, 300.0]);
+    r.check(r*.u.cursor == .resize_ew, "so does it over the panes' bar"&);
     r.drag([203.0, 300.0], [303.0, 300.0]);
     moved := r.center("Name"&)[0] - name_x;
     r.check(moved > 95.0 and moved < 105.0, "dragging the bar moves the second pane"&);

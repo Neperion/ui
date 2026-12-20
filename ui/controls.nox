@@ -1,0 +1,789 @@
+// Everyday widgets: tooltips, dialogs and message boxes, dropdowns, radio
+// buttons, toggle switches, number fields, progress bars, spinners, links
+// and sections that open and close. Methods of Ui, like the ones in
+// widgets.nox. (Toasts are in core.nox: they are drawn at the end of a
+// frame.)
+std := import("std.nox");
+using std.prelude;
+math := std.math;
+builtin := import("builtin");
+fmt := builtin.format;
+types := import("types.nox");
+core := import("core.nox");
+widgets := import("widgets.nox");
+tools := import("tools.nox");
+edit := import("edit.nox");
+
+Ui := edit.Ui;
+Insets := types.Insets;
+Format := std.prelude.Format;
+
+export {
+    Ui,
+    Number,
+}
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+clamp01 := proc(k: f32) -> f32 {
+    if k < 0.0 { return 0.0 }
+    if k > 1.0 { return 1.0 }
+    return k;
+};
+
+// The id of a widget named by its text, kept in the frame's text.
+text_id := proc(this: *mut Ui, start: u32, len: u32) -> u64 {
+    return this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+};
+
+// ---------------------------------------------------------------- tooltips
+
+TIP_ID := 0x746970;
+TIP_DELAY: f64 = 0.5;      // the pointer rests this long before a tip shows
+TIP_SLACK: f32 = 4.0;      // moving less than this is resting
+
+// A tip shown by the pointer when it rests on the widget described just
+// before (or, at the start of a box, on the box): `u.button("Save");
+// u.tooltip("Writes the file (Ctrl+S)");`. It shows after half a second,
+// stays while the pointer is on the widget, and goes with a click until
+// the pointer leaves. Disabled widgets have tips too.
+Ui.tooltip := proc(this: *mut Self, f: Format) {
+    parent := this.top();
+    target := this.element(parent)*.last;
+    if target == core.NONE { target = parent }
+    id := this.element(target)*.id;
+    m := this.recall(id);
+    this.remember(id, m);           // (so that its box is noted)
+    tid := core.hash_u64(id, TIP_ID);
+    tm := this.recall(tid);
+    input := this*.input&;
+    mouse := input*.mouse;
+    in_popup := this.element(target)*.popup != 0;
+    inside := m.rect.contains(mouse[0], mouse[1]) and (this*.popups.elems.len == 0 or in_popup) and under_pointer(this, target);
+    if !inside {
+        if tm.since != 0.0 {
+            tm.since = 0.0;
+            this.remember(tid, tm);
+        }
+        return;
+    }
+    if tm.since < 0.0 or input*.pressed[0] or input*.down[0] or input*.pressed[2] or input*.wheel[1] != 0.0 {
+        tm.since = -1.0;            // clicked: no tip until the pointer leaves
+        this.remember(tid, tm);
+        return;
+    }
+    now := this*.now;
+    dx := mouse[0] - tm.point[0];
+    dy := mouse[1] - tm.point[1];
+    resting := dx * dx + dy * dy < TIP_SLACK * TIP_SLACK;
+    if tm.since == 0.0 or !resting and now - tm.since < TIP_DELAY {
+        tm.since = now;
+        tm.point = mouse;
+    }
+    this.remember(tid, tm);
+    if now - tm.since < TIP_DELAY {
+        this.wake(tm.since + TIP_DELAY);
+        return;
+    }
+    th := this*.theme;
+    was := this*.disabled;
+    this*.disabled = 0;
+    _ = this.open(core.hash_u64(tid, 1), .{
+        .float = .{ .window = true, .x = tm.point[0] + 10.0, .y = tm.point[1] + 20.0, .through = true },
+        .padding = Insets.xy(8.0, 5.0),
+        .fill = th.panel,
+        .radius = th.radius,
+        .border = 1.0,
+        .border_color = th.border,
+    });
+    this.label(f);
+    this.close();
+    this*.disabled = was;
+};
+
+// Whether the pointer is on element `i` and nothing covers it there: what
+// it is over (last frame's boxes) is `i` or holds it.
+under_pointer := proc(this: *mut Ui, i: u32) -> bool {
+    h := this*.hovered;
+    if h == 0 { return true }
+    at := i;
+    while at != core.NONE {
+        e := this.element(at);
+        if e*.id == h { return true }
+        at = e*.parent;
+    }
+    return false;
+};
+
+// ---------------------------------------------------------------- dialogs
+
+// An open dialog while it is described.
+Dialog := struct {
+    id: u64,
+    first: bool,            // its first frame open
+    start: usize,           // its first focusable
+    was: u32,               // `Ui.disabled` around it
+    closed: bool,           // its close button was clicked
+};
+
+// A dialog: a panel in the middle of the window, over a shade that keeps
+// the pointer from what is under it, while `open*` is true; `body` adds
+// what is in it. The button in its title bar closes it (`open*` turns
+// false), as Escape does. The keyboard stays in it: it goes to its first
+// widget when it opens, Tab goes round its widgets, and it goes back
+// where it was when the dialog closes.
+Ui.dialog := proc(this: *mut Self, name: *str, open: *mut bool, title: Format, body: proc()) {
+    if dialog_begin(this, name, open, title)? => d: {
+        body();
+        _ = dialog_end(this, d, open);
+    }
+};
+
+// A message box: a dialog with `message` and a row of `buttons`, the
+// first the main one (it has the keyboard: Enter clicks it), while
+// `open*` is true. The frame one is clicked it closes and says which;
+// Escape and the close button say the last.
+// `u.ask("quit", q mut&, "Quit?", "The changes aren't saved.", ["Save", "Don't save", "Cancel"]&)`
+Ui.ask := proc(this: *mut Self, name: *str, open: *mut bool, title: Format, message: Format, buttons: *[]*str) -> ?usize {
+    if dialog_begin(this, name, open, title)? => d: {
+        th := this*.theme;
+        w := this*.size[0] - 96.0;
+        if w > 380.0 { w = 380.0 }
+        _ = this.open(this.id_next(), .{ .width = .{ .fixed = w }, .direction = .column });
+        this.paragraph(message);
+        this.close();
+        _ = this.open(this.id_next(), .{ .width = .grow, .direction = .row, .gap = th.spacing, .align_x = .end, .padding = .{ .top = th.spacing } });
+        picked: ?usize = null;
+        for b: in buttons, i: usize in 0.. {
+            hit := this.button_primary(f"{b*}") if i == 0 else this.button(f"{b*}");
+            if hit { picked = i }
+        }
+        this.close();
+        closed := dialog_end(this, d, open);
+        if closed and picked == null and buttons.len > 0 { picked = buttons.len - 1 }
+        if picked != null and open* { dialog_close(this, d.id, open) }
+        return picked;
+    }
+    return null;
+};
+
+dialog_begin := proc(this: *mut Ui, name: *str, open: *mut bool, title: Format) -> ?Dialog {
+    id := this.id_of(name);
+    m := this.recall(id);
+    if !open* {
+        if m.open { dialog_close(this, id, open) }      // the program closed it
+        return null;
+    }
+    first := !m.open;
+    if first { m.before = this*.focus }
+    m.open = true;
+    this.remember(id, m);
+    th := this*.theme;
+    d := Dialog{ .id = id, .first = first, .start = this*.focusables.elems.len, .was = this*.disabled, .closed = false };
+    this*.disabled = 0;
+    _ = this.open(id, .{
+        .float = .{ .window = true },
+        .width = .{ .percent = 1.0 },
+        .height = .{ .percent = 1.0 },
+        .fill = th.scrim,
+        .align_x = .center,
+        .align_y = .center,
+    });
+    _ = this.open(this.id_next(), .{
+        .direction = .column,
+        .min_width = 300.0,
+        .max_width = this*.size[0] - 48.0,
+        .padding = Insets.all(th.spacing * 2.0),
+        .gap = th.spacing * 1.5,
+        .fill = th.panel,
+        .radius = th.radius + 2.0,
+        .border = 1.0,
+        .border_color = th.border,
+    });
+    // the title bar
+    _ = this.open(this.id_next(), .{ .width = .grow, .direction = .row, .align_y = .center, .gap = th.spacing });
+    this.heading(title);
+    this.spacer();
+    x := this.leaf(this.id_next(), .{ .padding = Insets.xy(6.0, 2.0), .radius = 4.0 });
+    p := this.press(x);
+    if p.hover { this.element(x)*.box.fill = th.hover }
+    (xs:, xl:) = this.keep_text("×"&);
+    this.set_text(x, xs, xl, .regular, th.text if p.hover else th.text_dim, false);
+    this.close();
+    if p.clicked { d.closed = true }
+    return d;
+};
+
+// Ends a dialog; true when it was closed (its button, Escape).
+dialog_end := proc(this: *mut Ui, d: Dialog, open: *mut bool) -> bool {
+    this.close();       // the panel
+    this.close();       // the shade
+    this*.disabled = d.was;
+    end := this*.focusables.elems.len;
+    if this*.modal == null { this*.modal = [d.start, end] }    // (a dialog in it set its own)
+    if d.first {
+        this*.focus = this*.focusables.elems[d.start]* if end > d.start else 0;
+        this*.focus_seen = true;
+        this*.changed = true;
+    }
+    closed := d.closed;
+    if !this*.escape_used and this*.popups.elems.len == 0 and this*.input&.key(.escape) {
+        this*.escape_used = true;
+        closed = true;
+    }
+    if closed { dialog_close(this, d.id, open) }
+    return closed;
+};
+
+dialog_close := proc(this: *mut Ui, id: u64, open: *mut bool) {
+    open* = false;
+    m := this.recall(id);
+    this*.focus = m.before;            // the keyboard goes back
+    this*.focus_seen = true;
+    m.open = false;
+    this.remember(id, m);
+    this*.changed = true;
+};
+
+// ---------------------------------------------------------------- dropdowns
+
+DROPDOWN_ROWS := 10;        // shown at once; more scroll
+JUMP_SECONDS: f64 = 1.0;   // typing a name: a pause longer than this starts again
+
+// One of `items`, shown on a button that opens their list below it; true
+// when `current*` changes. With the keyboard: Up and Down pick the one
+// before or after; Enter, Space or Alt+Down open the list (Up, Down, Home,
+// End go through it, Enter picks); typing the start of a name goes to it
+// (the same letter again: to the next one starting with it).
+Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut usize) -> bool {
+    th := this*.theme;
+    id := this.id_of(name);
+    m := this.recall(id);
+    depth := this*.popup_depth;
+    open := this.popup_is_open(depth, id);
+    old := current*;
+    n := items.len;
+    i := this.open(id, .{
+        .direction = .row,
+        .align_y = .center,
+        .gap = 12.0,
+        .min_width = 120.0,
+        .padding = th.button.padding,
+        .radius = th.radius,
+        .fill = th.field,
+        .border = 1.0,
+        .border_color = th.border,
+    });
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    input := this*.input&;
+    if p.hover and input*.pressed[0] and !open {
+        this.open_popup(depth, id);
+        open = true;
+        m.cursor = current*;
+    }
+    moved := false;             // the list's choice moved by keys
+    if focused and n > 0 {
+        if !open {
+            if input.key(.down) and input*.mods.alt or input.key(.enter) or input.key(.space) {
+                this.open_popup(depth, id);
+                open = true;
+                m.cursor = current*;
+            } else if input.key(.down) {
+                if current* + 1 < n { current* += 1 }
+            } else if input.key(.up) {
+                if current* > 0 { current* -= 1 }
+            }
+            if jump_to(this, id, items, current*)? => j: { current* = j }
+        } else {
+            if m.cursor >= n { m.cursor = n - 1 }
+            if input.key(.down) and m.cursor + 1 < n { m.cursor += 1; moved = true }
+            if input.key(.up) and m.cursor > 0 { m.cursor -= 1; moved = true }
+            if input.key(.home) { m.cursor = 0; moved = true }
+            if input.key(.end) { m.cursor = n - 1; moved = true }
+            if jump_to(this, id, items, m.cursor)? => j: { m.cursor = j; moved = true }
+            if input.key(.enter) {
+                current* = m.cursor;
+                this.close_popups(depth);
+                open = false;
+            }
+        }
+    }
+    if current* >= n and n > 0 { current* = n - 1 }
+    this.remember(id, m);
+    // the button: the choice, and an arrow
+    if focused {
+        this.element(i)*.box.border_color = th.accent;
+    } else if p.hover or open {
+        this.element(i)*.box.border_color = th.text_dim;
+    }
+    label := this.leaf(this.id_next(), .{ });
+    (ls:, ll:) = this.keep_text(items[current*]* if current* < n else ""&);
+    this.set_text(label, ls, ll, .regular, th.text, false);
+    this.spacer();
+    arrow := this.leaf(this.id_next(), .{ });
+    (as:, al:) = this.keep_text("▼"&);
+    this.set_text(arrow, as, al, .regular, th.text_dim, false);
+    // the list
+    if open {
+        w := m.rect.w if m.rect.w > 120.0 else 120.0;
+        was := tools.popup_open_box(this, id, .{ .fy = 1.0, .y = 2.0 }, w);
+        rh := this.row_height();
+        shown := n if n < DROPDOWN_ROWS else DROPDOWN_ROWS;
+        sid := core.hash_u64(id, 0x6c697374);
+        sm := this.recall(sid);
+        if this*.hovered_scroll == sid and input*.wheel[1] != 0.0 {
+            sm.scroll -= input*.wheel[1] * 48.0;
+            this*.changed = true;
+        }
+        if moved or sm.seen == 0 {
+            top := f32.from(m.cursor) * rh;
+            if top < sm.scroll { sm.scroll = top }
+            if top + rh > sm.scroll + f32.from(shown) * rh { sm.scroll = top + rh - f32.from(shown) * rh }
+        }
+        most := f32.from(n - shown) * rh;
+        if sm.scroll > most { sm.scroll = most }
+        if sm.scroll < 0.0 { sm.scroll = 0.0 }
+        this.remember(sid, sm);
+        s := this.open(sid, .{ .width = .grow, .height = .{ .fixed = f32.from(shown) * rh }, .direction = .column, .scroll = true });
+        this.element(s)*.interact = .scroll;
+        for item: in items, j: usize in 0.. {
+            r := this.open(core.hash_u64(id, u64.from(j) + 1), tools.menu_row(this));
+            this.element(r)*.box.gap = 6.0;
+            this.element(r)*.box.padding = Insets.xy(6.0, 0.0);
+            rp := this.press(r);
+            if rp.hover and input*.moved { m.cursor = j }
+            if m.cursor == j { this.element(r)*.box.fill = th.selection }
+            mark := this.leaf(this.id_next(), .{ .width = .{ .fixed = 14.0 } });
+            if j == current* {
+                (ms:, ml:) = this.keep_text("✓"&);
+                this.set_text(mark, ms, ml, .regular, th.text, false);
+            }
+            t := this.leaf(this.id_next(), .{ });
+            (ts:, tl:) = this.keep_text(item*);
+            this.set_text(t, ts, tl, .regular, th.text, false);
+            this.close();
+            if rp.clicked {
+                current* = j;
+                this.close_popups(depth);
+            }
+        }
+        this.close();
+        tools.popup_close_box(this, was);
+        this.remember(id, m);
+    }
+    this.close();
+    if current* != old { this*.changed = true }
+    return current* != old;
+};
+
+// The item that what was typed this frame (after what was typed just
+// before, into the same widget) names: the first that starts with it, or,
+// when it is one letter (or the same again), the next after `from`.
+jump_to := proc(this: *mut Ui, id: u64, items: *[]*str, from: usize) -> ?usize {
+    input := this*.input&;
+    if input*.nchars == 0 { return null }
+    if this*.jump_id != id or this*.now - this*.jump_at > JUMP_SECONDS { this*.jump mut&.clear() }
+    for c: in input*.chars&[0..input*.nchars] {
+        if c* < 0x20 or c* == 0x20 and this*.jump&.len() == 0 { continue }
+        oom(this*.jump mut&.append_char(this*.a, c*));
+    }
+    this*.jump_id = id;
+    this*.jump_at = this*.now;
+    typed := this*.jump.text;
+    n := items.len;
+    if typed.len == 0 or n == 0 { return null }
+    // one letter, maybe again and again
+    first := utf8_len(typed[0]*);
+    same := typed.len % first == 0;
+    with k := first while same and k < typed.len {
+        if !typed[k..].starts_with(typed[0..first]) { same = false }
+        k += first;
+    }
+    if same {
+        for step: in 1..n + 1 {
+            j := (from + step) % n;
+            if starts_with_fold(items[j]*, typed[0..first]) { return j }
+        }
+        return null;
+    }
+    for item: in items, j: usize in 0.. {
+        if starts_with_fold(item*, typed) { return j }
+    }
+    return null;
+};
+
+utf8_len := proc(lead: u8) -> usize {
+    if lead < 0xc0 { return 1 }
+    if lead < 0xe0 { return 2 }
+    if lead < 0xf0 { return 3 }
+    return 4;
+};
+
+// Whether `text` starts with `start`, A to Z the same as a to z.
+starts_with_fold := proc(text: *[]u8, start: *[]u8) -> bool {
+    if start.len > text.len { return false }
+    for b: in start, i: in 0.. {
+        if lower(text[i]*) != lower(b*) { return false }
+    }
+    return true;
+};
+
+lower := proc(b: u8) -> u8 {
+    return b + 32 if b >= 'A' and b <= 'Z' else b;
+};
+
+// ---------------------------------------------------------------- choices
+
+// One of a group of choices: `value*` is `choice` when it is the one
+// picked. A click (Space when it has the keyboard) picks it; true then.
+// `u.radio("Small", size mut&, 0); u.radio("Large", size mut&, 1);`
+Ui.radio := proc(this: *mut Self, f: Format, value: *mut usize, choice: usize) -> bool {
+    t := this*.theme;
+    (start:, len:) = this.keep_format(f);
+    id := text_id(this, start, len);
+    row := this.open(id, .{ .direction = .row, .gap = 8.0, .align_y = .center });
+    p := this.press(row);
+    focused := this.focusable(row, p);
+    picked := (p.clicked or focused and this*.input&.key(.space)) and value* != choice;
+    if picked {
+        value* = choice;
+        this*.changed = true;
+    }
+    on := value* == choice;
+    mark := this.leaf(this.id_next(), .{
+        .width = .{ .fixed = 18.0 },
+        .height = .{ .fixed = 18.0 },
+        .radius = 9.0,
+        .fill = t.field,
+        .border = 2.0 if on else 1.0,
+        .border_color = t.accent if on or focused else t.text_dim if p.hover else t.border,
+    });
+    if on {
+        this.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -4.0, .py = -4.0, .pw = 8.0, .ph = 8.0, .fill = t.accent, .radius = 4.0 });
+    }
+    label := this.leaf(this.id_next(), .{ });
+    this.set_text(label, start, len, .regular, t.text, false);
+    this.close();
+    return picked;
+};
+
+TOGGLE_SECONDS: f32 = 0.12;     // its knob's slide
+
+// A switch, on or off, and its label; true when it changed (a click, or
+// Space when it has the keyboard). Its knob slides.
+Ui.toggle := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
+    t := this*.theme;
+    (start:, len:) = this.keep_format(f);
+    id := text_id(this, start, len);
+    m := this.recall(id);
+    row := this.open(id, .{ .direction = .row, .gap = 8.0, .align_y = .center });
+    p := this.press(row);
+    focused := this.focusable(row, p);
+    flipped := p.clicked or focused and this*.input&.key(.space);
+    if flipped { value* = !value* }
+    target: f32 = 1.0 if value* else 0.0;
+    now := this*.now;
+    if m.seen == 0 {
+        m.size = target;
+    } else if m.size != target {
+        dt := f32.from(now - m.since) if !flipped else 0.0;
+        if dt > 0.05 { dt = 0.05 }
+        step := dt / TOGGLE_SECONDS;
+        if m.size < target {
+            m.size = m.size + step if m.size + step < target else target;
+        } else {
+            m.size = m.size - step if m.size - step > target else target;
+        }
+    }
+    m.since = now;
+    if m.size != target { this.wake(now + 1.0 / 60.0) }
+    this.remember(id, m);
+    k := m.size;
+    track := this.leaf(this.id_next(), .{
+        .width = .{ .fixed = 36.0 },
+        .height = .{ .fixed = 20.0 },
+        .radius = 10.0,
+        .fill = t.field.mix(t.accent, k),
+        .border = 1.0,
+        .border_color = t.accent if focused else t.text_dim if p.hover else t.border.mix(t.accent, k),
+    });
+    this.deco(.{ .element = track, .px = 3.0 + 16.0 * k, .py = 3.0, .pw = 14.0, .ph = 14.0, .radius = 7.0, .fill = t.text_dim.mix(t.on_accent, k) });
+    label := this.leaf(this.id_next(), .{ });
+    this.set_text(label, start, len, .regular, t.text, false);
+    this.close();
+    if flipped { this*.changed = true }
+    return flipped;
+};
+
+// ---------------------------------------------------------------- numbers
+
+// How a number field reads and changes its number.
+Number := struct {
+    lo: f64 = -1.0e300,         // the least it takes
+    hi: f64 = 1.0e300,          // the most
+    step: f64 = 1.0,            // Up and Down change it by this (Page Up and Page Down by ten); dragging, by this a pixel (a tenth with Shift)
+    digits: u8 = 0,             // shown after the point
+    suffix: *str = ""&,         // shown after the number: " px", " %"
+};
+
+// A number to drag sideways or to type: a click (or typing a digit when it
+// has the keyboard) turns it into a text field, and Enter or leaving it
+// takes what was typed (Escape doesn't). Up and Down step it. True the
+// frame it changes.
+Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }) -> bool {
+    th := this*.theme;
+    id := this.id_of(name);
+    old := value*;
+    input := this*.input&;
+    // typing a number in it starts the text field
+    if this*.number_edit != id and this*.focus == id and input*.nchars > 0 and starts_number(input*.chars[0]) {
+        this*.number_edit = id;
+        this*.number_text mut&.clear();
+        m := this.recall(id);
+        m.cursor = 0;
+        m.anchor = 0;
+        m.text_scroll = 0.0;
+        m.had_focus = true;
+        this.remember(id, m);
+    }
+    if this*.number_edit == id {
+        if input.key(.escape) {
+            this*.number_edit = 0;          // as it was
+            this*.escape_used = true;
+            this*.changed = true;
+        } else if this*.focus != id {
+            take_number(this, value, n);    // it left
+        } else {
+            if this.text_field_with(name, this*.number_text mut&, .{ .max_len = 40 }) { take_number(this, value, n) }
+            return value* != old;
+        }
+    }
+    m := this.recall(id);
+    lh := this*.fonts.regular.line_height;
+    pad := Insets.xy(8.0, 6.0);
+    i := this.leaf(id, .{
+        .width = .grow,
+        .min_width = 60.0,
+        .height = .{ .fixed = lh + pad.top + pad.bottom },
+        .padding = pad,
+        .fill = th.field,
+        .radius = th.radius,
+        .border = 1.0,
+        .border_color = th.border,
+        .align_y = .center,
+        .clip = true,
+    });
+    this.element(i)*.cursor = .resize_ew;
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    if p.hover and input*.pressed[0] {
+        m.value = value*;
+        m.point = input*.mouse;
+        m.moved = false;
+    } else if p.held {
+        dx := input*.mouse[0] - m.point[0];
+        if dx > 3.0 or dx < -3.0 { m.moved = true }
+        if m.moved {
+            per := n.step / 10.0 if input*.mods.shift else n.step;
+            value* = snap(m.value + f64.from(dx) * per, per);
+        }
+    }
+    if p.clicked and !m.moved {
+        // a click: type it
+        this*.number_edit = id;
+        this*.number_text mut&.clear();
+        (s:, l:) = write_number(this, value*, n.digits);
+        oom(this*.number_text mut&.append(this*.a, (*str).from_unchecked(this*.text.elems[usize.from(s)..usize.from(s + l)])));
+        this*.text mut&.truncate(usize.from(s));
+        m.had_focus = false;                // (all of it selected)
+        m.text_scroll = 0.0;
+        this*.changed = true;
+    }
+    if focused {
+        big := n.step * 10.0;
+        if input.key(.up) { value* = snap(value* + n.step, n.step) }
+        if input.key(.down) { value* = snap(value* - n.step, n.step) }
+        if input.key(.page_up) { value* = snap(value* + big, n.step) }
+        if input.key(.page_down) { value* = snap(value* - big, n.step) }
+    }
+    if value* < n.lo { value* = n.lo }
+    if value* > n.hi { value* = n.hi }
+    this.remember(id, m);
+    (s:, l:) = write_number(this, value*, n.digits);
+    (_, sl:) = this.keep_text(n.suffix);
+    this.set_text(i, s, l + sl, .regular, th.text, false);
+    if focused {
+        this.element(i)*.box.border_color = th.accent;
+    } else if p.hover or p.held {
+        this.element(i)*.box.border_color = th.text_dim;
+    }
+    if value* != old { this*.changed = true }
+    return value* != old;
+};
+
+// Takes the number typed in the field being typed in, if it is one.
+take_number := proc(this: *mut Ui, value: *mut f64, n: Number) {
+    this*.number_edit = 0;
+    this*.changed = true;
+    text := trim(this*.number_text.text);
+    switch f64.parse(text) {
+        .ok => v: do {
+            x := v;
+            if x < n.lo { x = n.lo }
+            if x > n.hi { x = n.hi }
+            value* = x;
+        }
+        .err do { }
+    }
+};
+
+trim := proc(text: *[]u8) -> *[]u8 {
+    lo: usize = 0;
+    hi := text.len;
+    while lo < hi and text[lo]* == ' ' { lo += 1 }
+    while hi > lo and text[hi - 1]* == ' ' { hi -= 1 }
+    return text[lo..hi];
+};
+
+starts_number := proc(c: u32) -> bool {
+    return c >= '0' and c <= '9' or c == '-' or c == '.' or c == '+';
+};
+
+// `v` to the nearest step (and never -0).
+snap := proc(v: f64, step: f64) -> f64 {
+    if !(step > 0.0) { return v }
+    return math.round(v / step) * step + 0.0;
+};
+
+Sink := struct { list: *mut List(u8), a: Allocator };
+
+sink := proc(ctx: usize, bytes: *[]u8) -> bool {
+    s := (*mut Sink).from(ctx);
+    return s*.list.extend(s*.a, bytes) == .ok;
+};
+
+// Writes `v` with `digits` after the point into the frame's text.
+write_number := proc(this: *mut Ui, v: f64, digits: u8) -> (u32, u32) {
+    start := this*.text.elems.len;
+    state := Sink{ .list = this*.text mut&, .a = this*.a };
+    b: fmt.Buffer = undefined;
+    b.ctx = usize.from(state mut&);
+    b.sink = sink&;
+    b.len = 0;
+    b.failed = false;
+    spec := fmt.Spec{ .precision = usize.from(digits), .style = 'f' };
+    fmt.write(f64, b mut&, v + 0.0, spec&);
+    fmt.flush(b mut&);
+    if b.failed { panic("ui: out of memory") }
+    return (u32.from(start), u32.from(this*.text.elems.len - start));
+};
+
+// ---------------------------------------------------------------- progress
+
+// A bar filled `fraction` of the way (0 to 1); a part sliding along it
+// when `fraction` is below 0 (how far is not known).
+Ui.progress := proc(this: *mut Self, fraction: f32) {
+    t := this*.theme;
+    i := this.leaf(this.id_next(), .{ .width = .grow, .min_width = 80.0, .height = .{ .fixed = 6.0 }, .radius = 3.0, .fill = t.field, .clip = true });
+    if fraction >= 0.0 {
+        k := clamp01(fraction);
+        if k > 0.0 { this.deco(.{ .element = i, .fw = k, .fh = 1.0, .fill = t.accent, .radius = 3.0 }) }
+    } else {
+        turn := this*.now / 1.4;
+        phase := f32.from(turn - math.floor(turn));
+        this.deco(.{ .element = i, .fx = -0.35 + 1.35 * phase, .fw = 0.35, .fh = 1.0, .fill = t.accent, .radius = 3.0 });
+        this.wake(this*.now + 1.0 / 60.0);
+    }
+};
+
+// A ring of dots going round: something is being done.
+Ui.spinner := proc(this: *mut Self) {
+    t := this*.theme;
+    i := this.leaf(this.id_next(), .{ .width = .{ .fixed = 18.0 }, .height = .{ .fixed = 18.0 } });
+    turn := this*.now / 0.9;
+    at := (turn - math.floor(turn)) * 8.0;     // the dot it is at, and how far past it
+    for j: in 0..8 {
+        a := f64.from(j) / 8.0 * math.tau;
+        behind := at - f64.from(j);
+        if behind < 0.0 { behind += 8.0 }
+        k := f32.from(1.0 - behind / 8.0);
+        x := f32.from(9.0 + 6.5 * math.sin(a)) - 2.0;
+        y := f32.from(9.0 - 6.5 * math.cos(a)) - 2.0;
+        this.deco(.{ .element = i, .px = x, .py = y, .pw = 4.0, .ph = 4.0, .radius = 2.0, .fill = t.accent.fade(0.15 + 0.85 * k) });
+    }
+    this.wake(this*.now + 1.0 / 30.0);
+};
+
+// ---------------------------------------------------------------- links
+
+// Text that does something when clicked (Enter when it has the
+// keyboard), in the accent colour, underlined under the pointer; true then.
+Ui.link := proc(this: *mut Self, f: Format) -> bool {
+    t := this*.theme;
+    (start:, len:) = this.keep_format(f);
+    id := text_id(this, start, len);
+    i := this.leaf(id, .{ .padding = .{ .bottom = 2.0 } });
+    this.element(i)*.cursor = .hand;
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    color := t.accent.mix(t.text, 0.35) if p.hover else t.accent;
+    this.set_text(i, start, len, .regular, color, false);
+    if p.hover or focused {
+        under := this*.fonts.regular.ascent + 2.0;
+        this.deco(.{ .element = i, .py = under, .fw = 1.0, .ph = 1.0, .fill = color });
+    }
+    if focused {
+        this.deco(.{ .element = i, .px = -3.0, .py = -1.0, .fw = 1.0, .pw = 6.0, .fh = 1.0, .ph = 2.0, .fill = types.CLEAR, .radius = 3.0, .border = 1.0, .border_color = t.accent });
+    }
+    return p.clicked or focused and this*.input&.key(.enter);
+};
+
+// ---------------------------------------------------------------- sections
+
+// A section under a title bar that opens and closes it with a click (or
+// Enter or Space when it has the keyboard; the Ui keeps which are open):
+// `body` adds what is in it while it is open. Open at first when
+// `start_open`. True the frame it opens or closes.
+Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool = false) -> bool {
+    t := this*.theme;
+    (start:, len:) = this.keep_format(f);
+    id := text_id(this, start, len);
+    m := this.recall(id);
+    if m.seen == 0 { m.open = start_open }
+    i := this.open(id, .{
+        .width = .grow,
+        .direction = .row,
+        .align_y = .center,
+        .gap = 8.0,
+        .padding = Insets.xy(8.0, 6.0),
+        .radius = t.radius,
+        .border = 1.0,
+    });
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    clicked := p.clicked or focused and (this*.input&.key(.enter) or this*.input&.key(.space));
+    if clicked {
+        m.open = !m.open;
+        this*.changed = true;
+    }
+    m.keep = m.open;            // its children's memory while they hide
+    this.remember(id, m);
+    e := this.element(i);
+    if p.hover { e*.box.fill = t.hover }
+    e*.box.border_color = t.accent if focused else types.CLEAR;
+    arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .align_x = .center });
+    (as:, al:) = this.keep_text("▼"& if m.open else "▶"&);
+    this.set_text(arrow, as, al, .regular, t.text_dim, false);
+    label := this.leaf(this.id_next(), .{ });
+    this.set_text(label, start, len, .bold, t.text, false);
+    this.close();
+    if m.open {
+        _ = this.open(this.id_next(), .{ .width = .grow, .direction = .column, .gap = t.spacing, .padding = .{ .left = 28.0, .top = 4.0, .bottom = 4.0 } });
+        body();
+        this.close();
+    }
+    return clicked;
+};
