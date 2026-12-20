@@ -257,6 +257,11 @@ TextCmd := struct {
     len: u32,
     font: Font,
     color: Color,
+    // the line these bytes are part of, when it is shaped whole (Arabic
+    // letters join across a change of colour): where it starts, its bytes
+    line_x: f32 = 0.0,
+    line_start: u32 = 0,
+    line_len: u32 = 0,      // 0: the bytes are a line of their own
 };
 
 // What a renderer draws, in order.

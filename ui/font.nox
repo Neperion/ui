@@ -31,6 +31,9 @@ export {
     Fonts,
     Fallbacks,
     GlyphImage,
+    ShapedLine,
+    Placed,
+    complex,
     BitmapFont,
     BitmapGlyph,
     decode_utf8,
@@ -130,6 +133,7 @@ Face.bitmap := proc(b: *BitmapFont, px: f32, id: u32) -> Self {
 Face.measure := proc(this: *Self, bytes: *[]u8) -> f32 {
     switch this*.source {
         .outline => font: do {
+            if this.shape(bytes)? => l: { return l*.width }
             fb := this*.fallbacks? orelse return text.width(font&, this*.px, bytes);
             // as text.width, with the characters the font hasn't from fallbacks
             total: f32 = 0.0;
@@ -277,6 +281,7 @@ Fonts.add_fallback := proc(this: *mut Self, bytes: *[]u8, index: u32 = 0, kind: 
     }
     fb*.given += 1;
     fb*.found mut&.clear();
+    fb*.shaped mut&.clear(fb*.a);
     // the fallbacks' numbers moved: glyphs drawn with them go
     this*.atlas mut&.clear();
     if fb*.color_atlas.width > 0 { fb*.color_atlas mut&.clear() }
@@ -479,6 +484,7 @@ Fallbacks := struct {
     system: bool = true,                // look for the system's fonts (false: only the program's)
     looked: bool = false,               // looked for them
     color_atlas: text.ColorAtlas,       // width 0 until a colour glyph is drawn
+    shaped: ShapeCache = .{ },          // lines shaped (by all the faces sharing these)
 };
 
 Fallback := struct {
@@ -507,6 +513,7 @@ Fallbacks.drop := proc(this: *mut Self) {
     }
     this*.fonts mut&.drop(a);
     this*.found mut&.drop(a);
+    this*.shaped mut&.drop(a);
     if this*.color_atlas.width > 0 { this*.color_atlas mut&.drop(a) }
     this* = undefined;
 };
@@ -599,4 +606,299 @@ ignorable := proc(code: u32) -> bool {
     return code == 0x00ad or code == 0x034f or code >= 0x200b and code <= 0x200f or code >= 0x202a and code <= 0x202e
         or code >= 0x2060 and code <= 0x206f or code >= 0xfe00 and code <= 0xfe0f or code == 0xfeff
         or code >= 0x180b and code <= 0x180f or code >= 0xe0000 and code <= 0xe0fff;
+};
+
+// ---------------------------------------------------------------- shaped lines
+
+// Text that needs its font's rules to look right (`complex`) is shaped:
+// joined Arabic letters, marks placed on letters, emoji sequences, right
+// to left runs in their drawing order (media.text's shape and bidi_runs).
+// Other text is drawn a character at a time, as it always was. A shaped
+// line is kept (`ShapeCache`) while it is drawn frame after frame.
+
+// One glyph of a shaped line, in layout pixels from the line's left.
+Placed := struct {
+    glyph: u32,
+    font: u16,          // 0: the face's own font; 1 + i: fallback i
+    cluster: u32,       // the bytes it draws: cluster..end of the line
+    end: u32,
+    pen: f32,           // where the pen is before it
+    dx: f32,            // its offset from the pen (marks on their letters)
+    dy: f32,            // up
+    advance: f32,
+    rtl: bool,
+};
+
+ShapedLine := struct {
+    key: u64,
+    bytes: *mut []u8,   // the line, to tell it from others with its key
+    glyphs: List(Placed) = .{ },
+    width: f32 = 0.0,
+    rtl: bool = false,  // the paragraph's direction
+};
+
+ShapeCache := struct {
+    lines: List(ShapedLine) = .{ },
+    index: HashMap(u64, usize) = .{ },
+};
+
+SHAPED_KEPT: usize = 512;      // lines kept before all are forgotten
+
+ShapeCache.clear := proc(this: *mut Self, a: Allocator) {
+    for l: in this*.lines.elems {
+        a.free(l*.bytes);
+        l*.glyphs mut&.drop(a);
+    }
+    this*.lines mut&.clear();
+    this*.index mut&.clear();
+};
+
+ShapeCache.drop := proc(this: *mut Self, a: Allocator) {
+    this.clear(a);
+    this*.lines mut&.drop(a);
+    this*.index mut&.drop(a);
+};
+
+// Whether text wants shaping: marks, joiners, scripts written right to
+// left or with joined or reordered letters, emoji sequences.
+complex := proc(bytes: *[]u8) -> bool {
+    i: usize = 0;
+    while i < bytes.len {
+        if bytes[i]* < 0x80 {
+            i += 1;
+            continue;
+        }
+        (c:, n:) = decode_utf8(bytes, i);
+        i += n;
+        if c >= 0x0300 and c <= 0x036f or c >= 0x0590 and c <= 0x0dff or c >= 0x0e00 and c <= 0x0eff
+            or c >= 0x1000 and c <= 0x109f or c >= 0x1780 and c <= 0x18af or c >= 0x1ab0 and c <= 0x1aff
+            or c >= 0x1dc0 and c <= 0x1dff or c >= 0x200c and c <= 0x200f or c >= 0x202a and c <= 0x202e
+            or c >= 0x2066 and c <= 0x2069 or c == 0x20e3 or c >= 0x20d0 and c <= 0x20ff
+            or c >= 0xfb1d and c <= 0xfdff or c >= 0xfe00 and c <= 0xfe0f or c >= 0xfe20 and c <= 0xfe2f
+            or c >= 0xfe70 and c <= 0xfeff or c >= 0x10800 and c <= 0x10fff or c >= 0x1f1e6 and c <= 0x1f1ff
+            or c >= 0x1f3fb and c <= 0x1f3ff or c >= 0xe0020 and c <= 0xe007f {
+            return true;
+        }
+    }
+    return false;
+};
+
+// The line shaped with this face's font and its fallbacks; null when it
+// needn't be (or can't: a picture font). Kept until the next `shape` of a
+// line not seen yet may forget it.
+Face.shape := proc(this: *Self, bytes: *[]u8) -> ?*ShapedLine {
+    font := this.outline()? orelse return null;
+    fb := this*.fallbacks? orelse return null;
+    if !complex(bytes) { return null }
+    key := shape_key(this*.id, this*.px, bytes);
+    cache := fb*.shaped mut&;
+    if cache*.index&.get(key)? => at: {
+        l := cache*.lines.elems[at];
+        if l*.bytes.eq(bytes) { return l }
+    }
+    if cache*.lines.elems.len >= SHAPED_KEPT { cache.clear(fb*.a) }
+    copy := fb*.a.dupe(bytes).ok orelse panic("ui: out of memory");
+    line := ShapedLine{ .key = key, .bytes = copy };
+    shape_line(fb, font&, this*.px, bytes, line mut&);
+    at := cache*.lines.elems.len;
+    if cache*.lines mut&.append(fb*.a, line) == .err { panic("ui: out of memory") }
+    if cache*.index mut&.put(fb*.a, key, at) == .err { panic("ui: out of memory") }
+    return cache*.lines.elems[at];
+};
+
+shape_key := proc(id: u32, px: f32, bytes: *[]u8) -> u64 {
+    using u64.wrapping;
+    h: u64 = 0xcbf29ce484222325 ^ u64.from(id) << 32 ^ u64.from(u32.bitcast(px));
+    for b: in bytes { h = mul(h ^ u64.from(b*), 0x100000001b3) }
+    return h;
+};
+
+// The face's font, unless it is a picture font.
+Face.outline := proc(this: *Self) -> ?text.Font {
+    switch this*.source {
+        .outline => f: do { return f }
+        .bitmap do { return null }
+    }
+};
+
+// Bidi runs, each cut where its font changes, shaped and laid end to end.
+shape_line := proc(fb: *mut Fallbacks, font: *text.Font, px: f32, bytes: *[]u8, out: *mut ShapedLine) {
+    a := fb*.a;
+    runs: List(text.BidiRun) = .{ };
+    defer runs mut&.drop(a);
+    if text.bidi_runs(a, bytes, null, runs mut&) == .err { panic("ui: out of memory") }
+    out*.rtl = text.starts_rtl(bytes);
+    glyphs: List(text.Shaped) = .{ };
+    defer glyphs mut&.drop(a);
+    parts: List(Part) = .{ };
+    defer parts mut&.drop(a);
+    pen: f32 = 0.0;
+    for run: in runs.elems {
+        rtl := run*.level & 1 == 1;
+        parts mut&.clear();
+        font_parts(fb, font, bytes, usize.from(run*.start), usize.from(run*.end), parts mut&);
+        // right to left: the run's last part is drawn first
+        n := parts.elems.len;
+        for j: in 0..n {
+            p := parts.elems[n - 1 - j if rtl else j]*;
+            other := font*;
+            if p.font > 0 {
+                other = fb*.fonts.elems[usize.from(p.font) - 1]*.font? orelse panic("ui: a fallback font that was not read");
+            }
+            f := other&;
+            k := f.scale(px);
+            glyphs mut&.clear();
+            if text.shape(a, f, bytes[p.start..p.end], .{ .rtl = rtl }, glyphs mut&) == .err { panic("ui: out of memory") }
+            first := out*.glyphs.elems.len;
+            for g: in glyphs.elems {
+                placed := Placed{
+                    .glyph = g*.glyph, .font = p.font,
+                    .cluster = u32.truncate(u64.from(p.start)) + g*.cluster, .end = u32.truncate(u64.from(p.end)),
+                    .pen = pen, .dx = g*.x * k, .dy = g*.y * k, .advance = g*.advance * k, .rtl = rtl,
+                };
+                if out*.glyphs mut&.append(a, placed) == .err { panic("ui: out of memory") }
+                pen += placed.advance;
+            }
+            // where each cluster ends: where the next one in reading order
+            // starts (clusters only grow in reading order)
+            made := out*.glyphs.elems[first..];
+            m := made.len;
+            next := u32.truncate(u64.from(p.end));
+            cur := next;
+            for q: in 0..m {
+                g := made[q if rtl else m - 1 - q];
+                if g*.cluster != cur {
+                    next = cur;
+                    cur = g*.cluster;
+                }
+                g*.end = next;
+            }
+        }
+    }
+    out*.width = pen;
+};
+
+// A stretch of one bidi run drawn with one font.
+Part := struct {
+    start: usize,
+    end: usize,
+    font: u16,
+};
+
+// Cuts start..end where the font its graphemes come from changes.
+font_parts := proc(fb: *mut Fallbacks, font: *text.Font, bytes: *[]u8, start: usize, end: usize, out: *mut List(Part)) {
+    i := start;
+    while i < end {
+        next := std.unicode.grapheme_end(bytes, i);
+        if next > end or next <= i { next = end }
+        f := grapheme_font(fb, font, bytes[i..next]);
+        // spaces and signs stay with the font before them when it has them
+        // (not an emoji font's: its space is as wide as an emoji)
+        if f == 0 and out*.elems.len > 0 {
+            last := out*.elems[out*.elems.len - 1];
+            if last*.font > 0 and bytes[i]* < 0x80 and !is_alnum(bytes[i]*) and !fb*.fonts.elems[usize.from(last*.font) - 1]*.color {
+                (code:, _:) = decode_utf8(bytes, i);
+                if fb.has(usize.from(last*.font) - 1, code) { f = last*.font }
+            }
+        }
+        if out*.elems.len > 0 and out*.elems[out*.elems.len - 1]*.font == f {
+            out*.elems[out*.elems.len - 1]*.end = next;
+        } else if out.append(fb*.a, .{ .start = i, .end = next, .font = f }) == .err {
+            panic("ui: out of memory");
+        }
+        i = next;
+    }
+};
+
+is_alnum := proc(b: u8) -> bool {
+    return b >= '0' and b <= '9' or b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z';
+};
+
+// The font a grapheme comes from: 0 the face's own, 1 + i fallback i. An
+// emoji sequence wants a colour font even when the face's has its first
+// character (a digit of a keycap, a heart).
+grapheme_font := proc(fb: *mut Fallbacks, font: *text.Font, g: *[]u8) -> u16 {
+    (code:, n:) = decode_utf8(g, 0);
+    emoji := false;
+    i := n;
+    while i < g.len {
+        (c:, m:) = decode_utf8(g, i);
+        i += m;
+        if c == 0xfe0f or c == 0x20e3 or c == 0x200d or c >= 0x1f3fb and c <= 0x1f3ff or c >= 0xe0020 and c <= 0xe007f { emoji = true }
+    }
+    if code >= 0x1f1e6 and code <= 0x1f1ff { emoji = true }
+    if emoji and !text.has_color(font) {
+        if fb*.system and !fb*.looked { fb.look() }
+        if fb.search(code, .emoji)? => k: { return u16.truncate(u64.from(k)) + 1 }
+    }
+    if font.glyph_index(code) != 0 or ignorable(code) { return 0 }
+    k := fb.find(code)? orelse return 0;
+    return u16.truncate(u64.from(k)) + 1;
+};
+
+// How far from the line's left the caret before byte `at` is (a grapheme
+// boundary): the left of a left-to-right cluster, the right of a
+// right-to-left one; inside a ligature, a share of it.
+ShapedLine.x_at := proc(this: *Self, at: usize) -> f32 {
+    a := u32.truncate(u64.from(at));
+    best: ?Placed = null;
+    for g: in this*.glyphs.elems {
+        if g*.cluster <= a and a < g*.end {
+            // the cluster's first glyph in reading order
+            if best? => b: {
+                if g*.rtl and g*.pen > b.pen or !g*.rtl and g*.pen < b.pen { best = g* }
+            } else {
+                best = g*;
+            }
+        }
+    }
+    if best? => g: {
+        // the whole cluster's width, when several glyphs draw it
+        left := g.pen;
+        right := g.pen + g.advance;
+        for o: in this*.glyphs.elems {
+            if o*.cluster == g.cluster and o*.font == g.font {
+                if o*.pen < left { left = o*.pen }
+                if o*.pen + o*.advance > right { right = o*.pen + o*.advance }
+            }
+        }
+        share := f32.from(a - g.cluster) / f32.from(g.end - g.cluster);
+        if g.rtl { return right - (right - left) * share }
+        return left + (right - left) * share;
+    }
+    // the line's end: after its last character in reading order
+    last: ?Placed = null;
+    for g: in this*.glyphs.elems {
+        if last? => l: { if g*.cluster >= l.cluster { last = g* } } else { last = g* }
+    }
+    l := last? orelse return 0.0;
+    if l.rtl {
+        left := l.pen;
+        for o: in this*.glyphs.elems { if o*.cluster == l.cluster and o*.pen < left { left = o*.pen } }
+        return left;
+    }
+    right := l.pen + l.advance;
+    for o: in this*.glyphs.elems { if o*.cluster == l.cluster and o*.pen + o*.advance > right { right = o*.pen + o*.advance } }
+    return right;
+};
+
+// Where a line's caret before byte `at` is drawn, from its left.
+Face.x_at := proc(this: *Self, bytes: *[]u8, at: usize) -> f32 {
+    if this.shape(bytes)? => l: { return l.x_at(at) }
+    return this.measure(bytes[0..at]);
+};
+
+// A shaped glyph, drawn into the atlas the first time, in device pixels.
+Fonts.placed_glyph := proc(this: *mut Self, f: Font, p: *Placed, color: types.Color) -> GlyphImage {
+    face := this.get(f);
+    px := face*.px * this*.scale;
+    if p*.font == 0 {
+        font := face.outline()? orelse return empty_glyph(0.0, 0.0);
+        return this.drawn(font&, face*.id, p*.glyph, px, 0.0, face*.color, color);
+    }
+    fb := face*.fallbacks? orelse return empty_glyph(0.0, 0.0);
+    i := usize.from(p*.font) - 1;
+    one := fb*.fonts.elems[i];
+    font := one*.font? orelse return empty_glyph(0.0, 0.0);
+    return this.drawn(font&, FALLBACK_ID + u32.truncate(u64.from(i)), p*.glyph, px, 0.0, one*.color, color);
 };

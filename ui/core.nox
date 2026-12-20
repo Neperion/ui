@@ -2428,6 +2428,7 @@ Ui.cmd := proc(this: *mut Self, c: Cmd) {
             .text => t: do {
                 tt := t;
                 tt.x = t.x * k;
+                tt.line_x = t.line_x * k;
                 tt.baseline = t.baseline * k;
                 out = .{ .text = tt };
             }
@@ -2618,6 +2619,7 @@ draw_paints := proc(this: *mut Ui, index: u32, over: bool) {
             .text => t: do {
                 tt := t;
                 tt.x += ox;
+                tt.line_x += ox;
                 tt.baseline += oy;
                 this.cmd(.{ .text = tt });
             }
@@ -2665,13 +2667,15 @@ text_cmds := proc(this: *mut Ui, run: TextRun, font: *fonts_mod.Face, x: f32, ba
         at := usize.from(m*.at);
         if at > from and at < end {
             this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline,
-                .start = run.start + u32.from(from), .len = u32.from(at - from), .font = run.font, .color = color } });
+                .start = run.start + u32.from(from), .len = u32.from(at - from), .font = run.font, .color = color,
+                .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
             from = at;
         }
         if at <= from { color = m*.color }
     }
     if end > from {
         this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline,
-            .start = run.start + u32.from(from), .len = u32.from(end - from), .font = run.font, .color = color } });
+            .start = run.start + u32.from(from), .len = u32.from(end - from), .font = run.font, .color = color,
+            .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
     }
 };

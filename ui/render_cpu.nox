@@ -367,9 +367,27 @@ path_piece := proc(t: Target, clip: Area, pts: *[][2]f32, first: usize, n: usize
 draw_text := proc(t: Target, clip: Area, fonts: *mut Fonts, text: *[]u8, tc: TextCmd) {
     if tc.color.a == 0 { return }
     bytes := text[usize.from(tc.start)..usize.from(tc.start + tc.len)];
-    pen := tc.x;
     base := snap(tc.baseline);
-    width := usize.from(t.width);
+    line := bytes;
+    line_x := tc.x;
+    from: u32 = 0;
+    if tc.line_len > 0 {
+        line = text[usize.from(tc.line_start)..usize.from(tc.line_start + tc.line_len)];
+        line_x = tc.line_x;
+        from = tc.start - tc.line_start;
+    }
+    if fonts.get(tc.font).shape(line)? => l: {
+        // the line's glyphs that draw these bytes
+        for p: in l*.glyphs.elems {
+            if p*.cluster < from or p*.cluster >= from + tc.len { continue }
+            g := fonts.placed_glyph(tc.font, p, tc.color);
+            gx := snap(line_x + (p*.pen + p*.dx) * fonts*.scale) + g.left;
+            gy := base - snap(p*.dy * fonts*.scale) + g.top;
+            blit(t, clip, g, gx, gy, tc.color);
+        }
+        return;
+    }
+    pen := tc.x;
     prev: u32 = 0;
     i: usize = 0;
     while i < bytes.len {
@@ -381,34 +399,40 @@ draw_text := proc(t: Target, clip: Area, fonts: *mut Fonts, text: *[]u8, tc: Tex
         gx := snap(pen) + g.left;
         gy := base + g.top;
         pen += g.advance;
-        if g.w == 0 { continue }
-        gw := i32.from(g.w);
-        gh := i32.from(g.h);
-        area := Area{ .x0 = gx, .y0 = gy, .x1 = gx + gw, .y1 = gy + gh }.cut(clip);
-        if area.x0 >= area.x1 or area.y0 >= area.y1 { continue }
-        if g.color {
-            // its own colours, as opaque as the text
-            k := f32.from(tc.color.a) / 255.0;
-            for y: in area.y0..area.y1 {
-                src := usize.from(y - gy) * g.stride;
-                row := usize.from(y) * width;
-                for x: in area.x0..area.x1 {
-                    at := src + usize.from(x - gx) * 4;
-                    o := g.pixels[at + 3]*;
-                    if o > 0 {
-                        blend(t.pixels[row + usize.from(x)], .{ .r = g.pixels[at]*, .g = g.pixels[at + 1]*, .b = g.pixels[at + 2]* }, f32.from(o) / 255.0 * k);
-                    }
-                }
-            }
-            continue;
-        }
+        blit(t, clip, g, gx, gy, tc.color);
+    }
+};
+
+// A glyph's picture with its top left at (gx, gy).
+blit := proc(t: Target, clip: Area, g: fonts_mod.GlyphImage, gx: i32, gy: i32, color: Color) {
+    if g.w == 0 { return }
+    width := usize.from(t.width);
+    gw := i32.from(g.w);
+    gh := i32.from(g.h);
+    area := Area{ .x0 = gx, .y0 = gy, .x1 = gx + gw, .y1 = gy + gh }.cut(clip);
+    if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
+    if g.color {
+        // its own colours, as opaque as the text
+        k := f32.from(color.a) / 255.0;
         for y: in area.y0..area.y1 {
             src := usize.from(y - gy) * g.stride;
             row := usize.from(y) * width;
             for x: in area.x0..area.x1 {
-                cov := g.pixels[src + usize.from(x - gx)]*;
-                if cov > 0 { blend(t.pixels[row + usize.from(x)], tc.color, f32.from(cov) / 255.0) }
+                at := src + usize.from(x - gx) * 4;
+                o := g.pixels[at + 3]*;
+                if o > 0 {
+                    blend(t.pixels[row + usize.from(x)], .{ .r = g.pixels[at]*, .g = g.pixels[at + 1]*, .b = g.pixels[at + 2]* }, f32.from(o) / 255.0 * k);
+                }
             }
+        }
+        return;
+    }
+    for y: in area.y0..area.y1 {
+        src := usize.from(y - gy) * g.stride;
+        row := usize.from(y) * width;
+        for x: in area.x0..area.x1 {
+            cov := g.pixels[src + usize.from(x - gx)]*;
+            if cov > 0 { blend(t.pixels[row + usize.from(x)], color, f32.from(cov) / 255.0) }
         }
     }
 };

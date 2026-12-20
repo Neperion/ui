@@ -229,6 +229,24 @@ main := proc() -> i32 {
     r.type_text("x"&);
     r.check(name*.text.eq("x"&), "a triple click selects the whole line"&);
 
+    // ---- right to left: a click at the left of a Hebrew word is after its
+    // last letter, one at its right before its first
+    hebrew := std.fs.read_file(std.Stream.blocking(), a, "../media/tests/shapes/hebrew.ttf"&).ok orelse panic("hebrew.ttf");
+    defer a.free(hebrew);
+    if r*.u.fonts mut&.add_fallback(hebrew, 0, .hebrew) == .err { panic("add_fallback") }
+    name.clear();
+    _ = name.append(a, "שלום"&);
+    r.idle();
+    font = r*.u.fonts&.get(.regular);
+    r.click_at([field.x + 8.0 + 1.0, field.y + 10.0]);
+    r.type_text("X"&);
+    r.check(name*.text.eq("שלוםX"&), "a click at a Hebrew word's left: the caret after its last letter"&);
+    // (a right-to-left line: the X it ends with is drawn at its left)
+    w := font.measure("שלוםX"&);
+    r.click_at([field.x + 8.0 + w - 1.0, field.y + 10.0]);
+    r.type_text("Y"&);
+    r.check(name*.text.eq("YשלוםX"&), "at the line's right: before its first"&);
+
     // ---- undo and redo
     name.clear();
     r.idle();

@@ -132,6 +132,71 @@ main := proc() -> Result(Error, i32) {
         check(f32.from(u32.from(drawn_yellow > 60)), 1.0, "the emoji drawn in yellow"&);
     }
 
+    // shaped text: Arabic letters joined by the font's rules, right to left
+    // (media's cut-down Noto fonts; glyphs as HarfBuzz gives them)
+    {
+        f := ui.Fonts.builtin(a);
+        defer f mut&.drop();
+        f.fallbacks*.system = false;
+        arabic := try std.fs.read_file(s, a, "../media/tests/shapes/arabic.ttf"&);
+        defer a.free(arabic);
+        hebrew := try std.fs.read_file(s, a, "../media/tests/shapes/hebrew.ttf"&);
+        defer a.free(hebrew);
+        if f mut&.add_fallback(arabic, 0, .arabic) == .err { panic("add_fallback arabic") }
+        if f mut&.add_fallback(hebrew, 0, .hebrew) == .err { panic("add_fallback hebrew") }
+        devanagari := try std.fs.read_file(s, a, "../media/tests/shapes/devanagari.ttf"&);
+        defer a.free(devanagari);
+        if f mut&.add_fallback(devanagari, 0, .indic) == .err { panic("add_fallback devanagari") }
+        face := f&.get(.regular);
+        salam := "سلام عليكم"&;
+        l := face.shape(salam)? orelse panic("Arabic not shaped");
+        want: [10]u32 = [83, 70, 108, 78, 56, 145, 82, 170, 79, 48];
+        check(f32.from(l*.glyphs.elems.len), 10.0, "سلام عليكم: 10 glyphs"&);
+        same: u32 = 0;
+        for g: in l*.glyphs.elems, w: in want { if g*.glyph == w and g*.font == 1 { same += 1 } }
+        check(f32.from(same), 10.0, "HarfBuzz's glyphs, from the Arabic fallback (the space too)"&);
+        width := 4075.0 * 14.0 / 1000.0;
+        check(l*.width, width, "its width: HarfBuzz's advances"&);
+        check(face.measure(salam), width, "measured so"&);
+        check(face.x_at(salam, 0), width, "a right-to-left line starts at its right"&);
+        check(face.x_at(salam, salam.len), 0.0, "and ends at its left"&);
+        // Devanagari: a conjunct, and the vowel sign drawn before the letters it follows
+        kshatriya := "क्षत्रिय"&;
+        k := face.shape(kshatriya)? orelse panic("Devanagari not shaped");
+        kwant: [4]u32 = [142, 518, 226, 44];
+        kclusters: [4]u32 = [0, 9, 9, 21];
+        check(f32.from(k*.glyphs.elems.len), 4.0, "क्षत्रिय: 4 glyphs"&);
+        ksame: u32 = 0;
+        for g: in k*.glyphs.elems, w: in kwant, c: in kclusters { if g*.glyph == w and g*.font == 3 and g*.cluster == c { ksame += 1 } }
+        check(f32.from(ksame), 4.0, "HarfBuzz's glyphs and clusters, from the Devanagari fallback"&);
+        check(k*.width, 2103.0 * 14.0 / 1000.0, "its width: HarfBuzz's advances"&);
+        mixed := "ab שלום"&;
+        m := face.shape(mixed)? orelse panic("Hebrew not shaped");
+        lead := face.measure("ab "&);
+        check(m*.glyphs.elems[3]*.pen, lead, "ab, then the Hebrew word"&);
+        check(f32.from(m*.glyphs.elems[3]*.cluster), 9.0, "its last letter drawn first"&);
+        check(face.x_at(mixed, 3), m*.width, "the caret before ש: the line's right end"&);
+        check(face.x_at(mixed, mixed.len), lead, "after ם: where the word's left is"&);
+        check(face.x_at(mixed, 1), face.measure("a"&), "inside ab as before"&);
+
+        // drawn: joined letters, a change of colour inside a word keeps them joined
+        v := ui.Ui.new(a, ui.Theme.dark());
+        defer v mut&.drop();
+        q := v mut&;
+        q*.fonts mut&.drop();
+        q*.fonts = f;
+        f = ui.Fonts.builtin(a);
+        q.begin([120, 30], none&[..]);
+        q.label(salam*);
+        list3 := q.end();
+        out3 := try a.alloc(u32, 120 * 30);
+        defer a.free(out3);
+        ui.render(list3, q*.fonts mut&, out3, 120, 30);
+        lit3: u32 = 0;
+        for px: in out3 { if px* & 0xff > 0x80 { lit3 += 1 } }
+        check(f32.from(u32.from(lit3 > 60)), 1.0, "سلام عليكم drawn"&);
+    }
+
     // the system's fallback fonts (Linux with WenQuanYi Zen Hei: CJK)
     wqy := "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"&;
     if std.fs.exists(s, wqy) {
