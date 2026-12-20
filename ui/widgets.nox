@@ -307,7 +307,7 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
 
 // A text field (as `text_field`) in face `face`.
 Ui.text_field_font := proc(this: *mut Self, name: *str, s: *mut String, face: Font) -> bool {
-    (entered:, element:) = this.text_field_element(name, s, face);
+    (entered:, _) = this.text_field_element(name, s, face);
     return entered;
 };
 
