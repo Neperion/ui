@@ -375,7 +375,7 @@ draw_text := proc(t: Target, clip: Area, fonts: *mut Fonts, text: *[]u8, tc: Tex
     while i < bytes.len {
         (code:, n:) = fonts_mod.decode_utf8(bytes, i);
         i += n;
-        g := fonts.glyph(tc.font, prev, code);
+        g := fonts.glyph(tc.font, prev, code, tc.color);
         prev = code;
         pen += g.kern;
         gx := snap(pen) + g.left;
@@ -386,6 +386,22 @@ draw_text := proc(t: Target, clip: Area, fonts: *mut Fonts, text: *[]u8, tc: Tex
         gh := i32.from(g.h);
         area := Area{ .x0 = gx, .y0 = gy, .x1 = gx + gw, .y1 = gy + gh }.cut(clip);
         if area.x0 >= area.x1 or area.y0 >= area.y1 { continue }
+        if g.color {
+            // its own colours, as opaque as the text
+            k := f32.from(tc.color.a) / 255.0;
+            for y: in area.y0..area.y1 {
+                src := usize.from(y - gy) * g.stride;
+                row := usize.from(y) * width;
+                for x: in area.x0..area.x1 {
+                    at := src + usize.from(x - gx) * 4;
+                    o := g.pixels[at + 3]*;
+                    if o > 0 {
+                        blend(t.pixels[row + usize.from(x)], .{ .r = g.pixels[at]*, .g = g.pixels[at + 1]*, .b = g.pixels[at + 2]* }, f32.from(o) / 255.0 * k);
+                    }
+                }
+            }
+            continue;
+        }
         for y: in area.y0..area.y1 {
             src := usize.from(y - gy) * g.stride;
             row := usize.from(y) * width;

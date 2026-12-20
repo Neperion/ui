@@ -150,6 +150,7 @@ main := proc() -> i32 {
             return 1;
         }
     }
+    pages.page_fonts(app.u mut&);
     app.u mut&.use_window(app.win mut&);     // clipboard, pointer, input methods (app is static: it stays put)
     app.u.scale = app.win&.scale();     // a high-DPI screen: 1.5, 2 (its `.scale` events change it)
     app.p.drawn_by = "the GPU"&;

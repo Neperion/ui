@@ -11,6 +11,7 @@ struct View {
 @group(0) @binding(1) var glyphs: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read> points: array<vec2f>;
 @group(0) @binding(3) var bilinear: sampler;
+@group(0) @binding(4) var colors: texture_2d<f32>;    // colour glyphs, not premultiplied
 @group(1) @binding(0) var picture: texture_2d<f32>;    // premultiplied
 
 // kind's low byte; its other bits are flags
@@ -18,6 +19,7 @@ const BOX: u32 = 0u;
 const GLYPH: u32 = 1u;
 const PATH: u32 = 2u;
 const IMAGE: u32 = 3u;
+const COLOR_GLYPH: u32 = 4u;
 const GRADIENT: u32 = 0x100u;      // a box: fill to fill2, top to bottom
 const ACROSS: u32 = 0x200u;        // the gradient goes left to right
 const FILLED: u32 = 0x400u;        // a path: its inside is filled too
@@ -213,6 +215,17 @@ fn fragment(in: Out) -> @location(0) vec4f {
     if kind == GLYPH {
         let texel = vec2i(in.uv.xy + floor(pos - in.rect.xy));
         return paint(in.fill, textureLoad(glyphs, texel, 0).r);
+    }
+    if kind == COLOR_GLYPH {
+        // its own colours, as opaque as the text
+        let texel = vec2i(in.uv.xy + floor(pos - in.rect.xy));
+        let c = textureLoad(colors, texel, 0);
+        var rgb = c.rgb;
+        if view.srgb > 0.5 {
+            rgb = linear(rgb);
+        }
+        let a = c.a * in.fill.a;
+        return vec4f(rgb * a, a);
     }
     if kind == PATH {
         return draw_path(in, pos);

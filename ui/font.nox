@@ -13,6 +13,12 @@
 //
 // Sizes are layout pixels; glyphs are drawn `scale` times bigger (a high
 // DPI screen), so measuring and drawing agree at any scale.
+//
+// A character the font hasn't (Chinese, Japanese, Korean, emoji, Arabic...)
+// comes from a fallback font: the system's (found by name the first time a
+// character is missing, read the first time one is wanted), then any the
+// program adds (`add_fallback`, as a page must: it has no system fonts).
+// Emoji and other colour glyphs are drawn in colour (`GlyphImage.color`).
 std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");
@@ -23,6 +29,7 @@ Font := types.Font;
 export {
     Face,
     Fonts,
+    Fallbacks,
     GlyphImage,
     BitmapFont,
     BitmapGlyph,
@@ -89,6 +96,8 @@ Face := struct {
     line_height: f32,
     ascent: f32,
     descent: f32,
+    color: bool = false,                // its font has colour glyphs
+    fallbacks: ?*mut Fallbacks = null,  // for characters its font hasn't
 };
 
 Face.new := proc(font: text.Font, px: f32, id: u32) -> Self {
@@ -100,6 +109,7 @@ Face.new := proc(font: text.Font, px: f32, id: u32) -> Self {
         .line_height = f32.from(u32.from(m.line_height + 0.5)),
         .ascent = m.ascent,
         .descent = m.descent,
+        .color = text.has_color(font&),
     };
 };
 
@@ -119,7 +129,35 @@ Face.bitmap := proc(b: *BitmapFont, px: f32, id: u32) -> Self {
 // How wide a line of text is, in layout pixels (kerning included).
 Face.measure := proc(this: *Self, bytes: *[]u8) -> f32 {
     switch this*.source {
-        .outline => font: do { return text.width(font&, this*.px, bytes) }
+        .outline => font: do {
+            fb := this*.fallbacks? orelse return text.width(font&, this*.px, bytes);
+            // as text.width, with the characters the font hasn't from fallbacks
+            total: f32 = 0.0;
+            other: f32 = 0.0;           // pixels from other fonts
+            prev: u32 = 0;
+            i: usize = 0;
+            while i < bytes.len {
+                (code:, n:) = decode_utf8(bytes, i);
+                i += n;
+                g := font&.glyph_index(code);
+                if g == 0 {
+                    if ignorable(code) {
+                        prev = 0;
+                        continue;
+                    }
+                    if fb.find(code)? => k: {
+                        f := fb*.fonts.elems[k]*.font? orelse panic("ui: a fallback font that was not read");
+                        other += f&.advance(f&.glyph_index(code)) * f&.scale(this*.px);
+                        prev = 0;
+                        continue;
+                    }
+                }
+                if prev != 0 { total += font&.kerning(prev, g) }
+                total += font&.advance(g);
+                prev = g;
+            }
+            return total * font&.scale(this*.px) + other;
+        }
         .bitmap => b: do {
             k := this*.px / b*.px;
             w: f32 = 0.0;
@@ -145,6 +183,7 @@ GlyphImage := struct {
     top: i32,
     advance: f32,
     kern: f32,              // added before it, after the character before
+    color: bool = false,    // 4 bytes a pixel (red, green, blue, opacity; not premultiplied), not coverage
 };
 
 // The fonts a Ui measures with and a renderer draws with.
@@ -156,6 +195,7 @@ Fonts := struct {
     a: Allocator,
     scale: f32 = 1.0,       // device pixels a layout pixel: glyphs are drawn this much bigger
     serial: u64,            // tells these fonts from others' (`key`)
+    fallbacks: *mut Fallbacks,
 };
 
 ATLAS_SIZE: u32 = 1024;
@@ -168,14 +208,22 @@ Fonts.builtin := proc(a: Allocator) -> Self {
     b := text.Font.parse(INTER_SEMIBOLD&).ok orelse panic("ui: the built-in font doesn't read");
     atlas := text.Atlas.new(a, ATLAS_SIZE, ATLAS_SIZE).ok orelse panic("ui: out of memory");
     serials += 1;
-    return .{ .regular = Face.new(r, BUILTIN_PX, 0), .bold = Face.new(b, BUILTIN_PX, 1), .atlas = atlas, .a = a, .serial = serials };
+    fb := Fallbacks.new(a);
+    return .{ .regular = Face.new(r, BUILTIN_PX, 0).with(fb), .bold = Face.new(b, BUILTIN_PX, 1).with(fb), .atlas = atlas, .a = a, .serial = serials, .fallbacks = fb };
+};
+
+Face.with := proc(this: Self, fallbacks: *mut Fallbacks) -> Self {
+    f := this;
+    f.fallbacks = fallbacks;
+    return f;
 };
 
 // Picture fonts for the widgets (kept as long as the Fonts), at `px` pixels.
 Fonts.bitmap := proc(a: Allocator, regular: *BitmapFont, bold: *BitmapFont, px: f32) -> Result(text.TextError, Self) {
     atlas := try text.Atlas.new(a, ATLAS_SIZE, ATLAS_SIZE);
     serials += 1;
-    return Self{ .regular = Face.bitmap(regular, px, 0), .bold = Face.bitmap(bold, px, 1), .atlas = atlas, .a = a, .serial = serials };
+    fb := Fallbacks.new(a);
+    return Self{ .regular = Face.bitmap(regular, px, 0), .bold = Face.bitmap(bold, px, 1), .atlas = atlas, .a = a, .serial = serials, .fallbacks = fb };
 };
 
 // One more font (the bytes kept as long as the Fonts), at `px` pixels.
@@ -195,6 +243,7 @@ Fonts.add_face := proc(this: *mut Self, face: Face) -> Result(text.TextError, Fo
     if n >= 0xfff0 { return .out_of_memory }
     f := face;
     f.id = u32.truncate(u64.from(n)) + 2;
+    if f.fallbacks == null { f.fallbacks = this*.fallbacks }
     if this*.more mut&.append(this*.a, f) == .err { return .out_of_memory }
     return Font{ .face = u16.truncate(u64.from(n)) };
 };
@@ -205,13 +254,35 @@ Fonts.load := proc(a: Allocator, regular: *[]u8, bold: *[]u8, px: f32) -> Result
     b := try text.Font.parse(bold);
     atlas := try text.Atlas.new(a, ATLAS_SIZE, ATLAS_SIZE);
     serials += 1;
-    return Self{ .regular = Face.new(r, px, 0), .bold = Face.new(b, px, 1), .atlas = atlas, .a = a, .serial = serials };
+    fb := Fallbacks.new(a);
+    return Self{ .regular = Face.new(r, px, 0).with(fb), .bold = Face.new(b, px, 1).with(fb), .atlas = atlas, .a = a, .serial = serials, .fallbacks = fb };
 };
 
 Fonts.drop := proc(this: *mut Self) {
     this*.atlas mut&.drop(this*.a);
     this*.more mut&.drop(this*.a);
+    this*.fallbacks.drop();
+    this*.a.destroy(this*.fallbacks);
     this* = undefined;
+};
+
+// One more fallback font (the bytes kept as long as the Fonts; `index`: the
+// font's in a collection), tried before the system's for `kind`'s
+// characters and after them for others'.
+Fonts.add_fallback := proc(this: *mut Self, bytes: *[]u8, index: u32 = 0, kind: text.FontKind = .any) -> Result(text.TextError) {
+    f := try text.Font.parse_index(bytes, index);
+    fb := this*.fallbacks;
+    if fb*.fonts mut&.insert(fb*.a, fb*.given, .{ .path = std.mem.empty(u8), .index = index, .kind = kind, .bytes = bytes, .font = f, .tried = true, .color = text.has_color(f&) }) == .err {
+        return .out_of_memory;
+    }
+    fb*.given += 1;
+    fb*.found mut&.clear();
+    // the fallbacks' numbers moved: glyphs drawn with them go
+    this*.atlas mut&.clear();
+    if fb*.color_atlas.width > 0 { fb*.color_atlas mut&.clear() }
+    serials += 1;
+    this*.serial = serials;
+    return .ok;
 };
 
 Fonts.get := proc(this: *Self, f: Font) -> *Face {
@@ -235,28 +306,69 @@ Fonts.key := proc(this: *Self, f: Font) -> u64 {
 // A character's glyph, drawn into the atlas the first time, in device
 // pixels. `prev` is the character before it on the line (0 at the start),
 // for kerning.
-Fonts.glyph := proc(this: *mut Self, f: Font, prev: u32, code: u32) -> GlyphImage {
+// `color` is the text's, for colour glyphs that take it.
+Fonts.glyph := proc(this: *mut Self, f: Font, prev: u32, code: u32, color: types.Color = .{ .r = 0, .g = 0, .b = 0 }) -> GlyphImage {
     face := this.get(f);
     switch face*.source {
-        .outline => font: do { return this.outline_glyph(face, font&, prev, code) }
+        .outline => font: do { return this.outline_glyph(face, font&, prev, code, color) }
         .bitmap => b: do { return this.bitmap_glyph(face, b, code) }
     }
 };
 
-Fonts.outline_glyph := proc(this: *mut Self, face: *Face, font: *text.Font, prev: u32, code: u32) -> GlyphImage {
+Fonts.outline_glyph := proc(this: *mut Self, face: *Face, font: *text.Font, prev: u32, code: u32, color: types.Color) -> GlyphImage {
     gid := font.glyph_index(code);
     px := face*.px * this*.scale;
+    if gid == 0 {
+        if ignorable(code) { return empty_glyph(0.0, 0.0) }
+        if face*.fallbacks? => fb: {
+            if fb.find(code)? => i: {
+                one := fb*.fonts.elems[i];
+                f := one*.font? orelse panic("ui: a fallback font that was not read");
+                return this.drawn(f&, FALLBACK_ID + u32.truncate(u64.from(i)), f&.glyph_index(code), px, 0.0, one*.color, color);
+            }
+        }
+    }
     k := font.scale(px);
     kern := font.kerning(font.glyph_index(prev), gid) * k if prev != 0 else 0.0;
-    advance := font.advance(gid) * k;
+    return this.drawn(font, face*.id, gid, px, kern, face*.color, color);
+};
+
+FALLBACK_ID: u32 = 0xf00;       // atlas ids of fallback fonts: this + their number
+
+empty_glyph := proc(advance: f32, kern: f32) -> GlyphImage {
+    return .{ .pixels = std.mem.empty(u8), .stride = 0, .w = 0, .h = 0, .left = 0, .top = 0, .advance = advance, .kern = kern };
+};
+
+// Glyph `gid` of `font` at `px` device pixels, from the atlas (the colour
+// atlas when the font has colour glyphs and this one has a colour form).
+Fonts.drawn := proc(this: *mut Self, font: *text.Font, id: u32, gid: u32, px: f32, kern: f32, colored: bool, color: types.Color) -> GlyphImage {
+    advance := font.advance(gid) * font.scale(px);
+    if colored {
+        fg: [4]u8 = [color.r, color.g, color.b, 255];
+        colors := this*.fallbacks.colors();
+        got := colors.glyph(this*.a, font, id, gid, px, fg);
+        if got == .err {
+            colors.clear();
+            got = colors.glyph(this*.a, font, id, gid, px, fg);
+        }
+        if got == .ok and got.ok != null {
+            e := got.ok?;
+            if e.w == 0 { return empty_glyph(advance, kern) }
+            at := (usize.from(e.y) * usize.from(colors*.width) + usize.from(e.x)) * 4;
+            return .{
+                .pixels = colors*.pixels[at..], .stride = usize.from(colors*.width) * 4, .w = u32.from(e.w), .h = u32.from(e.h),
+                .left = i32.from(e.left), .top = i32.from(e.top), .advance = advance, .kern = kern, .color = true,
+            };
+        }
+    }
     atlas := this*.atlas mut&;
-    got := atlas.glyph(this*.a, font, face*.id, gid, px);
+    got := atlas.glyph(this*.a, font, id, gid, px);
     if got == .err {
         // full: start again (glyphs on screen come back as they are drawn)
         atlas.clear();
-        got = atlas.glyph(this*.a, font, face*.id, gid, px);
+        got = atlas.glyph(this*.a, font, id, gid, px);
     }
-    e := got.ok orelse return GlyphImage{ .pixels = std.mem.empty(u8), .stride = 0, .w = 0, .h = 0, .left = 0, .top = 0, .advance = advance, .kern = kern };
+    e := got.ok orelse return empty_glyph(advance, kern);
     at := usize.from(e.y) * usize.from(atlas*.width) + usize.from(e.x);
     return .{
         .pixels = atlas*.pixels[at..], .stride = usize.from(atlas*.width), .w = u32.from(e.w), .h = u32.from(e.h),
@@ -351,4 +463,140 @@ put_scaled := proc(a: Allocator, atlas: *mut text.Atlas, key: u64, b: *BitmapFon
     atlas*.changed = true;
     if atlas*.glyphs mut&.put(a, key, e) == .err { return null }
     return e;
+};
+
+// ------------------------------------------------------------ fallback fonts
+
+// The fonts tried for characters a face's font hasn't: the program's own
+// (`Fonts.add_fallback`), then the system's (`system`: found the first
+// time a character is missing). A font is read the first time a character
+// may be in it.
+Fallbacks := struct {
+    a: Allocator,
+    fonts: List(Fallback) = .{ },
+    given: usize = 0,                   // the program's, first in `fonts`
+    found: HashMap(u32, u16) = .{ },    // a character: its font's number + 1; 0: none has it
+    system: bool = true,                // look for the system's fonts (false: only the program's)
+    looked: bool = false,               // looked for them
+    color_atlas: text.ColorAtlas,       // width 0 until a colour glyph is drawn
+};
+
+Fallback := struct {
+    path: *mut []u8,        // empty: given as bytes
+    index: u32,
+    kind: text.FontKind,
+    bytes: *[]u8,           // read from `path` when first wanted
+    font: ?text.Font = null,
+    tried: bool = false,    // read (or failed to)
+    color: bool = false,
+};
+
+Fallbacks.new := proc(a: Allocator) -> *mut Self {
+    fb := a.create(Self).ok orelse panic("ui: out of memory");
+    fb* = .{ .a = a, .color_atlas = .{ .width = 0, .height = 0, .pixels = std.mem.empty(u8) } };
+    return fb;
+};
+
+Fallbacks.drop := proc(this: *mut Self) {
+    a := this*.a;
+    for f: in this*.fonts.elems {
+        if f*.path.len > 0 {
+            a.free(f*.path);
+            if f*.bytes.len > 0 { a.free(f*.bytes) }
+        }
+    }
+    this*.fonts mut&.drop(a);
+    this*.found mut&.drop(a);
+    if this*.color_atlas.width > 0 { this*.color_atlas mut&.drop(a) }
+    this* = undefined;
+};
+
+// The colour glyphs' atlas, made when first wanted.
+Fallbacks.colors := proc(this: *mut Self) -> *mut text.ColorAtlas {
+    if this*.color_atlas.width == 0 {
+        this*.color_atlas = text.ColorAtlas.new(this*.a, ATLAS_SIZE, ATLAS_SIZE).ok orelse panic("ui: out of memory");
+    }
+    return this*.color_atlas mut&;
+};
+
+// The number of the fallback font that has character `code`, or null.
+Fallbacks.find := proc(this: *mut Self, code: u32) -> ?usize {
+    if this*.found&.get(code)? => k: {
+        if k == 0 { return null }
+        return usize.from(k) - 1;
+    }
+    if this*.system and !this*.looked { this.look() }
+    want := text.font_for(code);
+    got := this.search(code, want);
+    if got == null and (want == .japanese or want == .korean) { got = this.search(code, .cjk) }
+    if got == null {
+        // fonts already read, then the ones for many scripts
+        for f: in this*.fonts.elems, i: usize in 0.. {
+            if f*.font? => font: { if font&.glyph_index(code) != 0 { got = i; break } }
+        }
+    }
+    if got == null {
+        for f: in this*.fonts.elems, i: usize in 0.. {
+            if f*.kind != .any and f*.kind != .symbols { continue }
+            if this.has(i, code) { got = i; break }
+        }
+    }
+    v: u16 = 0;
+    if got? => i: { v = u16.truncate(u64.from(i)) + 1 }
+    _ = this*.found mut&.put(this*.a, code, v);
+    return got;
+};
+
+Fallbacks.search := proc(this: *mut Self, code: u32, kind: text.FontKind) -> ?usize {
+    for f: in this*.fonts.elems, i: usize in 0.. {
+        if f*.kind == kind and this.has(i, code) { return i }
+    }
+    return null;
+};
+
+// Whether fallback `i` has character `code` (read now if it wasn't).
+Fallbacks.has := proc(this: *mut Self, i: usize, code: u32) -> bool {
+    if i >= 0xff { return false }       // the atlas numbers no more
+    f := this*.fonts.elems[i];
+    if !f*.tried {
+        f*.tried = true;
+        if builtin.target.arch != .wasm32 {
+            s := std.Stream.blocking();
+            read := std.fs.read_file(s, this*.a, f*.path);
+            if read == .ok {
+                f*.bytes = read.ok;
+                parsed := text.Font.parse_index(f*.bytes, f*.index);
+                if parsed == .ok {
+                    font := parsed.ok;
+                    f*.font = font;
+                    f*.color = text.has_color(font&);
+                }
+            }
+        }
+    }
+    font := f*.font? orelse return false;
+    return font&.glyph_index(code) != 0;
+};
+
+// Finds the system's fallback fonts (once).
+Fallbacks.look := proc(this: *mut Self) {
+    this*.looked = true;
+    if builtin.target.arch != .wasm32 {     // (a page has no system fonts)
+        s := std.Stream.blocking();
+        system := text.system_fonts(s, this*.a).ok orelse return;
+        for f: in system.list.elems {
+            if this*.fonts mut&.append(this*.a, .{ .path = f*.path, .index = f*.index, .kind = f*.kind, .bytes = std.mem.empty(u8) }) == .err {
+                this*.a.free(f*.path);
+            }
+        }
+        system.list mut&.drop(this*.a);
+    }
+};
+
+// Characters drawn as nothing when the font hasn't them (joiners, marks
+// of direction, variation selectors...).
+ignorable := proc(code: u32) -> bool {
+    return code == 0x00ad or code == 0x034f or code >= 0x200b and code <= 0x200f or code >= 0x202a and code <= 0x202e
+        or code >= 0x2060 and code <= 0x206f or code >= 0xfe00 and code <= 0xfe0f or code == 0xfeff
+        or code >= 0x180b and code <= 0x180f or code >= 0xe0000 and code <= 0xe0fff;
 };

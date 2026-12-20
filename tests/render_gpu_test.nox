@@ -54,6 +54,24 @@ frame := proc(a: Allocator, u: *mut ui.Ui) -> ui.DrawList {
 
 // The drawing demo's third frame, the pointer over its chart in the
 // second, at `u`'s scale (the layout is W x H over it).
+// Text from fallback fonts: Greek from Go, emoji in colour, see-through too.
+text_frame := proc(u: *mut ui.Ui) -> ui.DrawList {
+    none: [0]media.Event = [];
+    for _ in 0..2 {
+        u.begin([W, H], none&[..]);
+        text_body(u);
+        _ = u.end();
+    }
+    u.begin([W, H], none&[..]);
+    text_body(u);
+    return u.end();
+};
+
+text_body := proc(u: *mut ui.Ui) {
+    u.label("Fallbacks: \u{3A9}mega, \u{1F600} and \u{2764}");
+    u.label_styled("Half seen \u{1F600}", .regular, ui.Color{ .r = 255, .g = 200, .b = 0, .a = 128 });
+};
+
 drawing_frame := proc(u: *mut ui.Ui, d: *mut drawing.Drawing) -> ui.DrawList {
     k := u*.scale;
     none: [0]media.Event = [];
@@ -219,6 +237,21 @@ run := proc() -> Result(Error, usize) {
         t mut&.set_fonts(ui.Fonts.load(a, regular, bold, 15.0).ok orelse panic("the Go fonts don't load"));
         defer t mut&.drop();
         off += try compare(a, s, g mut&, t mut&, frame(a, t mut&), "truetype"&, dir);
+    }
+
+    if !web {
+        // fallback fonts: Greek from Go, emoji in colour, at scale 1 and 2
+        go := try std.fs.read_file(s, a, "../media/tests/fonts/Go-Regular.ttf"&);
+        defer a.free(go);
+        emoji := try std.fs.read_file(s, a, "../media/tests/fonts/emoji-cbdt.ttf"&);
+        defer a.free(emoji);
+        e := ui.Ui.new(a, ui.Theme.dark());
+        defer e mut&.drop();
+        e.fonts.fallbacks*.system = false;
+        if e.fonts mut&.add_fallback(go) == .err or e.fonts mut&.add_fallback(emoji, 0, .emoji) == .err { panic("fallbacks") }
+        off += try compare(a, s, g mut&, e mut&, text_frame(e mut&), "fallbacks"&, dir);
+        e.scale = 2.0;
+        off += try compare(a, s, g mut&, e mut&, text_frame(e mut&), "fallbacks-2x"&, dir);
     }
 
     // the drawing demo: at scale 1; at scale 2 (the layout half the size);

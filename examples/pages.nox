@@ -3,6 +3,7 @@
 // (drawn on the processor) and examples/page_gpu.nox (drawn by the GPU).
 std := import("std.nox");
 using std.prelude;
+builtin := import("builtin");
 ui := import("../ui.nox");
 demo := import("demo.nox");
 tools := import("tools_demo.nox");
@@ -13,7 +14,19 @@ look_demo := import("look_demo.nox");
 
 export {
     Pages,
+    page_fonts,
 }
+
+// A page reads no system fonts: the few characters beyond Latin that the
+// demos show come with it (examples/fonts: bits of Noto Sans CJK and Noto
+// Color Emoji).
+PAGE_CJK := builtin.read_file("fonts/page-cjk.otf");
+PAGE_EMOJI := builtin.read_file("fonts/page-emoji.ttf");
+
+page_fonts := proc(u: *mut ui.Ui) {
+    _ = u*.fonts mut&.add_fallback(PAGE_CJK&, 0, .cjk);
+    _ = u*.fonts mut&.add_fallback(PAGE_EMOJI&, 0, .emoji);
+};
 
 TABS := ["Tools"&, "Settings"&, "Text"&, "Controls"&, "Drawing"&, "Layout"&];
 
