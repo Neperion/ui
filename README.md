@@ -197,6 +197,9 @@ if p.button_styled("Delete", danger_style) { ... }
 | `slider(name, *mut f32, lo, hi)` | true when it changed (dragged, or arrows with the focus) |
 | `text_field(name, *mut String)` | true when Enter is pressed in it |
 | `text_field_font(name, *mut String, Font)` | the same, in a face of its own |
+| `text_field_element(name, *mut String, Font)` | the same, and its element (for `color_text`) |
+| `label_element(f, Font, Color)` | a label's element (for `color_text`) |
+| `color_text(element, marks)` | colours an element's text: each `TextMark{ at, color }` from byte `at` on |
 | `row`, `column`, `layers`, `box`, `panel` | |
 | `scroll(name, box, body)` | |
 | `spacer()`, `separator()`, `scope(key, body)` | |

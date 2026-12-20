@@ -81,6 +81,41 @@ main := proc() -> i32 {
     check(e(fit).w, 64.0, "fit width: 30 + 4 + 20 + 2 x 5"&);
     check(e(fit).h, 22.0, "fit height: 16 + 2 x 3"&);
 
+    // a label coloured by marks: a text command for each colour
+    p.begin([800, 600], none&[..]);
+    red := ui.rgb(0xff0000);
+    green := ui.rgb(0x00ff00);
+    lab := p.label_element("abcdef", .regular, ui.rgb(0xffffff));
+    p.color_text(lab, [ui.TextMark{ .at = 2, .color = red }, ui.TextMark{ .at = 4, .color = green }]&[..]);
+    list := p.end();
+    xs: [3]f32 = undefined;
+    lens: [3]u32 = undefined;
+    colors: [3]ui.Color = undefined;
+    n: usize = 0;
+    for c: in list.cmds {
+        switch c* {
+            .text => t: do {
+                if n < 3 {
+                    xs[n] = t.x;
+                    lens[n] = t.len;
+                    colors[n] = t.color;
+                }
+                n += 1;
+            }
+            else { }
+        }
+    }
+    check(f32.from(n), 3.0, "three colours, three text commands"&);
+    if n == 3 {
+        font := p*.fonts&.get(.regular);
+        k := p*.scale;
+        check(xs[1] - xs[0], font.measure("ab"&) * k, "the second stretch after the first"&);
+        check(xs[2] - xs[0], font.measure("abcd"&) * k, "the third after both"&);
+        check(f32.from(lens[0] + lens[1] + lens[2]), 6.0, "all the text"&);
+        check(f32.from(colors[1].r) - f32.from(colors[2].r), 255.0, "red, then green"&);
+        check(f32.from(colors[0].b), 255.0, "white before the first mark"&);
+    }
+
     if failed > 0 {
         println(f"{failed} failed");
         return 1;

@@ -31,6 +31,7 @@ export {
     Deco,
     Clipboard,
     TextRun,
+    TextMark,
     NONE,
     hash_bytes,
     hash_u64,
@@ -46,7 +47,12 @@ TextRun := struct {
     color: Color = types.CLEAR,
     wrap: bool = false,         // break lines to fit the element's width
     dx: f32 = 0.0,              // shifted left or right (a text field scrolled)
+    marks: u32 = 0,             // its colour changes: the frame's marks from `marks`,
+    nmarks: u32 = 0,            // `nmarks` of them (`Ui.color_text`)
 };
+
+// Where an element's text changes colour: from byte `at` of it on, `color`.
+TextMark := struct { at: u32, color: Color };
 
 // A rectangle drawn with an element, placed against its final box:
 // x = box.x + fx * box.w + px, w = fw * box.w + pw (the same for y, h).
@@ -167,6 +173,7 @@ Ui := struct {
     elements: List(Element) = .{ },
     stack: List(u32) = .{ },            // the open elements, the root first
     text: List(u8) = .{ },
+    marks: List(TextMark) = .{ },       // the colour changes of the frame's text
     decos: List(Deco) = .{ },
     cmds: List(Cmd) = .{ },
     hits: List(Hit) = .{ },             // this frame's, in draw order
@@ -316,6 +323,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.elements mut&.clear();
     this*.stack mut&.clear();
     this*.text mut&.clear();
+    this*.marks mut&.clear();
     this*.decos mut&.clear();
     this*.cmds mut&.clear();
     this*.focusables mut&.clear();
@@ -620,6 +628,19 @@ Ui.set_text := proc(this: *mut Self, i: u32, start: u32, len: u32, font: Font, c
     e := this.element(i);
     e*.text = .{ .start = start, .len = len, .font = font, .color = color, .wrap = wrap };
     e*.has_text = true;
+};
+
+// Colours element `i`'s text by `marks` (in the order of their `at`): from
+// each mark's byte on, its colour; before the first, the text's own.
+// Syntax colouring, or a game's colour codes: a label with its codes
+// taken out and marks where they were, a text field's text with marks
+// where its codes are.
+Ui.color_text := proc(this: *mut Self, i: u32, marks: *[]TextMark) {
+    start := u32.from(this*.marks.elems.len);
+    oom(this*.marks mut&.extend(this*.a, marks));
+    e := this.element(i);
+    e*.text.marks = start;
+    e*.text.nmarks = u32.from(marks.len);
 };
 
 Ui.deco := proc(this: *mut Self, d: Deco) {
@@ -1182,14 +1203,36 @@ draw_text := proc(this: *mut Ui, e: *mut Element) {
     if !run.wrap {
         w := font.measure(text);
         x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - w) - run.dx;
-        this.cmd(.{ .text = .{ .x = x, .baseline = y + base_off, .start = run.start, .len = run.len, .font = run.font, .color = run.color } });
+        text_cmds(this, run, font, x, y + base_off, 0, text.len);
         return;
     }
     line_y := y;
     break_lines(font, text, inner_w, proc(s: usize, end: usize) {
         w := font.measure(text[s..end]);
         x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - w);
-        this.cmd(.{ .text = .{ .x = x, .baseline = line_y + base_off, .start = run.start + u32.from(s), .len = u32.from(end - s), .font = run.font, .color = run.color } });
+        text_cmds(this, run, font, x, line_y + base_off, s, end);
         line_y += lh;
     });
+};
+
+// Bytes `s` to `end` of a run's text from `x` on its baseline: a command
+// for each stretch of one colour (its marks').
+text_cmds := proc(this: *mut Ui, run: TextRun, font: *fonts_mod.Face, x: f32, baseline: f32, s: usize, end: usize) {
+    text := this.text_of(run);
+    marks := this*.marks.elems[usize.from(run.marks)..usize.from(run.marks + run.nmarks)];
+    color := run.color;
+    from := s;
+    for m: in marks {
+        at := usize.from(m*.at);
+        if at > from and at < end {
+            this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline,
+                .start = run.start + u32.from(from), .len = u32.from(at - from), .font = run.font, .color = color } });
+            from = at;
+        }
+        if at <= from { color = m*.color }
+    }
+    if end > from {
+        this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline,
+            .start = run.start + u32.from(from), .len = u32.from(end - from), .font = run.font, .color = color } });
+    }
 };

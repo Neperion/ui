@@ -128,6 +128,12 @@ Ui.label_styled := proc(this: *mut Self, f: Format, font: Font, color: Color) {
     _ = text_leaf(this, f, font, color, .{ }, false);
 };
 
+// A label (as `label_styled`) and its element, to colour its text by
+// `Ui.color_text`.
+Ui.label_element := proc(this: *mut Self, f: Format, font: Font, color: Color) -> u32 {
+    return text_leaf(this, f, font, color, .{ }, false);
+};
+
 // Quieter text: hints, captions.
 Ui.caption := proc(this: *mut Self, f: Format) {
     _ = text_leaf(this, f, .regular, this*.theme.text_dim, .{ }, false);
@@ -301,6 +307,14 @@ Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
 
 // A text field (as `text_field`) in face `face`.
 Ui.text_field_font := proc(this: *mut Self, name: *str, s: *mut String, face: Font) -> bool {
+    (entered:, element:) = this.text_field_element(name, s, face);
+    return entered;
+};
+
+// A text field (as `text_field_font`): whether Enter was pressed in it,
+// and its element, to colour its text (as it is after this frame's
+// typing) by `Ui.color_text`.
+Ui.text_field_element := proc(this: *mut Self, name: *str, s: *mut String, face: Font) -> (bool, u32) {
     t := this*.theme;
     id := this.id_of(name);
     m := this.recall(id);
@@ -450,7 +464,7 @@ Ui.text_field_font := proc(this: *mut Self, name: *str, s: *mut String, face: Fo
     } else if p.hover {
         e*.box.border_color = t.text_dim;
     }
-    return entered;
+    return (entered, i);
 };
 
 // Replaces the selection with `text`, one line: line breaks and tabs become
