@@ -39,12 +39,27 @@ def walk(o):
     for i in range(o.get_child_count()):
         c = o.get_child_at_index(i)
         if c: yield from walk(c)
-def find(role, name=None, root=None, prefix=False):
+def find_once(role, name, root, prefix):
     for o in walk(root or app):
         try:
             if o.get_role_name() == role and (name is None or o.get_name() == name or (prefix and o.get_name().startswith(name))): return o
         except Exception: pass
     return None
+def find(role, name=None, root=None, prefix=False, wait=3.0):
+    # (what a frame changes reaches the reader a frame later: look again for a while)
+    end = time.time() + wait
+    while True:
+        o = find_once(role, name, root, prefix)
+        if o is not None or time.time() > end: return o
+        pump(0.2)
+def dump(o, depth=0):
+    try:
+        print('  ' * depth + f'{o.get_role_name()} {o.get_name()!r} ({o.get_child_count()} children)')
+        for i in range(o.get_child_count()):
+            c = o.get_child_at_index(i)
+            if c: dump(c, depth + 1)
+    except Exception as ex:
+        print('  ' * depth + f'error: {ex}')
 def status():
     s = find('label', 'saves ', prefix=True)
     return s.get_name() if s else ''
@@ -64,7 +79,9 @@ frame = app.get_child_at_index(0)
 ok(frame.get_role_name() == 'frame' and frame.get_name() == 'ui access', 'its child is the frame "ui access"')
 ok(app.get_toolkit_name() == 'ui', 'the toolkit says ui')
 save = find('push button', 'Save')
-ok(save is not None, 'a push button named Save')
+if not ok(save is not None, 'a push button named Save'):
+    dump(app)
+    sys.exit(1)
 ok(save.get_description() != '', 'its tooltip is its description: ' + repr(save.get_description()))
 ok(has(save, Atspi.StateType.FOCUSABLE), 'it is focusable')
 act(save); settle()
@@ -149,7 +166,7 @@ save = find('push button', 'Save')
 e = save.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
 hit = frame.get_component_iface().get_accessible_at_point(e.x + e.width // 2, e.y + e.height // 2, Atspi.CoordType.SCREEN)
 ok(hit is not None and hit.get_name() == 'Save', 'the object at a point finds the button')
-ok(find('heading', 'Screen reader check') is not None, 'the heading is a heading')
+ok(find('heading', 'Screen reader check', wait=0) is not None, 'the heading is a heading')
 ok(any(e[0].startswith('object:property-change:accessible-name') for e in events), 'names that change are told')
 print('final status:', status())
 print('all passed' if fails == 0 else f'{fails} failed')
