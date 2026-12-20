@@ -49,6 +49,7 @@ export {
     Drag,
     Inspect,
     Seen,
+    Viewport,
     Interact,
     FILES_KIND,
     DRAG_START,
@@ -165,6 +166,7 @@ Element := struct {
     takes_focus: bool = false,  // focusable (`Ui.focusable`)
     info: u32 = NONE,           // what it is, for screen readers (`Ui.describe`): Ui.infos's
     drop_kind: u64 = 0,         // takes drops of this kind (`Ui.drop_target`; 0: none)
+    own_window: u8 = 0,         // a floating box drawn in a window of its own (`Ui.popup_windows`): 1 a pop-up, 2 a tooltip
     // the layout's results
     min_w: f32 = 0.0,
     min_h: f32 = 0.0,
@@ -433,6 +435,23 @@ Ui := struct {
     chosen: ?bool = null,               // this frame, a file dialog closed: with files (true) or none
     last_widget: u32 = NONE,            // the element of the widget described last (`Ui.widget`)
     inspect: Inspect = .{ },            // the inspector's (ui/inspect.nox)
+    // pop-ups in windows of their own (`popup_windows`)
+    popup_windows: bool = false,        // menus, lists and tooltips get windows of their own (`PopupWindows` opens them)
+    windows: List(Viewport) = .{ },     // this frame's: their draw lists' commands are after the window's
+    window_elems: List(u32) = .{ },
+    offset: [2]f32 = [0.0, 0.0],        // drawing one: its corner (layout pixels)
+    main_cmds: usize = 0,               // the window's own draw commands (the first ones)
+};
+
+// A floating box drawn in a window of its own (`Ui.popup_windows`): where
+// it is in the Ui's window (layout pixels; it may reach outside), and its
+// draw commands, from its own top left corner.
+Viewport := struct {
+    id: u64,
+    kind: u8,                   // 1 a pop-up (a menu, a list), 2 a tooltip
+    rect: Rect,
+    start: usize,               // its commands: `cmds[start..end]`
+    end: usize,
 };
 
 // What the inspector (ui/inspect.nox) keeps of the frame before: its
@@ -623,6 +642,8 @@ Ui.drop := proc(this: *mut Self) {
     this*.composition mut&.drop(a);
     this*.drag.label mut&.drop(a);
     this*.inspect.seen mut&.drop(a);
+    this*.windows mut&.drop(a);
+    this*.window_elems mut&.drop(a);
     this*.inspect.text mut&.drop(a);
     this*.lines mut&.drop(a);
     this*.jump mut&.drop(a);
@@ -892,6 +913,13 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 this*.drag.system = true;
             }
             .drag_left do { if this*.drag.system { this.drag_clear() } }
+            .dismissed do {
+                // a pop-up's window: a press landed away from it
+                if this*.popups.elems.len > 0 {
+                    this.close_popups(0);
+                    this*.popup_claimed = true;
+                }
+            }
             .drop => p: do {
                 input*.mouse = [p[0] / k, p[1] / k];
                 if !this*.drag.system { this.drag_clear() }
@@ -1147,7 +1175,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         if e.value*.seen + 1 < this*.frame and !e.value*.keep { oom(this*.gone mut&.append(this*.a, e.key*)) }
     }
     for id: in this*.gone.elems { _ = this*.memory mut&.remove(id*) }
-    return .{ .cmds = this*.cmds.elems, .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
+    return .{ .cmds = this*.cmds.elems[0..this*.main_cmds], .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
 };
 
 // Moves the focus to the widget nearest it in direction `dir`: of the boxes
@@ -2860,10 +2888,16 @@ place_floats := proc(this: *mut Ui, e: *mut Element) {
                 x += e*.x + f.fx * e*.w;
                 y += e*.y + f.fy * e*.h;
             }
-            if x + ch*.w > this*.size[0] { x = this*.size[0] - ch*.w }
-            if y + ch*.h > this*.size[1] { y = this*.size[1] - ch*.h }
-            ch*.x = x if x > 0.0 else 0.0;
-            ch*.y = (y if y > 0.0 else 0.0) + ch*.lift;
+            if ch*.own_window != 0 {
+                // (a window of its own may reach outside, and doesn't slide in)
+                ch*.x = x;
+                ch*.y = y;
+            } else {
+                if x + ch*.w > this*.size[0] { x = this*.size[0] - ch*.w }
+                if y + ch*.h > this*.size[1] { y = this*.size[1] - ch*.h }
+                ch*.x = x if x > 0.0 else 0.0;
+                ch*.y = (y if y > 0.0 else 0.0) + ch*.lift;
+            }
         }
         c = ch*.next;
     }
@@ -2904,6 +2938,36 @@ Ui.cmd := proc(this: *mut Self, c: Cmd) {
                 out = .{ .path = pp };
             }
             .clip do { }
+        }
+    }
+    // in a window of its own: from its corner
+    ox := this*.offset[0];
+    oy := this*.offset[1];
+    if ox != 0.0 or oy != 0.0 {
+        switch out {
+            .rect => r: do {
+                rr := r;
+                rr.rect = moved(r.rect, ox, oy);
+                out = .{ .rect = rr };
+            }
+            .text => t: do {
+                tt := t;
+                tt.x = t.x - ox;
+                tt.line_x = t.line_x - ox;
+                tt.baseline = t.baseline - oy;
+                out = .{ .text = tt };
+            }
+            .clip => r: do { out = .{ .clip = moved(r, ox, oy) } }
+            .image => im: do {
+                ii := im;
+                ii.rect = moved(im.rect, ox, oy);
+                out = .{ .image = ii };
+            }
+            .path => pc: do {
+                for p: in this*.points.elems[usize.from(pc.start)..usize.from(pc.start + pc.count)] {
+                    p* = [p*[0] - ox, p*[1] - oy];
+                }
+            }
         }
     }
     c2 := out;
@@ -2950,6 +3014,10 @@ Ui.cmd := proc(this: *mut Self, c: Cmd) {
     oom(this*.cmds mut&.append(this*.a, out));
 };
 
+moved := proc(r: Rect, dx: f32, dy: f32) -> Rect {
+    return .{ .x = r.x - dx, .y = r.y - dy, .w = r.w, .h = r.h };
+};
+
 scaled := proc(r: Rect, k: f32) -> Rect {
     return .{ .x = r.x * k, .y = r.y * k, .w = r.w * k, .h = r.h * k };
 };
@@ -2970,13 +3038,54 @@ Ui.draw := proc(this: *mut Self) {
     // then the floating boxes, in the order they were made (the ones in
     // them after them), each cut only by the window
     this*.in_float = true;
+    this*.windows mut&.clear();
+    this*.window_elems mut&.clear();
     i: usize = 0;
     while i < this*.floating.elems.len {
-        this.cmd(.{ .clip = full });
-        draw_element(this, this*.floating.elems[i]*, full);
+        f := this*.floating.elems[i]*;
         i += 1;
+        if this.element(f)*.own_window != 0 {
+            oom(this*.window_elems mut&.append(this*.a, f));     // (drawn after, in their own lists)
+            continue;
+        }
+        this.cmd(.{ .clip = full });
+        draw_element(this, f, full);
+    }
+    this*.main_cmds = this*.cmds.elems.len;
+    // the boxes in windows of their own, each from its own corner; the
+    // floating boxes in them with them, unless they have windows too
+    j: usize = 0;
+    while j < this*.window_elems.elems.len {
+        w := this*.window_elems.elems[j]*;
+        j += 1;
+        e := this.element(w);
+        r := rect_of(e);
+        start := this*.cmds.elems.len;
+        this*.offset = [r.x, r.y];
+        this.cmd(.{ .clip = r });
+        from := this*.floating.elems.len;
+        draw_element(this, w, r);
+        with k := from while k < this*.floating.elems.len {
+            f := this*.floating.elems[k]*;
+            k += 1;
+            if this.element(f)*.own_window != 0 {
+                oom(this*.window_elems mut&.append(this*.a, f));
+            } else {
+                this.cmd(.{ .clip = r });
+                draw_element(this, f, r);
+            }
+        }
+        this*.offset = [0.0, 0.0];
+        oom(this*.windows mut&.append(this*.a, .{ .id = e*.id, .kind = e*.own_window, .rect = r, .start = start, .end = this*.cmds.elems.len }));
     }
     this*.in_float = false;
+};
+
+// The draw list of pop-up window `i` (of `Ui.windows`), from its own top
+// left corner.
+Ui.window_list := proc(this: *Self, i: usize) -> DrawList {
+    v := this*.windows.elems[i];
+    return .{ .cmds = this*.cmds.elems[v*.start..v*.end], .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
 };
 
 rect_of := proc(e: *Element) -> Rect {

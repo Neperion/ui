@@ -1,0 +1,158 @@
+// Pop-ups in windows of their own: a Ui with `popup_windows` on draws its
+// menus, dropdown lists, context menus and tooltips in draw lists of their
+// own (`Ui.windows`, `Ui.window_list`), and they may reach outside its
+// window. `PopupWindows` opens a system window for each (media's
+// `.popup_menu` and `.tooltip` windows), draws them with the CPU renderer
+// and passes their events back as the main window's:
+//
+//     pops := ui.PopupWindows.new(a, win mut&);       (win stays put)
+//     u.popup_windows = true;
+//     ...each frame:
+//     got := win mut&.poll(events mut&[..]);
+//     all := pops mut&.poll(events mut&[..], got.len);   (theirs after the window's)
+//     u.begin(size, all);  ...  list := u.end();
+//     (draw list in win)
+//     pops mut&.show(u mut&);
+//
+// A program drawing with the GPU draws `u.window_list(i)` in windows of its
+// own instead: `Ui.windows` says where each goes.
+std := import("std.nox");
+using std.prelude;
+media := import("media");
+render_cpu := import("render_cpu.nox");
+clipboard := import("clipboard.nox");
+
+Ui := clipboard.Ui;
+
+export {
+    Ui,
+    PopupWindows,
+}
+
+// A pop-up's window.
+Shown := struct {
+    id: u64,
+    kind: u8,
+    at: [2]i32,                 // from the main window's drawable area's top left (pixels)
+    size: [2]u32,
+    win: media.Window,
+    pixels: *mut []u32,
+    seen: bool = true,
+};
+
+PopupWindows := struct {
+    a: Allocator,
+    main: *mut media.Window,
+    shown: List(Shown) = .{ },
+};
+
+PopupWindows.new := proc(a: Allocator, main: *mut media.Window) -> Self {
+    return .{ .a = a, .main = main };
+};
+
+// Closes them all.
+PopupWindows.drop := proc(this: *mut Self) {
+    for s: in this*.shown.elems { close(this, s) }
+    this*.shown mut&.drop(this*.a);
+};
+
+close := proc(this: *mut PopupWindows, s: *mut Shown) {
+    s*.win mut&.close();
+    this*.a.free(s*.pixels);
+};
+
+// Adds the events of the pop-ups' windows to `events` after the first
+// `count` (the main window's), as the main window's: the pointer moved to
+// its pixels. Returns all of them.
+PopupWindows.poll := proc(this: *mut Self, events: *mut []media.Event, count: usize) -> *mut []media.Event {
+    n := count;
+    for s: in this*.shown.elems {
+        if n >= events.len { break }
+        got := s*.win mut&.poll(events[n..]);
+        dx := f32.from(s*.at[0]);
+        dy := f32.from(s*.at[1]);
+        kept := n;
+        for e: in got {
+            ev := e*;
+            keep := true;
+            switch ev {
+                .motion => m: do {
+                    mm := m;
+                    mm.x += dx;
+                    mm.y += dy;
+                    ev = .{ .motion = mm };
+                }
+                .button => b: do {
+                    bb := b;
+                    bb.x += dx;
+                    bb.y += dy;
+                    ev = .{ .button = bb };
+                }
+                .key, .text, .wheel, .dismissed, .composition do { }
+                else { keep = false }       // (its own: closing, focus, size)
+            }
+            if keep {
+                events[kept]* = ev;
+                kept += 1;
+            }
+        }
+        n = kept;
+    }
+    return events[0..n];
+};
+
+// Opens, moves and closes windows to match the Ui's pop-ups of the frame
+// just ended, and draws each.
+PopupWindows.show := proc(this: *mut Self, u: *mut Ui) {
+    for s: in this*.shown.elems { s*.seen = false }
+    k := u*.scale;
+    for v: in u*.windows.elems, i: usize in 0.. {
+        at := [i32.from(std.math.floor(v*.rect.x * k)), i32.from(std.math.floor(v*.rect.y * k))];
+        size := [u32.from(std.math.ceil(v*.rect.w * k)), u32.from(std.math.ceil(v*.rect.h * k))];
+        if size[0] == 0 or size[1] == 0 { continue }
+        // a window for it, where it is (opened again when it moved or changed size)
+        found: ?usize = null;
+        for s: in this*.shown.elems, j: usize in 0.. {
+            if s*.id == v*.id { found = j }
+        }
+        if found? => j: {
+            s := this*.shown.elems[j];
+            if s*.at[0] != at[0] or s*.at[1] != at[1] or s*.size[0] != size[0] or s*.size[1] != size[1] {
+                close(this, s);
+                _ = this*.shown mut&.remove(j);
+                found = null;
+            }
+        }
+        if found == null {
+            kind: media.WindowKind = .popup_menu if v*.kind == 1 else .tooltip;
+            switch this*.main.open_window(.{ .title = "ui"&, .size = size, .position = at, .kind = kind, .resizable = false }) {
+                .ok => w: do {
+                    pixels := this*.a.alloc(u32, usize.from(size[0]) * usize.from(size[1])).ok orelse panic("ui: out of memory");
+                    if this*.shown mut&.append(this*.a, .{ .id = v*.id, .kind = v*.kind, .at = at, .size = size, .win = w, .pixels = pixels }) == .err {
+                        panic("ui: out of memory");
+                    }
+                    found = this*.shown.elems.len - 1;
+                }
+                .err do { }             // (no window: it isn't shown)
+            }
+        }
+        if found? => j: {
+            s := this*.shown.elems[j];
+            s*.seen = true;
+            for p: in s*.pixels { p* = 0 }
+            render_cpu.render(u.window_list(i), u*.fonts mut&, s*.pixels, size[0], size[1]);
+            s*.win mut&.present(s*.pixels, size[0], size[1]);
+        }
+    }
+    // the ones gone
+    kept: usize = 0;
+    for s: in this*.shown.elems {
+        if s*.seen {
+            this*.shown.elems[kept]* = s*;
+            kept += 1;
+        } else {
+            close(this, s);
+        }
+    }
+    this*.shown mut&.truncate(kept);
+};

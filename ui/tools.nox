@@ -23,6 +23,7 @@ export {
     Sort,
     popup_open_box,
     popup_close_box,
+    own_window,
     menu_row,
 }
 
@@ -681,8 +682,18 @@ popup_open_box := proc(this: *mut Ui, id: u64, place: types.Float, min_width: f3
         .border_color = t.border,
         .shadow = t.shadow,
     });
+    if this*.popup_windows { own_window(this, box, 1) }
     this.appear(box, 4.0);
     return was;
+};
+
+// Gives floating box `i` a window of its own (`Ui.popup_windows`): square,
+// with no shadow (the window can't show one).
+own_window := proc(this: *mut Ui, i: u32, kind: u8) {
+    e := this.element(i);
+    e*.own_window = kind;
+    e*.box.shadow = null;
+    e*.box.radius = 0.0;
 };
 
 popup_close_box := proc(this: *mut Ui, was: (usize, u64)) {

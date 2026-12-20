@@ -24,6 +24,7 @@ drag := import("ui/drag.nox");
 dock := import("ui/dock.nox");
 driver := import("ui/driver.nox");
 _inspect := import("ui/inspect.nox");     // (Ui.inspector)
+windows := import("ui/windows.nox");
 
 export {
     Ui,
@@ -79,6 +80,8 @@ export {
     Drop,
     Dock,
     Driver,
+    PopupWindows,
+    Viewport,
     Side,
     move_item,
     FILES,
@@ -155,6 +158,8 @@ FILES := drag.FILES;
 Dock := dock.Dock;              // docking (ui/dock.nox)
 Side := dock.Side;
 Driver := driver.Driver;          // a test driver (ui/driver.nox)
+PopupWindows := windows.PopupWindows;   // pop-ups in windows of their own (ui/windows.nox)
+Viewport := core.Viewport;
 Icon := paint.Icon;
 Image := types.Image;
 ImageId := types.ImageId;

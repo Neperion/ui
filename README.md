@@ -45,6 +45,10 @@ The look comes from a typed theme struct.
 | ui's own words (a text field's menu, `Ui.confirm`) from a table the program replaces, in code or from a file (`Words.read`) | works |
 | Screen readers: every widget says its role, name, value and states, and takes what a reader asks (press, toggle, set a value or a text, pick, open, focus); UI Automation on Windows (Narrator, NVDA, JAWS), AT-SPI on Linux (Orca), ARIA in a page | works (Windows: checked with UI Automation's client on a PC; Linux: a real AT-SPI registry and Orca's speech log; page: Chrome's accessibility tree); macOS: once media has a macOS window |
 | The system's look settings: text size, high contrast, less motion (`Ui.use_look`, followed by itself after `use_window`) | works |
+| Drag and drop between any two elements (a kind and a value carried; targets that light up or show where it goes; Escape gives up), files and text dropped from other programs on the box under the pointer, the system's file dialogs and links (`Ui.choose_file`, `Ui.open_link`) | works |
+| Docking: panes as tabs in groups split by bars; tabs dragged onto other tabs, a group's edges or its middle, or anywhere else to float; the layout written to text and read back (`Dock`, `Ui.dock`) | works |
+| Pop-ups in windows of their own: menus, dropdown lists, context menus and tooltips that may reach outside the window (`Ui.popup_windows`, `PopupWindows`) | works (checked on X11; Windows and Wayland through media's popup windows, not tried) |
+| Tools for the program's makers: an inspector of the frame (its elements, their boxes, what the frame cost) with an item picker (`Ui.inspector`), a test driver that finds widgets by role and name and drives them (`Driver`), a widget gallery (`examples/gallery.nox`) | works |
 
 Design choices: an immediate API with the layout solved late, a flexbox
 subset, and a typed theme.
@@ -610,6 +614,118 @@ New widgets are written the same way, with `open`, `leaf`, `close`,
 `remember` (what to keep between frames), and `deco` (a rectangle placed
 against an element's final box: a knob, a cursor).
 
+### Drag and drop, files, dialogs
+
+Any element can be dragged and any element can take a drop; what goes
+between them is a kind (a name the program picks) and a value (a number:
+a row, an id). `Ui.widget()` is the element of the widget described
+last (a list's row inside its `row` callback, a tree's node):
+
+```nox
+_ = u.list("songs"&, box, songs.len, picked mut&, proc(r: usize) {
+    row := u.widget();
+    if u.drag_source(row, "song"&, u64.from(r), f"{name(r)*}") { u.element(row)*.alpha = 0.4 }
+    if u.drop_between(row, "song"&)? => d: {
+        if d.dropped { picked = ui.move_item(order mut&[..], usize.from(d.value), d.slot(r)) }
+    }
+    u.label(f"{name(r)*}");
+});
+if u.drop_target(folder, "file"&)? => d: { if d.dropped { move_file(d.value, here) } }
+if u.drop_target(zone, ui.FILES)? => d: { if d.dropped { open_all(u.dropped_files()) } }
+```
+
+A press on a source that moves four pixels starts a drag (one that
+doesn't stays a click); its label (or an outline of it) follows the
+pointer. Targets of its kind show a faint outline; the one under the
+pointer lights up (`drop_target`) or shows a line before or after it
+(`drop_between`, `across` for a row of tabs: `Drop.after`, `Drop.slot`).
+Letting go over a target makes its `Drop.dropped` true for that frame;
+anywhere else, or Escape, gives the drag up. Files and text that another
+program drags over the window come as kind `ui.FILES`: `Ui.dropped_files()`
+says what they are once dropped (`Ui.read_file(i, a)` reads one, as a
+page must).
+
+`u.choose_file(.{ .title = "Open"&, .multiple = true, .filters = ... })`
+opens the system's dialog (a media `FileDialog`); `u.chosen_files()` is
+the files the frame it closes. `u.open_link(url)` opens a link in the
+system's browser. These go through the window `Ui.use_window` was given
+(`Host.files`, `Host.choose_file`, `Host.open_link`).
+
+### Docking
+
+```nox
+dock := ui.Dock.new(a);
+files := dock mut&.add("Files"&);
+editor := dock mut&.add("Editor"&, false);          // false: no close button
+log := dock mut&.add("Log"&);
+dock mut&.place(editor, files, .right, 0.75);        // right of Files, three quarters of the room
+dock mut&.place(log, editor, .bottom, 0.3);
+...each frame:
+u.dock("main"&, dock mut&, .{ .width = .grow, .height = .grow }, proc(pane: u32) {
+    if pane == files { ... }
+});
+if dock.changed { save(dock&.write(a)) }               // and at start: dock mut&.read(saved)
+```
+
+Each group of panes shows its tabs; bars between groups are dragged to
+size them. A tab dragged onto another group's tabs joins them where the
+line shows; onto a group's edge, it splits the group there (a quarter of
+its size, at most 80 pixels); onto its middle, it joins its tabs; let go
+anywhere else, the pane floats in a box of its own over the rest, moved
+by its title, sized by its corner and docked again the same way. The
+places a drop can go show faintly while a tab is over a group. `close`,
+`show`, `float`, `place`, `group_of`, `floating` change and read the
+layout from code; `write` and `read` keep it as a few lines of text.
+
+### Pop-ups in windows of their own
+
+With `u.popup_windows = true`, menus, dropdown lists, context menus and
+tooltips are drawn in draw lists of their own (`u.windows`: where each
+goes; `u.window_list(i)`), and may reach outside the window. On the
+desktop, `ui.PopupWindows` opens a media popup or tooltip window for each,
+draws it with the processor and passes its events back as the window's
+(`examples/gallery.nox` does):
+
+```nox
+pops := ui.PopupWindows.new(a, win mut&);
+u.popup_windows = true;
+...each frame:
+got := win mut&.poll(events mut&[..]);
+all := pops mut&.poll(events mut&[..], got.len);    // theirs after the window's
+u.begin(size, all);  ...  list := u.end();  (draw list, present)
+pops mut&.show(u mut&);
+```
+
+### Tools for makers of programs
+
+`u.inspector(open mut&)`, described after the rest of the frame, shows a
+panel over it: what the frame before cost (elements, draw commands, the
+time to describe it and to lay it out and draw it), its elements indented
+under their parents (pointing at a row outlines that element; a click
+shows its box, size rules, padding and what it takes), and Pick: the next
+click picks the element under the pointer instead of doing what it does.
+
+`ui.Driver` runs a Ui in a test, frame by frame, and finds widgets as a
+screen reader does, by role and name in the accessibility tree:
+
+```nox
+describe := proc(ctx: usize, u: *mut ui.Ui) { (*mut App).from(ctx).describe(u) };
+d := ui.Driver.new(u mut&, [800, 600], usize.from(app mut&), describe&);
+_ = d mut&.click(.button, "Save"&);
+_ = d mut&.type_into(.text_input, "Name"&, "Ada"&);
+_ = d mut&.drag(.list_item, "Night train"&, .list_item, "Morning tide"&);
+_ = d mut&.ask(.slider, "Volume"&, .set_value, 0.8);        // as a screen reader asks
+d mut&.check(d mut&.value_is(.text_input, "Name"&, "Ada"&), "the name is typed"&);
+return d.done();
+```
+
+`press_key`, `type_text`, `scroll`, `right_click`, `double_click`, `hover`,
+`find`, `has`, `is_on`, `has_focus`, `value` do what they say; a widget
+that isn't there (or is out of view) fails the check, and a failed check
+prints the tree as text (`dump`: a line a node, its role, name, value and
+states). `examples/gallery.nox` shows every widget with the call that
+makes it, and the inspector (F12).
+
 ## Layout of the repository
 
 - `ui.nox`: what programs import.
@@ -625,6 +741,11 @@ against an element's final box: a knob, a cursor).
 - `ui/markdown.nox`: `Ui.markdown`.
 - `ui/access.nox`: what screen readers are told (`Ui.describe`, `Tree`) and what they ask (`Ui.request`); `ui/access_win.nox` (UI Automation), `ui/access_atspi.nox` (AT-SPI, over the media library's D-Bus client), `ui/access_web.nox` with `js/ui-access.js` (a page's ARIA), `ui/access_none.nox`.
 - `ui/controls.nox`: tooltips, dialogs, message boxes, dropdowns, radio buttons, toggles, number fields, progress bars, spinners, links, sections.
+- `ui/drag.nox`: drag and drop, files from other programs, file dialogs, links.
+- `ui/dock.nox`: `Dock` and `Ui.dock`.
+- `ui/windows.nox`: `PopupWindows`: pop-ups in media windows of their own.
+- `ui/inspect.nox`: `Ui.inspector`.
+- `ui/driver.nox`: `Driver`, the test driver.
 - `ui/theme.nox`: `Theme`, the widget styles, the dark and light themes, theme files; `Words`.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
 - `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels: boxes, text, pictures, lines and shapes.
@@ -640,7 +761,9 @@ against an element's final box: a knob, a cursor).
 - `examples/look_demo.nox`, `examples/look.nox`: a grid, a wrapping row, boxes that keep their shape, a table that scrolls both ways, themes and a theme file to edit, in a window.
 - `examples/rich_demo.nox`, `examples/rich.nox`: markdown, a rich paragraph, ui's words in English or French, in a window.
 - `examples/access_demo.nox`, `examples/access.nox`: a widget of each kind, and a line that says what was done to them, for trying a screen reader (in a window or a page).
-- `examples/pages.nox`: the seven demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
+- `examples/desk_demo.nox`, `examples/desk.nox`: docking panes, a playlist to reorder, files to drag onto folders, a box for files from other programs, the file dialogs, the layout saved, in a window.
+- `examples/gallery_demo.nox`, `examples/gallery.nox`: every widget with the call that makes it, and the inspector, in a window (its pop-ups in windows of their own).
+- `examples/pages.nox`: the nine demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 - `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari, and the variable Noto Sans the Text tab's sliders move (made by `tools/make_page_fonts.py`; OFL).
 
 ## Tests
@@ -657,6 +780,9 @@ nox run tests/reach_test.nox      # the arrows, a gamepad (made-up events), menu
 nox run tests/look_test.nox       # grids, wrapping, aspect, scrolling both ways, motion with a made-up clock, theme files
 nox run tests/rich_test.nox       # rich text, markdown, links clicked, ui's words in a field's menu and a confirmation
 nox run tests/access_test.nox     # what screen readers are told and what they ask, the system's text size, contrast and motion
+nox run tests/desk_test.nox       # drag and drop, docking, the layout as text, files dropped, file dialogs, links (and a picture)
+nox run tests/driver_test.nox     # the test driver on two examples
+nox run tests/gallery_test.nox    # the widget gallery and the inspector, through the driver (and pictures)
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
 nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (gpu next to it too)

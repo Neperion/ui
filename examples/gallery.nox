@@ -1,5 +1,6 @@
-// The widget gallery in a window (F12: the inspector). See
-// examples/gallery_demo.nox.
+// The widget gallery in a window (F12: the inspector). Its menus, lists
+// and tooltips open in windows of their own (they may reach outside it).
+// See examples/gallery_demo.nox.
 //
 //     nox run examples/gallery.nox          (close the window to quit)
 //     nox run examples/gallery.nox -- 100   (stops after 100 frames)
@@ -18,6 +19,7 @@ App := struct {
     win: media.Window,
     u: ui.Ui,
     t: gallery_demo.Gallery = .{ },
+    pops: ui.PopupWindows = undefined,
     frame: usize = 0,
     stop_after: usize = 0,
     drawn: bool = false,
@@ -26,8 +28,10 @@ App := struct {
 App.step := proc(this: *mut Self) -> bool {
     events: [64]media.Event = undefined;
     got := this*.win mut&.poll(events mut&[..]);
+    if !web { got = this*.pops mut&.poll(events mut&[..], got.len) }     // (the pop-ups' windows' events, as the window's)
     for e: in got {
         if e* == .quit {
+            if !web { this*.pops mut&.drop() }
             this*.win mut&.close();
             return false;
         }
@@ -43,6 +47,7 @@ App.step := proc(this: *mut Self) -> bool {
         view := pixels mut&[0..usize.from(w) * usize.from(h)];
         ui.render(list, u*.fonts mut&, view, w, h);
         this*.win mut&.present(view, w, h);
+        if !web { this*.pops mut&.show(u) }
         this*.drawn = true;
     } else if !web {
         _ = std.time.sleep(std.Stream.blocking(), 8_000_000);
@@ -71,6 +76,8 @@ main := proc() -> i32 {
             return 1;
         }
     }
+    app.pops = ui.PopupWindows.new(std.heap.allocator, app.win mut&);
+    app.u.popup_windows = !web;
     app.u mut&.use_window(app.win mut&);     // clipboard, pointer, input methods, screen readers (app is static: it stays put)
     app.u mut&.use_page_reader(app.win mut&);   // in a page: its screen readers (js/ui-access.js)
     app.u mut&.name_window("ui gallery"&);
