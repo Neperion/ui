@@ -144,6 +144,9 @@ main := proc() -> Result(Error, i32) {
         defer a.free(hebrew);
         if f mut&.add_fallback(arabic, 0, .arabic) == .err { panic("add_fallback arabic") }
         if f mut&.add_fallback(hebrew, 0, .hebrew) == .err { panic("add_fallback hebrew") }
+        devanagari := try std.fs.read_file(s, a, "../media/tests/shapes/devanagari.ttf"&);
+        defer a.free(devanagari);
+        if f mut&.add_fallback(devanagari, 0, .indic) == .err { panic("add_fallback devanagari") }
         face := f&.get(.regular);
         salam := "سلام عليكم"&;
         l := face.shape(salam)? orelse panic("Arabic not shaped");
@@ -157,6 +160,16 @@ main := proc() -> Result(Error, i32) {
         check(face.measure(salam), width, "measured so"&);
         check(face.x_at(salam, 0), width, "a right-to-left line starts at its right"&);
         check(face.x_at(salam, salam.len), 0.0, "and ends at its left"&);
+        // Devanagari: a conjunct, and the vowel sign drawn before the letters it follows
+        kshatriya := "क्षत्रिय"&;
+        k := face.shape(kshatriya)? orelse panic("Devanagari not shaped");
+        kwant: [4]u32 = [142, 518, 226, 44];
+        kclusters: [4]u32 = [0, 9, 9, 21];
+        check(f32.from(k*.glyphs.elems.len), 4.0, "क्षत्रिय: 4 glyphs"&);
+        ksame: u32 = 0;
+        for g: in k*.glyphs.elems, w: in kwant, c: in kclusters { if g*.glyph == w and g*.font == 3 and g*.cluster == c { ksame += 1 } }
+        check(f32.from(ksame), 4.0, "HarfBuzz's glyphs and clusters, from the Devanagari fallback"&);
+        check(k*.width, 2103.0 * 14.0 / 1000.0, "its width: HarfBuzz's advances"&);
         mixed := "ab שלום"&;
         m := face.shape(mixed)? orelse panic("Hebrew not shaped");
         lead := face.measure("ab "&);

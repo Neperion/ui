@@ -1,7 +1,8 @@
 # Makes the bits of Noto fonts that the demo page carries (examples/fonts/):
 # a page reads no system fonts, so the characters beyond Latin that the
 # demos show come with it. Each keeps its layout rules (GSUB, GPOS) for
-# the characters kept: Arabic letters' joined forms, emoji sequences.
+# the characters kept: Arabic letters' joined forms, emoji sequences,
+# Devanagari's conjuncts.
 #
 #     pip install fonttools
 #     python3 tools/make_page_fonts.py [/usr/share/fonts]
@@ -18,6 +19,7 @@ FONTS = [
         "\U0001F468\u200D\U0001F469\u200D\U0001F467\U0001F1E9\U0001F1EA1\uFE0F\u20E3", True),
     ("page-arabic.ttf", "truetype/noto/NotoSansArabic-Regular.ttf", 0, "مرحبا بالعالم", True),
     ("page-hebrew.ttf", "truetype/noto/NotoSansHebrew-Regular.ttf", 0, "שלום עולם", True),
+    ("page-devanagari.ttf", "truetype/noto/NotoSansDevanagari-Regular.ttf", 0, "नमस्ते दुनिया क्षत्रिय", True),
 ]
 
 for out, path, index, text, rules in FONTS:
@@ -26,6 +28,7 @@ for out, path, index, text, rules in FONTS:
     o.name_IDs = ["*"]
     o.notdef_outline = True
     o.font_number = index
+    o.hinting = False       # (no hints: smaller files)
     f = subset.load_font(os.path.join(root, path), o)
     s = subset.Subsetter(o)
     s.populate(text=text + " ")

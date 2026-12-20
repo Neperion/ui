@@ -38,7 +38,7 @@ The look comes from a typed theme struct.
 | Keyboard and gamepad reach: the arrows move the focus to the nearest widget that way; a gamepad's D-pad and stick do too (repeating while held), A presses, B goes back, the shoulder buttons (and Ctrl+Page Up/Down) switch tabs; trees open and close with the keys | works (gamepads: checked with made-up events) |
 | Keys in menus: Alt alone or F10 opens the bar, the arrows walk the items and the menus, Enter (or A) picks; the shortcuts that menu items list do what the items do | works |
 | Characters the font hasn't (Chinese, Japanese, Korean, emoji, Greek...) from fallback fonts: the system's, found the first time one is missing, or the program's own (`Fonts.add_fallback`); emoji and other colour glyphs drawn in colour by both renderers | works |
-| Shaping (Arabic joining, marks on letters, emoji sequences) and lines that mix directions (Hebrew, Arabic), in measuring, drawing and text fields | works (Indic reordering: not yet) |
+| Shaping (Arabic joining, marks on letters, emoji sequences, the Indic scripts' conjuncts and reordering) and lines that mix directions (Hebrew, Arabic), in measuring, drawing and text fields | works |
 | Variable fonts, rich text | next |
 
 Design choices: an immediate API with the layout solved late, a flexbox
@@ -176,7 +176,9 @@ as nothing.
 
 Text that needs its font's rules is shaped (media.text's `shape`): Arabic
 letters joined, marks placed on their letters, emoji built of several
-characters (families, flags, skin tones, keycaps) drawn as one. A line
+characters (families, flags, skin tones, keycaps) drawn as one, the
+Indic scripts' syllables (Devanagari, Bengali, Tamil and the others:
+conjuncts, and vowel signs drawn before the letter they follow). A line
 that mixes directions is laid out by Unicode's bidirectional algorithm:
 Hebrew and Arabic right to left, numbers and Latin words in them left to
 right. Each run takes its glyphs from the font that has its characters,
@@ -184,9 +186,8 @@ and a shaped line is kept while it is drawn frame after frame. Measuring,
 both renderers, wrapping and text fields go by it: in right-to-left text
 a click puts the caret where it is drawn, and colours that change inside
 a word (`Ui.color_text`) leave its letters joined. Other text is drawn a
-character at a time, as before. Not yet: Indic scripts' reordering
-(Devanagari's vowel signs that go before their letter), selections drawn
-in pieces across a change of direction.
+character at a time, as before. Not yet: selections drawn in pieces
+across a change of direction.
 
 ### High-DPI screens
 
@@ -535,7 +536,7 @@ against an element's final box: a knob, a cursor).
 - `examples/drawing_demo.nox`, `examples/drawing.nox`: pictures, icons, a canvas, shadows and gradients, in a window.
 - `examples/look_demo.nox`, `examples/look.nox`: a grid, a wrapping row, boxes that keep their shape, a table that scrolls both ways, themes and a theme file to edit, in a window.
 - `examples/pages.nox`: the six demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
-- `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic and Hebrew (made by `tools/make_page_fonts.py`; OFL).
+- `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari (made by `tools/make_page_fonts.py`; OFL).
 
 ## Tests
 

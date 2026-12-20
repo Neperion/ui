@@ -2,6 +2,7 @@ examples/fonts/page-cjk.otf: a few characters of Noto Sans CJK (Copyright 2014-2
 examples/fonts/page-emoji.ttf: a few emoji of Noto Color Emoji (Copyright 2013-2017 Google Inc.).
 examples/fonts/page-arabic.ttf: a few letters of Noto Sans Arabic (Copyright 2015-2020 Google LLC).
 examples/fonts/page-hebrew.ttf: a few letters of Noto Sans Hebrew (Copyright 2019 Google Inc.).
+examples/fonts/page-devanagari.ttf: a few letters of Noto Sans Devanagari (Copyright 2015 Google Inc.).
 All made by tools/make_page_fonts.py.
 The page uses them in place of the system's fonts, which a page can't read.
 
