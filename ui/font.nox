@@ -203,6 +203,7 @@ Fonts := struct {
     atlas: text.Atlas,
     a: Allocator,
     scale: f32 = 1.0,       // device pixels a layout pixel: glyphs are drawn this much bigger
+    text_scale: f32 = 1.0,  // the user's text size (`set_text_scale`): every face this much bigger
     serial: u64,            // tells these fonts from others' (`key`)
     fallbacks: *mut Fallbacks,
 };
@@ -368,6 +369,33 @@ Fonts.set_variations := proc(this: *mut Self, f: Font, values: *[]text.Variation
     this*.fallbacks*.shaped mut&.clear(this*.fallbacks*.a);
     serials += 1;
     this*.serial = serials;
+};
+
+// Makes every face `k` times the size it has at text scale 1 (the user's
+// text size setting: 1.25 is a quarter bigger). Line heights are measured
+// again and the glyphs drawn again.
+Fonts.set_text_scale := proc(this: *mut Self, k: f32) {
+    if !(k > 0.0) or k == this*.text_scale { return }
+    times := k / this*.text_scale;
+    this*.text_scale = k;
+    resize(this*.regular mut&, times);
+    resize(this*.bold mut&, times);
+    for f: in this*.more.elems { resize(f, times) }
+    this*.atlas mut&.clear();
+    this*.fallbacks*.shaped mut&.clear(this*.fallbacks*.a);
+    serials += 1;
+    this*.serial = serials;
+};
+
+resize := proc(face: *mut Face, times: f32) {
+    id := face*.id;
+    fallbacks := face*.fallbacks;
+    px := face*.px * times;
+    switch face*.source {
+        .outline => font: do { face* = Face.new(font, px, id) }
+        .bitmap => b: do { face* = Face.bitmap(b, px, id) }
+    }
+    face*.fallbacks = fallbacks;
 };
 
 Fonts.face_mut := proc(this: *mut Self, f: Font) -> *mut Face {

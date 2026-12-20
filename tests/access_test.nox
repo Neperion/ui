@@ -1,0 +1,392 @@
+// Checks the accessibility tree (ui/access.nox): the roles, names, values
+// and states the widgets give, how text is read (labels, buttons named by
+// their text, a field's text not read twice), the focus (a list's selected
+// row), what is left out (a closed menu read for its shortcuts), and the
+// requests a screen reader makes: press, focus, set a slider, a number and
+// a field, step them, open a dropdown, open a context menu.
+//
+//     nox run tests/access_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+W := 800;
+H := 640;
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+
+FRUIT := ["Apple"&, "Banana"&, "Cherry"&];
+TABS := ["General"&, "Network"&];
+
+State := struct {
+    saves: u32 = 0,
+    agree: bool = false,
+    volume: f32 = 0.5,
+    name: String = .{ },
+    secret: String = .{ },
+    fruit: usize = 0,
+    tab: usize = 0,
+    row: ?usize = null,
+    px: f64 = 5.0,
+    wifi: bool = false,
+    size: usize = 0,
+    opened: u32 = 0,
+    menu_picks: u32 = 0,
+    copies: u32 = 0,
+};
+
+State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.column(.{ .width = .grow, .padding = ui.Insets.all(10.0), .gap = 6.0 }, proc() {
+        u.menu_bar(proc() {
+            u.menu("File", proc() {
+                if u.menu_item("Open", "Ctrl+O"&) { this*.opened += 1 }
+                if u.menu_item("Quit") { }
+            });
+        });
+        u.heading("Settings");
+        u.label("Plain words");
+        if u.button("Save") { this*.saves += 1 }
+        u.tooltip("Writes the file");
+        _ = u.checkbox("I agree", this*.agree mut&);
+        _ = u.slider("Volume"&, this*.volume mut&, 0.0, 1.0);
+        _ = u.text_field("Name"&, this*.name mut&);
+        _ = u.text_field_with("Password"&, this*.secret mut&, .{ .password = true, .hint = "At least 8"& });
+        _ = u.dropdown("Fruit"&, FRUIT&, this*.fruit mut&);
+        _ = u.tabs("Pages"&, TABS&, this*.tab mut&);
+        _ = u.number("Size"&, this*.px mut&, .{ .lo = 0.0, .hi = 10.0, .suffix = " px"& });
+        _ = u.toggle("Wi-Fi", this*.wifi mut&);
+        u.row(.{ .gap = 8.0 }, proc() {
+            _ = u.radio("Small", this*.size mut&, 0);
+            _ = u.radio("Large", this*.size mut&, 1);
+            u.context_menu(proc() {
+                if u.menu_item("Copy") { this*.copies += 1 }
+            });
+        });
+        _ = u.list("Files"&, .{ .width = .grow, .height = .{ .fixed = 90.0 } }, 3, this*.row mut&, proc(r: usize) {
+            u.label(f"file {r}.txt");
+        });
+        u.progress(0.25);
+    });
+};
+
+Run := struct {
+    u: ui.Ui,
+    st: State,
+    failed: u32 = 0,
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    this*.u mut&.begin([W, H], events);
+    this*.st mut&.describe(this*.u mut&);
+    _ = this*.u mut&.end();
+};
+
+Run.begin_empty := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this*.u mut&.begin([W, H], none&[..]);
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+Run.keys := proc(this: *mut Self, keys: *[]media.Key) {
+    for k: in keys {
+        events := [media.Event{ .key = .{ .key = k*, .down = true, .repeat = false, .mods = NO_MODS } }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: *str) {
+    if ok {
+        println(f"ok   {what*}");
+    } else {
+        println(f"FAIL {what*}");
+        this*.failed += 1;
+    }
+};
+
+Run.tree := proc(this: *Self) -> *ui.Tree {
+    return this*.u.access_tree&;
+};
+
+same := proc(a: *[]u8, b: *[]u8) -> bool {
+    if a.len != b.len { return false }
+    for x: in a, i: in 0.. {
+        if x* != b[i]* { return false }
+    }
+    return true;
+};
+
+// The node of this role and name (NO_NODE: none).
+Run.find := proc(this: *Self, role: ui.Role, name: *str) -> u32 {
+    if this.tree().find_named(role, name)? => i: { return i }
+    return ui.NO_NODE;
+};
+
+Run.has := proc(this: *mut Self, role: ui.Role, name: *str, what: *str) -> u32 {
+    i := this.find(role, name);
+    this.check(i != ui.NO_NODE, what);
+    return i;
+};
+
+Run.name_is := proc(this: *mut Self, i: u32, want: *str, what: *str) {
+    if i == ui.NO_NODE {
+        this.check(false, what);
+        return;
+    }
+    got := this.tree().name(i);
+    ok := same(got, want);
+    if !ok { println(f"     name \"{(*str).from_unchecked(got)}\"") }
+    this.check(ok, what);
+};
+
+Run.value_is := proc(this: *mut Self, i: u32, want: ?*str, what: *str) {
+    if i == ui.NO_NODE {
+        this.check(false, what);
+        return;
+    }
+    got := this.tree().value(i);
+    if want? => w: {
+        if got? => g: {
+            ok := same(g, w);
+            if !ok { println(f"     value \"{(*str).from_unchecked(g)}\"") }
+            this.check(ok, what);
+        } else {
+            println("     no value");
+            this.check(false, what);
+        }
+    } else {
+        this.check(got == null, what);
+    }
+};
+
+// Asks for `action` on node `i`, then runs a frame and an idle one.
+Run.ask := proc(this: *mut Self, i: u32, action: ui.Action, number: f64 = 0.0, text: ?*[]u8 = null) {
+    if i == ui.NO_NODE { return }
+    this*.u mut&.request(.{ .id = this.tree().node(i)*.id, .action = action, .number = number, .text = text });
+    this.idle();
+    this.idle();
+};
+
+// How many nodes have this role.
+Run.count := proc(this: *Self, role: ui.Role) -> usize {
+    n: usize = 0;
+    for node: in this.tree()*.nodes.elems {
+        if node*.role == role { n += 1 }
+    }
+    return n;
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .st = .{ } };
+    run.u.motion = false;
+    defer run.u mut&.drop();
+    defer run.st.name mut&.drop(a);
+    defer run.st.secret mut&.drop(a);
+    r := run mut&;
+
+    // nothing listens: no tree is made
+    r.idle();
+    r.check(r.tree().len() == 0, "no tree while nothing listens"&);
+    r*.u.access_on = true;
+    r*.u mut&.name_window("Tester"&);
+    r.idle();
+    r.idle();
+    t := r.tree();
+    r.check(t.len() > 10, "a tree once it is asked for"&);
+    r.check(t.node(0)*.role == .window, "the root is the window"&);
+    r.name_is(0, "Tester"&, "the window is named"&);
+    for n: in t*.nodes.elems, i: u32 in 0.. {
+        if i > 0 and n*.parent >= i {
+            r.check(false, "every node after its parent"&);
+            break;
+        }
+    }
+
+    // roles and names
+    r.name_is(r.has(.heading, "Settings"&, "a heading"&), "Settings"&, "the heading's name"&);
+    _ = r.has(.label, "Plain words"&, "a label is text"&);
+    save := r.has(.button, "Save"&, "a button named by its text"&);
+    r.check(save != ui.NO_NODE and t.children(save).len == 0, "the button's text makes no label of its own"&);
+    if save != ui.NO_NODE {
+        r.check(same(t.description(save), "Writes the file"&), "its tooltip describes it"&);
+        r.check(t.node(save)*.focusable and t.node(save)*.actions.click, "it takes the focus and clicks"&);
+    }
+    agree := r.has(.check_box, "I agree"&, "a checkbox named by its label"&);
+    if agree != ui.NO_NODE { r.check(t.node(agree)*.toggle == .off, "it is not ticked"&) }
+    vol := r.has(.slider, "Volume"&, "a slider"&);
+    r.value_is(vol, "0.5"&, "the slider's value as read"&);
+    if vol != ui.NO_NODE {
+        if t.node(vol)*.number? => n: { r.check(n.value == 0.5 and n.min == 0.0 and n.max == 1.0, "its range"&) }
+    }
+    name := r.has(.text_input, "Name"&, "a text field"&);
+    r.value_is(name, ""&, "an empty field's value"&);
+    if name != ui.NO_NODE { r.check(t.children(name).len == 0, "a field's text isn't a label"&) }
+    pw := r.has(.text_input, "Password"&, "a password field"&);
+    r.value_is(pw, null, "a password's value isn't told"&);
+    if pw != ui.NO_NODE {
+        r.check(t.node(pw)*.protected, "it is protected"&);
+        r.check(same(t.description(pw), "At least 8"&), "its hint describes it"&);
+        r.check(t.children(pw).len == 0, "the hint isn't a label"&);
+    }
+    fruit := r.has(.combo_box, "Fruit"&, "a dropdown"&);
+    r.value_is(fruit, "Apple"&, "its choice"&);
+    if fruit != ui.NO_NODE {
+        r.check(t.node(fruit)*.expanded == false, "it is closed"&);
+        r.check(t.children(fruit).len == 0, "its choice isn't a label"&);
+    }
+    tabs := r.has(.tab_list, "Pages"&, "tabs"&);
+    general := r.has(.tab, "General"&, "a tab named by its text"&);
+    if general != ui.NO_NODE {
+        r.check(t.node(general)*.selected == true, "the first is picked"&);
+        r.check(t.node(general)*.parent == tabs, "under its tab list"&);
+        r.check(t.node(general)*.index == 1 and t.node(general)*.count == 2, "first of two"&);
+    }
+    size := r.has(.spin_button, "Size"&, "a number field"&);
+    r.value_is(size, "5 px"&, "its value, with the unit"&);
+    _ = r.has(.toggle_switch, "Wi-Fi"&, "a switch"&);
+    small := r.has(.radio_button, "Small"&, "a radio button"&);
+    if small != ui.NO_NODE { r.check(t.node(small)*.selected == true, "the first is picked"&) }
+    files := r.has(.list_box, "Files"&, "a list"&);
+    item := r.has(.list_item, "file 1.txt"&, "its row named by its text"&);
+    if item != ui.NO_NODE {
+        r.check(t.node(item)*.parent == files, "the row is the list's"&);
+        r.check(t.node(item)*.index == 2 and t.node(item)*.count == 3, "second of three"&);
+    }
+    bar := r.find(.menu_bar, ""&);
+    r.check(bar != ui.NO_NODE, "a menu bar"&);
+    file := r.has(.menu_item, "File"&, "a menu's title"&);
+    if file != ui.NO_NODE { r.check(t.node(file)*.expanded == false, "closed"&) }
+    r.check(r.find(.menu_item, "Open"&) == ui.NO_NODE, "a closed menu's items aren't there (its shortcuts are read)"&);
+    prog := r.find(.progress_bar, ""&);
+    r.check(prog != ui.NO_NODE, "a progress bar"&);
+    r.value_is(prog, "25%"&, "how far it is"&);
+
+    // the rects are in device pixels
+    r*.u.scale = 2.0;
+    r.idle();
+    r.idle();
+    save = r.find(.button, "Save"&);
+    rect := r.tree().node(save)*.rect;
+    mem := r*.u mut&.recall(r.tree().node(save)*.id).rect;
+    r.check(rect.x == mem.x * 2.0 and rect.w == mem.w * 2.0, "rects in device pixels"&);
+    r*.u.scale = 1.0;
+    r.idle();
+
+    // requests: press, focus
+    r.ask(r.find(.button, "Save"&), .click);
+    r.check(r*.st.saves == 1, "a reader presses the button"&);
+    r.ask(r.find(.check_box, "I agree"&), .click);
+    r.check(r*.st.agree, "a reader ticks the checkbox"&);
+    agree = r.find(.check_box, "I agree"&);
+    r.check(r.tree().node(agree)*.toggle == .on, "it is ticked now"&);
+    r.ask(r.find(.text_input, "Name"&), .focus);
+    name = r.find(.text_input, "Name"&);
+    r.check(r.tree()*.focus == name, "a reader moves the focus"&);
+    // focus by the keys is seen too
+    tab: [1]media.Key = [.tab];
+    r.keys(tab&);
+    r.check(r.tree()*.focus == r.find(.text_input, "Password"&), "Tab moves it"&);
+
+    // set and step values
+    r.ask(r.find(.slider, "Volume"&), .set_value, 0.8);
+    r.check(r*.st.volume > 0.79 and r*.st.volume < 0.81, "a reader sets the slider"&);
+    r.ask(r.find(.slider, "Volume"&), .increment);
+    r.check(r*.st.volume > 0.84 and r*.st.volume < 0.86, "and steps it"&);
+    r.ask(r.find(.spin_button, "Size"&), .decrement);
+    r.check(r*.st.px == 4.0, "a reader steps a number down"&);
+    r.ask(r.find(.spin_button, "Size"&), .set_value, 42.0);
+    r.check(r*.st.px == 10.0, "a number set past its top stays at it"&);
+    r.ask(r.find(.text_input, "Name"&), .set_value, 0.0, "Ada"&);
+    r.check(same(r*.st.name.text, "Ada"&), "a reader sets a field's text"&);
+    r.value_is(r.find(.text_input, "Name"&), "Ada"&, "the field's value now"&);
+
+    // a dropdown opens, its list comes, picking from it
+    r.ask(r.find(.combo_box, "Fruit"&), .expand);
+    fruit = r.find(.combo_box, "Fruit"&);
+    r.check(r.tree().node(fruit)*.expanded == true, "a reader opens the dropdown"&);
+    cherry := r.has(.list_item, "Cherry"&, "its items are there"&);
+    r.check(r.find(.list_box, "Fruit"&) != ui.NO_NODE, "in a list"&);
+    r.ask(r.find(.combo_box, "Fruit"&), .expand);
+    r.check(r.find(.list_item, "Cherry"&) != ui.NO_NODE, "expanding it again keeps it open"&);
+    r.ask(cherry, .click);
+    r.check(r*.st.fruit == 2, "a reader picks an item"&);
+    r.value_is(r.find(.combo_box, "Fruit"&), "Cherry"&, "the dropdown's choice now"&);
+
+    // tabs, radio buttons, switch, list rows
+    r.ask(r.find(.tab, "Network"&), .click);
+    r.check(r*.st.tab == 1, "a reader picks a tab"&);
+    r.ask(r.find(.radio_button, "Large"&), .click);
+    r.check(r*.st.size == 1, "a reader picks a radio button"&);
+    r.ask(r.find(.toggle_switch, "Wi-Fi"&), .click);
+    r.check(r*.st.wifi, "a reader flips the switch"&);
+    r.ask(r.find(.list_item, "file 2.txt"&), .click);
+    r.check(r*.st.row == 2, "a reader selects a row"&);
+    r.check(r.tree()*.focus == r.find(.list_item, "file 2.txt"&), "the list's selected row has the focus, as readers see it"&);
+
+    // menus
+    r.ask(r.find(.menu_item, "File"&), .expand);
+    open := r.has(.menu_item, "Open"&, "an open menu's items"&);
+    r.check(r.find(.menu, ""&) != ui.NO_NODE, "in a menu"&);
+    if open != ui.NO_NODE { r.check(same(r.tree().shortcut(open), "Ctrl+O"&), "with its shortcut"&) }
+    r.ask(open, .click);
+    r.check(r*.st.opened == 1, "a reader picks a menu item"&);
+    r.check(r.find(.menu_item, "Open"&) == ui.NO_NODE, "the menu closed"&);
+
+    // a context menu
+    large := r.find(.radio_button, "Large"&);
+    row := r.tree().node(large)*.parent;
+    r.check(row != ui.NO_NODE and r.tree().node(row)*.actions.show_menu, "a box with a context menu says so"&);
+    r.ask(row, .show_menu);
+    copy := r.has(.menu_item, "Copy"&, "a reader opens it"&);
+    r.ask(copy, .click);
+    r.check(r*.st.copies == 1, "and picks from it"&);
+
+    // disabled
+    r.begin_empty();
+    r*.u mut&.enabled(false, proc() { _ = r*.u mut&.button("Off") });
+    _ = r*.u mut&.end();
+    off := r.has(.button, "Off"&, "a disabled button"&);
+    if off != ui.NO_NODE {
+        r.check(r.tree().node(off)*.disabled and !r.tree().node(off)*.actions.focus, "is disabled, not focusable"&);
+        r*.u mut&.request(.{ .id = r.tree().node(off)*.id, .action = .click });
+        r.begin_empty();
+        pressed := false;
+        r*.u mut&.enabled(false, proc() { pressed = r*.u mut&.button("Off") });
+        _ = r*.u mut&.end();
+        r.check(!pressed, "and a reader can't press it"&);
+    }
+
+    // the system's settings
+    lh := r*.u.fonts.regular.line_height;
+    dark_bg := r*.u.theme.background;
+    look: media.Appearance = .{ .high_contrast = true, .reduce_motion = true, .text_scale = 1.5 };
+    events := [media.Event{ .appearance = look }];
+    r.frame(events&[..]);
+    r.check(r*.u.fonts.regular.line_height > lh * 1.4, "the text size setting makes text bigger"&);
+    r.check(!r*.u.motion, "less motion stops what moves"&);
+    r.check(r*.u.theme.background.r == 0 and r*.u.theme.accent.b == 0, "high contrast takes its theme"&);
+    r.idle();
+    r.check(r.find(.button, "Save"&) != ui.NO_NODE, "the tree is still built"&);
+    back: media.Appearance = .{ .text_scale = 1.0 };
+    events2 := [media.Event{ .appearance = back }];
+    r.frame(events2&[..]);
+    r.check(r*.u.fonts.regular.line_height == lh, "and back to its size"&);
+    r.check(r*.u.motion, "motion again"&);
+    r.check(r*.u.theme.background.r == dark_bg.r and r*.u.theme.background.g == dark_bg.g, "the program's theme again"&);
+    r*.u.follow_look = false;
+    r.frame(events&[..]);
+    r.check(r*.u.fonts.regular.line_height == lh, "not when the program doesn't follow the system"&);
+
+
+    if r*.failed > 0 {
+        println(f"{r*.failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

@@ -1,0 +1,750 @@
+// Accessibility: what a screen reader is told about the UI, and what it
+// asks back.
+//
+// Widgets say what they are as they are described (`Ui.describe`): a
+// role, a name, a value, their states and the actions they take. When
+// something listens (a `Reader`, the platform's adapter: UI Automation,
+// AT-SPI, the page's ARIA), `Ui.end` builds a `Tree` of them, as
+// AccessKit's schema has it: elements with no description are left out
+// and their children go to the nearest one above, text is a `label` of its
+// own, and a button, a tab or a list row is named by the text in it.
+// Ids are the elements' ids, so they stay from frame to frame.
+//
+// A reader's requests (`Ui.request`: press this, focus that, set this
+// slider) are taken at the next `begin`, and the widgets act on them as on
+// a click or a key: `Ui.press` says clicked, sliders and fields read
+// `asked_number` and `asked_text`.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+fmt := builtin.format;
+types := import("types.nox");
+core := import("core.nox");
+
+export {
+    Role,
+    Toggle,
+    Actions,
+    Action,
+    Range,
+    About,
+    Info,
+    Node,
+    Tree,
+    Request,
+    Asked,
+    Reader,
+    Said,
+    said_number,
+    Ui,
+    build,
+    NO_NODE,
+}
+
+Ui := core.Ui;
+Rect := types.Rect;
+Allocator := std.mem.Allocator;
+NONE := core.NONE;
+NO_NODE: u32 = 0xffff_ffff;
+
+// What a node is, as screen readers know them (AccessKit's roles, the
+// ones ui has).
+Role := union.open(u8) {
+    window: = 0,            // the root: the window
+    group: = 1,             // a box that groups others (a panel, a form)
+    label: = 2,             // text
+    heading: = 3,           // a title (`level` 1 to 6)
+    button: = 4,
+    check_box: = 5,
+    radio_button: = 6,
+    toggle_switch: = 7,     // a toggle
+    slider: = 8,
+    spin_button: = 9,       // a number field
+    text_input: = 10,       // a text field (`multiline`: a text area)
+    combo_box: = 11,        // a dropdown
+    list_box: = 12,         // a list rows are picked from
+    list_item: = 13,
+    table: = 14,
+    row: = 15,
+    cell: = 16,
+    column_header: = 17,
+    tree: = 18,
+    tree_item: = 19,
+    menu_bar: = 20,
+    menu: = 21,             // a pop-up list of items
+    menu_item: = 22,
+    tab_list: = 23,
+    tab: = 24,
+    tab_panel: = 25,
+    scroll_view: = 26,
+    dialog: = 27,
+    tooltip: = 28,
+    progress_bar: = 29,     // `number` from 0 to 1 (none: it runs, how far unknown)
+    image: = 30,
+    link: = 31,
+    separator: = 32,
+    status: = 33,           // a notice (a toast): read when it comes
+    canvas: = 34,           // drawn by the program
+    splitter: = 35,         // the bar between a split's panes
+    paragraph: = 36,        // text that wraps
+    list: = 37,             // items in a column (markdown's lists)
+    alert: = 38,
+};
+
+Toggle := union.open(u8) { none: = 0, off: = 1, on: = 2, mixed: = 3 };
+
+// What a node can be asked to do.
+Actions := struct {
+    click: bool = false,            // press it (a button, a checkbox: toggled)
+    focus: bool = false,            // give it the keyboard
+    set_value: bool = false,        // a slider's or a field's value
+    increment: bool = false,
+    decrement: bool = false,
+    expand: bool = false,           // open it (a tree node, a menu, a dropdown)
+    collapse: bool = false,
+    show_menu: bool = false,        // its context menu
+};
+
+Action := union.open(u8) {
+    click: = 0,
+    focus: = 1,
+    set_value: = 2,         // to `Request.number` or `Request.text`
+    increment: = 3,
+    decrement: = 4,
+    expand: = 5,
+    collapse: = 6,
+    show_menu: = 7,
+};
+
+// A value in a range: a slider's, a number field's, a progress bar's.
+Range := struct {
+    value: f64,
+    min: f64 = 0.0,
+    max: f64 = 1.0,
+    step: f64 = 0.0,                // the arrows' (0: not said)
+};
+
+// What a widget says it is (`Ui.describe`). The texts are copied.
+About := struct {
+    role: Role,
+    name: ?*[]u8 = null,            // null: from the text in it (a button's), or none
+    value: ?*[]u8 = null,           // a field's text, a slider's value as read out
+    description: ?*[]u8 = null,     // more than the name (a tooltip's text)
+    shortcut: ?*[]u8 = null,        // a menu item's keys ("Ctrl+S")
+    toggle: Toggle = .none,
+    expanded: ?bool = null,         // a tree node, a dropdown, a menu: open or not (null: neither)
+    selected: ?bool = null,         // a list row, a tab, a radio button
+    number: ?Range = null,
+    level: u16 = 0,                 // a heading's (1 to 6), a tree item's depth (1 the top)
+    index: u32 = 0,                 // its place among its siblings (1 the first; 0: not said)
+    count: u32 = 0,                 //   of how many
+    read_only: bool = false,
+    multiline: bool = false,        // a text area
+    protected: bool = false,        // a password: its value isn't told
+    modal: bool = false,            // a dialog that keeps the input
+    hidden: bool = false,           // left out, with what is in it
+    selection: ?[2]u32 = null,      // a text field's selection: where it starts, where the caret is (byte offsets; the same twice: no selection)
+    actions: Actions = .{ },
+};
+
+// An element's description, its texts in the frame's text (`Ui.text`).
+Info := struct {
+    about: About,                   // (its texts' pointers not kept: the ranges below)
+    name: [2]u32 = [0, 0],          // start, length
+    has_name: bool = false,
+    value: [2]u32 = [0, 0],
+    has_value: bool = false,
+    description: [2]u32 = [0, 0],
+    shortcut: [2]u32 = [0, 0],
+};
+
+// A node of the tree: its texts in the tree's `text`.
+Node := struct {
+    id: u64,
+    parent: u32 = NO_NODE,
+    kids: u32 = 0,                  // its children: the tree's `kids` from `kids`,
+    nkids: u32 = 0,                 //   `nkids` of them
+    rect: Rect = .{ },              // device pixels, from the window's drawable area's top left
+    offscreen: bool = false,        // scrolled out of view, or cut off by its box
+    focusable: bool = false,
+    disabled: bool = false,
+    role: Role = .group,
+    name: [2]u32 = [0, 0],
+    value: [2]u32 = [0, 0],
+    has_value: bool = false,
+    description: [2]u32 = [0, 0],
+    shortcut: [2]u32 = [0, 0],
+    toggle: Toggle = .none,
+    expanded: ?bool = null,
+    selected: ?bool = null,
+    number: ?Range = null,
+    level: u16 = 0,
+    index: u32 = 0,
+    count: u32 = 0,
+    read_only: bool = false,
+    multiline: bool = false,
+    protected: bool = false,
+    modal: bool = false,
+    selection: ?[2]u32 = null,
+    actions: Actions = .{ },
+};
+
+// The UI as a screen reader sees it: node 0 the window, every node after
+// its parent.
+Tree := struct {
+    nodes: List(Node) = .{ },
+    kids: List(u32) = .{ },
+    text: List(u8) = .{ },
+    focus: u32 = NO_NODE,           // the node with the keyboard
+    active: bool = true,            // the window has the keyboard
+    frame: u64 = 0,                 // the Ui's frame it was built in
+};
+
+Tree.drop := proc(this: *mut Self, a: Allocator) {
+    this*.nodes mut&.drop(a);
+    this*.kids mut&.drop(a);
+    this*.text mut&.drop(a);
+};
+
+Tree.clear := proc(this: *mut Self) {
+    this*.nodes mut&.clear();
+    this*.kids mut&.clear();
+    this*.text mut&.clear();
+    this*.focus = NO_NODE;
+};
+
+// Makes this tree a copy of `from` (an adapter keeps the last one it told).
+Tree.copy := proc(this: *mut Self, a: Allocator, from: *Self) {
+    this.clear();
+    oom(this*.nodes mut&.extend(a, from*.nodes.elems));
+    oom(this*.kids mut&.extend(a, from*.kids.elems));
+    oom(this*.text mut&.extend(a, from*.text.elems));
+    this*.focus = from*.focus;
+    this*.active = from*.active;
+    this*.frame = from*.frame;
+};
+
+Tree.len := proc(this: *Self) -> usize {
+    return this*.nodes.elems.len;
+};
+
+Tree.node := proc(this: *Self, i: u32) -> *Node {
+    return this*.nodes.elems[usize.from(i)];
+};
+
+Tree.bytes := proc(this: *Self, r: [2]u32) -> *[]u8 {
+    return this*.text.elems[usize.from(r[0])..usize.from(r[0] + r[1])];
+};
+
+Tree.name := proc(this: *Self, i: u32) -> *[]u8 {
+    return this.bytes(this.node(i)*.name);
+};
+
+// Its value (null: it has none).
+Tree.value := proc(this: *Self, i: u32) -> ?*[]u8 {
+    n := this.node(i);
+    if !n*.has_value { return null }
+    return this.bytes(n*.value);
+};
+
+Tree.description := proc(this: *Self, i: u32) -> *[]u8 {
+    return this.bytes(this.node(i)*.description);
+};
+
+Tree.shortcut := proc(this: *Self, i: u32) -> *[]u8 {
+    return this.bytes(this.node(i)*.shortcut);
+};
+
+Tree.children := proc(this: *Self, i: u32) -> *[]u32 {
+    n := this.node(i);
+    return this*.kids.elems[usize.from(n*.kids)..usize.from(n*.kids + n*.nkids)];
+};
+
+// The node with this id.
+Tree.find := proc(this: *Self, id: u64) -> ?u32 {
+    for n: in this*.nodes.elems, i: u32 in 0.. {
+        if n*.id == id { return i }
+    }
+    return null;
+};
+
+// The first node (in order) of this role and name (a test driver's way in).
+Tree.find_named := proc(this: *Self, role: Role, name: *[]u8) -> ?u32 {
+    for n: in this*.nodes.elems, i: u32 in 0.. {
+        if n*.role == role and same(this.bytes(n*.name), name) { return i }
+    }
+    return null;
+};
+
+// Which child of its parent it is (0 the first).
+Tree.place := proc(this: *Self, i: u32) -> usize {
+    p := this.node(i)*.parent;
+    if p == NO_NODE { return 0 }
+    for k: in this.children(p), j: in 0.. {
+        if k* == i { return j }
+    }
+    return 0;
+};
+
+same := proc(a: *[]u8, b: *[]u8) -> bool {
+    if a.len != b.len { return false }
+    for x: in a, i: in 0.. {
+        if x* != b[i]* { return false }
+    }
+    return true;
+};
+
+// What a reader asks of a node.
+Request := struct {
+    id: u64,
+    action: Action,
+    number: f64 = 0.0,              // set_value of a slider or a number field
+    text: ?*[]u8 = null,            // set_value of a text field (copied)
+};
+
+// A request kept until the next frame: its text in the Ui's `request_text`.
+Asked := struct {
+    request: Request,
+    text: [2]u32 = [0, 0],
+    has_text: bool = false,
+};
+
+// The platform's adapter, as the Ui sees it.
+Reader := struct {
+    ctx: usize,
+    listening: *proc(ctx: usize) -> bool,           // something reads: build the tree each frame
+    update: *proc(ctx: usize, tree: *Tree),         // a frame's tree, when it was built
+    take: *proc(ctx: usize, u: *mut Ui),            // its requests since the last frame: `u.request(r)` each
+    drop: *proc(ctx: usize),                        // the Ui is done with it
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+// ---------------------------------------------------------------- describing
+
+// Says what element `i` is. Cheap when nothing listens: nothing is kept.
+Ui.describe := proc(this: *mut Self, i: u32, about: About) {
+    if !this*.describing and !about.hidden { return }
+    if this*.menus.scanning > 0 and !about.hidden { return }
+    info := Info{ .about = about };
+    info.about.name = null;
+    info.about.value = null;
+    info.about.description = null;
+    info.about.shortcut = null;
+    if about.name? => s: {
+        (start:, len:) = this.keep_text(s);
+        info.name = [start, len];
+        info.has_name = true;
+    }
+    if about.value? => s: {
+        (start:, len:) = this.keep_text(s);
+        info.value = [start, len];
+        info.has_value = true;
+    }
+    if about.description? => s: {
+        (start:, len:) = this.keep_text(s);
+        info.description = [start, len];
+    }
+    if about.shortcut? => s: {
+        (start:, len:) = this.keep_text(s);
+        info.shortcut = [start, len];
+    }
+    e := this.element(i);
+    if e*.info != NONE {
+        this*.infos.elems[usize.from(e*.info)]* = info;
+        return;
+    }
+    e*.info = u32.truncate(this*.infos.elems.len);
+    oom(this*.infos mut&.append(this*.a, info));
+};
+
+// Names element `i` (described already, or a group named so).
+Ui.name_element := proc(this: *mut Self, i: u32, name: *[]u8) {
+    if !this*.describing { return }
+    e := this.element(i);
+    if e*.info == NONE {
+        this.describe(i, .{ .role = .group, .name = name });
+        return;
+    }
+    (start:, len:) = this.keep_text(name);
+    info := this*.infos.elems[usize.from(e*.info)];
+    info*.name = [start, len];
+    info*.has_name = true;
+};
+
+// Names element `i` (described already) by bytes `start..start + len` of
+// the frame's text: the text of a label in it, say.
+Ui.name_range := proc(this: *mut Self, i: u32, start: u32, len: u32) {
+    if this.about_of(i)? => f: {
+        f*.name = [start, len];
+        f*.has_name = true;
+    }
+};
+
+// Names element `i` (described already) by the text of element `j`.
+Ui.labelled_by := proc(this: *mut Self, i: u32, j: u32) {
+    run := this.element(j)*.text;
+    this.name_range(i, run.start, run.len);
+};
+
+// Element `i`'s value (described already) is bytes `start..start + len`
+// of the frame's text.
+Ui.value_range := proc(this: *mut Self, i: u32, start: u32, len: u32) {
+    if this.about_of(i)? => f: {
+        f*.value = [start, len];
+        f*.has_value = true;
+    }
+};
+
+Ui.description_range := proc(this: *mut Self, i: u32, start: u32, len: u32) {
+    if this.about_of(i)? => f: { f*.description = [start, len] }
+};
+
+// What element `i` was described as (null: it wasn't).
+Ui.about_of := proc(this: *Self, i: u32) -> ?*mut Info {
+    e := this.element(i);
+    if e*.info == NONE { return null }
+    return this*.infos.elems[usize.from(e*.info)];
+};
+
+// The window's name, as a screen reader says it (its title, usually).
+Ui.name_window := proc(this: *mut Self, name: *[]u8) {
+    this*.window_name mut&.clear();
+    oom(this*.window_name mut&.extend(this*.a, name));
+};
+
+// ---------------------------------------------------------------- requests
+
+// A reader's request, acted on in the next frame.
+Ui.request := proc(this: *mut Self, r: Request) {
+    copy := r;
+    copy.text = null;
+    oom(this*.requests mut&.append(this*.a, .{ .request = copy, .text = [0, 0] }));
+    if r.text? => t: {
+        start := u32.truncate(this*.request_text.elems.len);
+        oom(this*.request_text mut&.extend(this*.a, t));
+        this*.requests.elems[this*.requests.elems.len - 1]*.text = [start, u32.truncate(t.len)];
+        this*.requests.elems[this*.requests.elems.len - 1]*.has_text = true;
+    }
+    this*.changed = true;
+};
+
+// At `begin`: the requests become this frame's; focus moves at once, and
+// expand, collapse and a click on what is already that way are dropped.
+Ui.take_requests := proc(this: *mut Self) {
+    if this*.reader? => r: { r.take*(r.ctx, this) }
+    this*.asked mut&.clear();
+    this*.asked_bytes mut&.clear();
+    oom(this*.asked_bytes mut&.extend(this*.a, this*.request_text.elems));
+    for q: in this*.requests.elems {
+        r := q*.request;
+        node := this*.access_tree&.find(r.id);
+        if r.action == .focus {
+            if node? => n: {
+                if this*.access_tree&.node(n)*.focusable {
+                    this*.focus = r.id;
+                    this*.reveal = true;
+                    this*.changed = true;
+                }
+            }
+            continue;
+        }
+        if r.action == .expand or r.action == .collapse {
+            // a click opens and closes them; only when it isn't that way already
+            want := r.action == .expand;
+            if node? => n: {
+                if this*.access_tree&.node(n)*.expanded? => open: {
+                    if open == want { continue }
+                }
+            }
+        }
+        oom(this*.asked mut&.append(this*.a, q*));
+    }
+    this*.requests mut&.clear();
+    this*.request_text mut&.clear();
+};
+
+// Whether a reader asked this frame for `action` on `id`.
+Ui.asked_for := proc(this: *Self, id: u64, action: Action) -> bool {
+    for q: in this*.asked.elems {
+        if q*.request.id != id { continue }
+        a := q*.request.action;
+        if a == action { return true }
+        // a click opens and closes; expand and collapse come as clicks
+        if action == .click and (a == .expand or a == .collapse) { return true }
+    }
+    return false;
+};
+
+// A value a reader set, or stepped, for the slider or number `id` that
+// has `value` from `lo` to `hi` (`step` an arrow's); null: none asked.
+Ui.asked_number := proc(this: *Self, id: u64, value: f64, lo: f64, hi: f64, step: f64) -> ?f64 {
+    for q: in this*.asked.elems {
+        r := q*.request;
+        if r.id != id { continue }
+        v := value;
+        if r.action == .set_value and !q*.has_text {
+            v = r.number;
+        } else if r.action == .increment {
+            v = value + step;
+        } else if r.action == .decrement {
+            v = value - step;
+        } else {
+            continue;
+        }
+        if v < lo { v = lo }
+        if v > hi { v = hi }
+        return v;
+    }
+    return null;
+};
+
+// A text a reader set for the field `id` (null: none asked).
+Ui.asked_text := proc(this: *Self, id: u64) -> ?*[]u8 {
+    for q: in this*.asked.elems {
+        if q*.request.id == id and q*.request.action == .set_value and q*.has_text {
+            return this*.asked_bytes.elems[usize.from(q*.text[0])..usize.from(q*.text[0] + q*.text[1])];
+        }
+    }
+    return null;
+};
+
+// Whether a tree is wanted this frame: something listens, or `access_on`.
+Ui.wants_tree := proc(this: *Self) -> bool {
+    if this*.access_on { return true }
+    if this*.reader? => r: { return r.listening*(r.ctx) }
+    return false;
+};
+
+// ---------------------------------------------------------------- the tree
+
+// The roles named by the text in them, when not named otherwise.
+named_by_content := proc(role: Role) -> bool {
+    return role == .button or role == .check_box or role == .radio_button or role == .toggle_switch
+        or role == .link or role == .tab or role == .menu_item or role == .list_item
+        or role == .tree_item or role == .cell or role == .column_header or role == .heading
+        or role == .tooltip or role == .status or role == .label or role == .paragraph
+        or role == .row;
+};
+
+// The roles whose text is theirs: what is written in them makes no
+// labels of its own (a field's text, a dropdown's choice).
+keeps_text := proc(role: Role) -> bool {
+    return named_by_content(role) or role == .text_input or role == .combo_box or role == .slider
+        or role == .spin_button or role == .progress_bar or role == .image or role == .canvas;
+};
+
+// How `walk` treats text: as labels, read into the name being made, or
+// left out.
+LABELS: u8 = 0;
+GATHER: u8 = 1;
+QUIET: u8 = 2;
+
+Build := struct {
+    u: *mut Ui,
+    t: *mut Tree,
+    gather: List(u8) = .{ },        // the text of the nodes named by their content, being read
+    k: f32,
+    window: Rect,
+};
+
+// Builds `u`'s tree from this frame's elements (after the layout).
+build := proc(u: *mut Ui) {
+    t := u*.access_tree mut&;
+    t.clear();
+    t*.frame = u*.frame;
+    t*.active = u*.window_active;
+    k := u*.scale;
+    window := Rect{ .w = u*.size[0] * k, .h = u*.size[1] * k };
+    b := Build{ .u = u, .t = t, .k = k, .window = window };
+    // the window
+    name := add_text(t, u*.a, u*.window_name.elems);
+    oom(t*.nodes mut&.append(u*.a, .{ .id = u*.elements.elems[0]*.id, .role = .window, .name = name, .rect = window }));
+    root := u*.elements.elems[0];
+    with c := root*.first while c != NONE {
+        walk(b mut&, c, 0, window, LABELS);
+        c = u.element(c)*.next;
+    }
+    b.gather mut&.drop(u*.a);
+    // the children, in order
+    n := t*.nodes.elems.len;
+    for node: in t*.nodes.elems {
+        if node*.parent != NO_NODE { t*.nodes.elems[usize.from(node*.parent)]*.nkids += 1 }
+    }
+    at: u32 = 0;
+    for node: in t*.nodes.elems {
+        node*.kids = at;
+        at += node*.nkids;
+        node*.nkids = 0;
+    }
+    oom(t*.kids mut&.resize(u*.a, usize.from(at)));
+    for node: in t*.nodes.elems[0..n], i: u32 in 0.. {
+        if node*.parent == NO_NODE { continue }
+        p := t*.nodes.elems[usize.from(node*.parent)];
+        t*.kids.elems[usize.from(p*.kids + p*.nkids)]* = i;
+        p*.nkids += 1;
+    }
+    if u*.focus != 0 {
+        if t.find(u*.focus)? => f: {
+            t*.focus = f;
+            // a list or a table with the keyboard: its selected row has it, as readers see it
+            role := t.node(f)*.role;
+            if role == .list_box or role == .table or role == .tree {
+                for k: in t.children(f) {
+                    if t.node(k*)*.selected == true { t*.focus = k* }
+                }
+            }
+        }
+    }
+};
+
+add_text := proc(t: *mut Tree, a: Allocator, bytes: *[]u8) -> [2]u32 {
+    start := u32.truncate(t*.text.elems.len);
+    oom(t*.text mut&.extend(a, bytes));
+    return [start, u32.truncate(bytes.len)];
+};
+
+// Adds element `i` (and what is in it) under node `parent`; `mode` says
+// what its text is (LABELS, GATHER, QUIET).
+walk := proc(b: *mut Build, i: u32, parent: u32, clip: Rect, mode: u8) {
+    u := b*.u;
+    t := b*.t;
+    e := u.element(i);
+    k := b*.k;
+    info: ?*mut Info = null;
+    if e*.info != NONE { info = u*.infos.elems[usize.from(e*.info)] }
+    if info? => f: {
+        if f*.about.hidden { return }
+    }
+    rect := Rect{ .x = e*.x * k, .y = e*.y * k, .w = e*.w * k, .h = e*.h * k };
+    own := b*.window if e*.box.float != null else clip;
+    seen := rect.intersect(own);
+    offscreen := seen.w <= 0.0 or seen.h <= 0.0;
+    node: u32 = NO_NODE;
+    gather_from: ?usize = null;
+    text := u.text_of(e*.text) if e*.has_text else u.text_of(.{ });
+    if info? => f: {
+        about := f*.about;
+        node = u32.truncate(t*.nodes.elems.len);
+        n := Node{
+            .id = e*.id, .parent = parent, .rect = rect, .offscreen = offscreen,
+            .focusable = e*.takes_focus, .disabled = e*.dim, .role = about.role,
+            .toggle = about.toggle, .expanded = about.expanded, .selected = about.selected,
+            .number = about.number, .level = about.level, .index = about.index, .count = about.count,
+            .read_only = about.read_only, .multiline = about.multiline, .protected = about.protected,
+            .modal = about.modal, .selection = about.selection, .actions = about.actions,
+        };
+        if e*.takes_focus and !e*.dim { n.actions.focus = true }
+        if f*.has_name {
+            n.name = add_text(t, u*.a, u.text_of(.{ .start = f*.name[0], .len = f*.name[1] }));
+        } else if named_by_content(about.role) {
+            gather_from = b*.gather.elems.len;
+        }
+        if f*.has_value {
+            n.value = add_text(t, u*.a, u.text_of(.{ .start = f*.value[0], .len = f*.value[1] }));
+            n.has_value = true;
+        }
+        n.description = add_text(t, u*.a, u.text_of(.{ .start = f*.description[0], .len = f*.description[1] }));
+        n.shortcut = add_text(t, u*.a, u.text_of(.{ .start = f*.shortcut[0], .len = f*.shortcut[1] }));
+        oom(t*.nodes mut&.append(u*.a, n));
+        if gather_from != null and e*.has_text and !f*.has_value { gather(b, text) }
+    } else if e*.has_text and text.len > 0 and mode != QUIET {
+        if mode == GATHER {
+            gather(b, text);
+        } else {
+            name := add_text(t, u*.a, text);
+            role: Role = .paragraph if e*.text.wrap else .label;
+            oom(t*.nodes mut&.append(u*.a, .{
+                .id = e*.id, .parent = parent, .rect = rect, .offscreen = offscreen,
+                .disabled = e*.dim, .role = role, .name = name,
+            }));
+        }
+    }
+    inner := seen if e*.box.clip or e*.box.scroll or e*.box.scroll_x else own;
+    under := node if node != NO_NODE else parent;
+    inside := mode;
+    if gather_from != null {
+        inside = GATHER;
+    } else if info? => f: {
+        inside = QUIET if keeps_text(f*.about.role) else LABELS;
+    }
+    with c := e*.first while c != NONE {
+        walk(b, c, under, inner, inside);
+        c = u.element(c)*.next;
+    }
+    if gather_from? => start: {
+        from := start;
+        if from < b*.gather.elems.len and b*.gather.elems[from]* == ' ' { from += 1 }
+        t*.nodes.elems[usize.from(node)]*.name = add_text(t, u*.a, b*.gather.elems[from..]);
+        b*.gather mut&.truncate(start);
+    }
+};
+
+// Adds text to the name being read, a space between.
+gather := proc(b: *mut Build, text: *[]u8) {
+    a := b*.u*.a;
+    g := b*.gather mut&;
+    if g*.elems.len > 0 and g*.elems[g*.elems.len - 1]* != ' ' { oom(g.append(a, ' ')) }
+    oom(g.extend(a, text));
+};
+
+// ---------------------------------------------------------------- numbers
+
+// A number as a reader says it: at most `digits` after the point, the
+// zeros at the end left out ("0.5", "12").
+Said := struct {
+    buf: [40]u8 = [0].repeat(40),
+    len: usize = 0,
+};
+
+Said.append := proc(this: *mut Self, bytes: *[]u8) {
+    for c: in bytes {
+        if this*.len < this*.buf.len {
+            this*.buf[this*.len] = c*;
+            this*.len += 1;
+        }
+    }
+};
+
+Said.bytes := proc(this: *Self) -> *[]u8 {
+    return this*.buf&[0..this*.len];
+};
+
+said_sink := proc(ctx: usize, bytes: *[]u8) -> bool {
+    s := (*mut Said).from(ctx);
+    for c: in bytes {
+        if s*.len < s*.buf.len {
+            s*.buf[s*.len] = c*;
+            s*.len += 1;
+        }
+    }
+    return true;
+};
+
+said_number := proc(v: f64, digits: u8 = 2) -> Said {
+    out := Said{ };
+    b: fmt.Buffer = undefined;
+    b.ctx = usize.from(out mut&);
+    b.sink = said_sink&;
+    b.len = 0;
+    b.failed = false;
+    spec := fmt.Spec{ .precision = usize.from(digits), .style = 'f' };
+    fmt.write(f64, b mut&, v + 0.0, spec&);
+    fmt.flush(b mut&);
+    // "0.50" says "0.5", "12.00" "12"
+    dot := false;
+    for c: in out.buf&[0..out.len] {
+        if c* == '.' { dot = true }
+    }
+    if dot {
+        while out.len > 0 and out.buf[out.len - 1] == '0' { out.len -= 1 }
+        if out.len > 0 and out.buf[out.len - 1] == '.' { out.len -= 1 }
+    }
+    if out.len == 2 and out.buf[0] == '-' and out.buf[1] == '0' {
+        out.buf[0] = '0';
+        out.len = 1;
+    }
+    return out;
+};

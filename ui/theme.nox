@@ -178,6 +178,46 @@ Theme.dark := proc() -> Self {
     };
 };
 
+// Black and white with yellow for what is selected or in focus, edges
+// that show, no shadows: for people who need the contrast (`Ui` takes it
+// itself when the system asks for high contrast: `Ui.follow_look`).
+Theme.high_contrast := proc() -> Self {
+    yellow := rgb(0xffff00);
+    white := rgb(0xffffff);
+    black := rgb(0x000000);
+    return .{
+        .background = black,
+        .panel = black,
+        .text = white,
+        .text_dim = rgb(0xc8c8c8),
+        .accent = yellow,
+        .on_accent = black,
+        .selection = rgb(0x1aebff),
+        .hover = rgb(0x3a3a00),
+        .border = white,
+        .field = black,
+        .danger = rgb(0xff6b6b),
+        .scrim = .{ .r = 0, .g = 0, .b = 0, .a = 200 },
+        .shadow = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 } },
+        .button = .{
+            .fill = black,
+            .hover = rgb(0x3a3a00),
+            .press = rgb(0x5a5a00),
+            .text = white,
+            .border = white,
+        },
+        .primary = .{
+            .fill = yellow,
+            .hover = rgb(0xffff80),
+            .press = rgb(0xd0d000),
+            .text = black,
+            .border = yellow,
+        },
+        .link = rgb(0x75e9ff),
+        .code = rgb(0x202020),
+    };
+};
+
 Theme.light := proc() -> Self {
     accent := rgb(0x2f6fdf);
     return .{

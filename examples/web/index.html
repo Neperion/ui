@@ -18,10 +18,12 @@
 //   nox build --target wasm32-freestanding -O fast examples/page.nox -o examples/web/page.wasm
 //   nox build --target wasm32-freestanding -O fast examples/page_gpu.nox -o examples/web/page_gpu.wasm --js examples/web/page_gpu.js
 // Serve this folder with the media library's js/media.js and
-// js/media-sound.js, gpu's js/gpu.js and the compiler's lib/js/nox.js
-// beside index.html.
+// js/media-sound.js, gpu's js/gpu.js, ui's js/ui-access.js and the
+// compiler's lib/js/nox.js beside index.html.
 import { Media } from "./media.js";
+import { UiAccess } from "./ui-access.js";
 const media = new Media(document.getElementById("app"));
+const access = new UiAccess(media);         // screen readers (js/ui-access.js)
 window.noxMedia = media;
 let adapter = null;
 if (navigator.gpu && !new URLSearchParams(location.search).has("cpu")) {
@@ -31,13 +33,13 @@ if (adapter) {
     const { load } = await import("./page_gpu.js");
     const { Gpu } = await import("./gpu.js");
     const gpu = new Gpu({ canvas: (id) => media.windows[id]?.canvas, log: (text) => console.error(text) });
-    const program = await load(fetch("page_gpu.wasm"), { ...media.imports(), ...gpu.imports() });
+    const program = await load(fetch("page_gpu.wasm"), { ...media.imports(), ...gpu.imports(), ...access.imports() });
     gpu.attach(program);
     window.noxGpu = gpu;
     await media.start(program);
 } else {
     const { load } = await import("./nox.js");
-    const program = await load(fetch("page.wasm"), media.imports());
+    const program = await load(fetch("page.wasm"), { ...media.imports(), ...access.imports() });
     await media.start(program);
 }
 </script>

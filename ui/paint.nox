@@ -28,8 +28,8 @@ Icon := icons.Icon;
 // A picture (`id` from `Ui.add_image`) in a box: its own size when the box
 // fits it; one side fixed and the other fitting, its shape kept; a box
 // sized otherwise holds it as large as fits, in the middle. `radius`
-// rounds its corners.
-Ui.image := proc(this: *mut Self, id: ImageId, b: Box = .{ }, radius: f32 = 0.0) {
+// rounds its corners; `alt` says what it shows, to a screen reader.
+Ui.image := proc(this: *mut Self, id: ImageId, b: Box = .{ }, radius: f32 = 0.0, alt: *str = ""&) {
     size := this.image_size(id);
     w := f32.from(size[0]);
     h := f32.from(size[1]);
@@ -45,6 +45,7 @@ Ui.image := proc(this: *mut Self, id: ImageId, b: Box = .{ }, radius: f32 = 0.0)
         }
     }
     i := this.leaf(this.id_next(), bb);
+    this.describe(i, .{ .role = .image, .name = alt if alt.len > 0 else null });
     this.paint_fit(i, .{ .image = .{ .rect = .{ }, .image = id, .source = .{ .w = w, .h = h }, .radius = radius } }, .contain);
 };
 
@@ -70,6 +71,7 @@ Ui.canvas := proc(this: *mut Self, name: *str, b: Box) -> Canvas {
     m := this.recall(id);
     this.remember(id, m);
     i := this.leaf(id, b);
+    this.describe(i, .{ .role = .canvas, .name = name });
     size: [2]f32 = [m.rect.w, m.rect.h];
     if m.seen == 0 {
         if b.width.fixed => w: { size[0] = w }
@@ -169,6 +171,7 @@ Ui.icon_button := proc(this: *mut Self, name: *str, icon: Icon) -> bool {
     });
     p := this.press(i);
     focused := this.focusable(i, p);
+    this.describe(i, .{ .role = .button, .name = name, .actions = .{ .click = true } });
     (hover:, held:) = this.lit(id, p.hover, p.held);
     e := this.element(i);
     e*.box.fill = t.button.hover.fade(hover).mix(t.button.press, held);

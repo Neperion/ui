@@ -19,6 +19,7 @@ font := import("ui/font.nox");
 clipboard := import("ui/clipboard.nox");
 rich := import("ui/rich.nox");
 markdown := import("ui/markdown.nox");
+access := import("ui/access.nox");
 
 export {
     Ui,
@@ -57,6 +58,17 @@ export {
     Span,
     Markdown,
     Host,
+    Role,
+    Toggle,
+    Actions,
+    Action,
+    Range,
+    About,
+    Node,
+    Tree,
+    Request,
+    Reader,
+    NO_NODE,
     Field,
     Number,
     Canvas,
@@ -114,6 +126,17 @@ BitmapGlyph := font.BitmapGlyph;
 Clipboard := clipboard.Clipboard;
 Host := clipboard.Host;
 Field := edit.Field;
+Role := access.Role;            // accessibility (ui/access.nox): what a node is to a screen reader
+Toggle := access.Toggle;
+Actions := access.Actions;
+Action := access.Action;
+Range := access.Range;
+About := access.About;
+Node := access.Node;
+Tree := access.Tree;
+Request := access.Request;
+Reader := access.Reader;
+NO_NODE := access.NO_NODE;
 Number := controls.Number;
 Canvas := paint.Canvas;
 Icon := paint.Icon;

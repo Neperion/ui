@@ -1,0 +1,1200 @@
+// Windows: the accessibility tree through UI Automation, for Narrator,
+// NVDA, JAWS and the other screen readers (and for test tools that drive
+// a program by its controls).
+//
+// The window is subclassed: WM_GETOBJECT for UI Automation's root is
+// answered with the root provider, every other message goes on to the
+// window's own procedure. A provider is a small COM object for one node,
+// by its id: it reads the last tree the Ui gave (`update`), so a node
+// that went away answers "not available". The providers say they use COM
+// threading, so their calls come on the window's thread, inside media's
+// message loop; what they ask for (Invoke, Toggle, SetValue...) waits
+// for the next frame, and the window is woken for it.
+//
+// Patterns: Invoke, Toggle, SelectionItem, ExpandCollapse, Value and
+// RangeValue. Events: focus, names, values and states as they change,
+// children coming and going, menus opening, status notices (live regions).
+// UIAutomationCore.dll is loaded when the window is attached.
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+access := import("access.nox");
+media_lib := import("media");
+
+export { Adapter, attach }
+
+Ui := core.Ui;
+Tree := access.Tree;
+Node := access.Node;
+Role := access.Role;
+Allocator := std.mem.Allocator;
+NO_NODE := access.NO_NODE;
+Handle := [*mut]u8;
+
+Guid := struct.ordered { a: u32, b: u16, c: u16, d: [8]u8 };
+
+// A VARIANT: its type, then 8 bytes of value (24 bytes on 64-bit Windows).
+Variant := struct.ordered { vt: u16, r1: u16 = 0, r2: u16 = 0, r3: u16 = 0, value: u64 = 0, more: u64 = 0 };
+
+UiaRect := struct.ordered { left: f64, top: f64, width: f64, height: f64 };
+Point := struct.ordered { x: i32, y: i32 };
+
+extern "kernel32" LoadLibraryW: proc.callconv(.winapi)(name: [*]u16) -> ?Handle;
+extern "kernel32" GetProcAddress: proc.callconv(.winapi)(module: Handle, name: [*]u8) -> ?[*mut]u8;
+extern "user32" SetWindowLongPtrW: proc.callconv(.winapi)(hwnd: Handle, index: i32, value: isize) -> isize;
+extern "user32" CallWindowProcW: proc.callconv(.winapi)(old: isize, hwnd: Handle, msg: u32, w: usize, l: isize) -> isize;
+extern "user32" SetPropW: proc.callconv(.winapi)(hwnd: Handle, name: [*]u16, data: ?Handle) -> i32;
+extern "user32" GetPropW: proc.callconv(.winapi)(hwnd: Handle, name: [*]u16) -> ?Handle;
+extern "user32" RemovePropW: proc.callconv(.winapi)(hwnd: Handle, name: [*]u16) -> ?Handle;
+extern "user32" ClientToScreen: proc.callconv(.winapi)(hwnd: Handle, point: *mut Point) -> i32;
+extern "user32" ScreenToClient: proc.callconv(.winapi)(hwnd: Handle, point: *mut Point) -> i32;
+extern "user32" GetForegroundWindow: proc.callconv(.winapi)() -> ?Handle;
+extern "ole32" CoInitializeEx: proc.callconv(.winapi)(reserved: ?[*mut]u8, model: u32) -> i32;
+extern "oleaut32" SysAllocStringLen: proc.callconv(.winapi)(text: [*]u16, len: u32) -> ?[*mut]u16;
+extern "oleaut32" SafeArrayCreateVector: proc.callconv(.winapi)(vt: u16, low: i32, count: u32) -> ?[*mut]u8;
+extern "oleaut32" SafeArrayPutElement: proc.callconv(.winapi)(array: [*mut]u8, index: *i32, value: *i32) -> i32;
+
+// UIAutomationCore.dll's calls (loaded, so no import library is needed;
+// on 64-bit Windows its calling convention is C's).
+ReturnProvider := *proc.callconv(.C)(hwnd: Handle, w: usize, l: isize, provider: ?*mut Provider) -> isize;
+HostFromHwnd := *proc.callconv(.C)(hwnd: Handle, out: *mut ?[*mut]u8) -> i32;
+RaiseEvent := *proc.callconv(.C)(provider: *mut Provider, id: i32) -> i32;
+RaiseProperty := *proc.callconv(.C)(provider: *mut Provider, id: i32, old: Variant, new: Variant) -> i32;
+RaiseStructure := *proc.callconv(.C)(provider: *mut Provider, kind: i32, ids: ?[*]i32, count: i32) -> i32;
+Listening := *proc.callconv(.C)() -> i32;
+Disconnect := *proc.callconv(.C)() -> i32;
+
+Uia := struct {
+    return_provider: ReturnProvider,
+    host_from_hwnd: HostFromHwnd,
+    raise_event: RaiseEvent,
+    raise_property: RaiseProperty,
+    raise_structure: RaiseStructure,
+    listening: Listening,
+    disconnect_all: Disconnect,
+};
+
+S_OK: u32 = 0;
+E_NOINTERFACE: u32 = 0x80004002;
+E_INVALIDARG: u32 = 0x80070057;
+UIA_E_ELEMENTNOTAVAILABLE: u32 = 0x80040201;
+UIA_E_ELEMENTNOTENABLED: u32 = 0x80040200;
+WM_GETOBJECT: u32 = 0x003d;
+WM_NCDESTROY: u32 = 0x0082;
+GWLP_WNDPROC: i32 = -4;
+UIA_ROOT_OBJECT_ID: isize = -25;
+COINIT_APARTMENTTHREADED: u32 = 2;
+
+VT_EMPTY: u16 = 0;
+VT_I4: u16 = 3;
+VT_R8: u16 = 5;
+VT_BSTR: u16 = 8;
+VT_BOOL: u16 = 11;
+VT_UNKNOWN: u16 = 13;
+
+// property ids
+P_RUNTIME_ID: i32 = 30000;
+P_CONTROL_TYPE: i32 = 30003;
+P_NAME: i32 = 30005;
+P_ACCELERATOR_KEY: i32 = 30006;
+P_HAS_KEYBOARD_FOCUS: i32 = 30008;
+P_IS_KEYBOARD_FOCUSABLE: i32 = 30009;
+P_IS_ENABLED: i32 = 30010;
+P_AUTOMATION_ID: i32 = 30011;
+P_HELP_TEXT: i32 = 30013;
+P_IS_CONTROL_ELEMENT: i32 = 30016;
+P_IS_CONTENT_ELEMENT: i32 = 30017;
+P_IS_PASSWORD: i32 = 30019;
+P_IS_OFFSCREEN: i32 = 30022;
+P_FRAMEWORK_ID: i32 = 30024;
+P_VALUE: i32 = 30045;
+P_RANGE_VALUE: i32 = 30047;
+P_EXPAND_STATE: i32 = 30070;
+P_IS_SELECTED: i32 = 30079;
+P_TOGGLE_STATE: i32 = 30086;
+P_LIVE_SETTING: i32 = 30135;
+P_POSITION_IN_SET: i32 = 30152;
+P_SIZE_OF_SET: i32 = 30153;
+P_LEVEL: i32 = 30154;
+P_FULL_DESCRIPTION: i32 = 30159;
+P_HEADING_LEVEL: i32 = 30173;
+P_IS_DIALOG: i32 = 30174;
+P_IS_MODAL: i32 = 30078;            // UIA_WindowIsModalPropertyId
+
+// pattern ids
+PAT_INVOKE: i32 = 10000;
+PAT_VALUE: i32 = 10002;
+PAT_RANGE_VALUE: i32 = 10003;
+PAT_EXPAND_COLLAPSE: i32 = 10005;
+PAT_SELECTION_ITEM: i32 = 10010;
+PAT_TOGGLE: i32 = 10015;
+
+// event ids
+E_STRUCTURE_CHANGED: i32 = 20002;
+E_MENU_OPENED: i32 = 20003;
+E_FOCUS_CHANGED: i32 = 20005;
+E_LIVE_REGION_CHANGED: i32 = 20024;
+
+IID_IUnknown := Guid{ .a = 0x00000000, .b = 0x0000, .c = 0x0000, .d = [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
+IID_Simple := Guid{ .a = 0xd6dd68d1, .b = 0x86fd, .c = 0x4332, .d = [0x86, 0x66, 0x9a, 0xbe, 0xde, 0xa2, 0xd2, 0x4c] };
+IID_Fragment := Guid{ .a = 0xf7063da8, .b = 0x8359, .c = 0x439c, .d = [0x92, 0x97, 0xbb, 0xc5, 0x29, 0x9a, 0x7d, 0x87] };
+IID_Root := Guid{ .a = 0x620ce2a5, .b = 0xab8f, .c = 0x40a9, .d = [0x86, 0xcb, 0xde, 0x3c, 0x75, 0x59, 0x9b, 0x58] };
+IID_Invoke := Guid{ .a = 0x54fcb24b, .b = 0xe18e, .c = 0x47a2, .d = [0xb4, 0xd3, 0xec, 0xcb, 0xe7, 0x75, 0x99, 0xa2] };
+IID_Toggle := Guid{ .a = 0x56d00bd0, .b = 0xc4f4, .c = 0x433c, .d = [0xa8, 0x36, 0x1a, 0x52, 0xa5, 0x7e, 0x08, 0x92] };
+IID_Value := Guid{ .a = 0xc7935180, .b = 0x6fb3, .c = 0x4201, .d = [0xb1, 0x74, 0x7d, 0xf7, 0x3a, 0xdb, 0xf6, 0x4a] };
+IID_Range := Guid{ .a = 0x36dc7aef, .b = 0x33e6, .c = 0x4691, .d = [0xaf, 0xe1, 0x2b, 0xe7, 0x27, 0x4b, 0x3d, 0x33] };
+IID_Expand := Guid{ .a = 0xd847d3a5, .b = 0xcab0, .c = 0x4a98, .d = [0x8c, 0x32, 0xec, 0xb4, 0x5c, 0x59, 0xad, 0x24] };
+IID_Select := Guid{ .a = 0x2acad808, .b = 0xb2d4, .c = 0x452d, .d = [0xa4, 0x07, 0x91, 0xff, 0x1a, 0xd1, 0x67, 0xb2] };
+
+same_guid := proc(a: *Guid, b: *Guid) -> bool {
+    return a*.a == b*.a and a*.b == b*.b and a*.c == b*.c and a*.d == b*.d;
+};
+
+// "nox.ui.access", the window property that holds the adapter
+static PROP: [14]u16 = ['n', 'o', 'x', '.', 'u', 'i', '.', 'a', 'c', 'c', 'e', 's', 's', 0];
+static UIA_DLL: [21]u16 = ['U', 'I', 'A', 'u', 't', 'o', 'm', 'a', 't', 'i', 'o', 'n', 'C', 'o', 'r', 'e', '.', 'd', 'l', 'l', 0];
+
+// ---------------------------------------------------------------- the adapter
+
+// A request a provider took, for the next frame (its text in `texts`).
+Asked := struct {
+    request: access.Request,
+    text: [2]u32 = [0, 0],
+    has_text: bool = false,
+};
+
+Adapter := struct {
+    a: Allocator,
+    hwnd: Handle,
+    window: *mut media_lib.Window,
+    uia: Uia,
+    old_proc: isize = 0,
+    root: *mut Provider = undefined,
+    tree: Tree = .{ },                  // the last frame's, as the providers read it
+    before: Tree = .{ },                // the one before (what changed is told)
+    told: bool = false,                 // `before` holds a tree
+    asked: bool = false,                // a client asked for the root
+    queue: List(Asked) = .{ },
+    texts: List(u8) = .{ },
+    live: u32 = 0,                      // providers handed out and not released
+    dead: bool = false,                 // the Ui let it go (providers still held answer "not available")
+    wide: List(u16) = .{ },             // scratch: text as UTF-16
+};
+
+// Attaches screen readers to window `win`, through UI Automation; null
+// when UIAutomationCore.dll isn't there.
+attach := proc(a: Allocator, win: *mut media_lib.Window) -> ?access.Reader {
+    if std.os.getenv("NOX_UI_ACCESS"&)? => v: {
+        if v.len == 1 and v[0]* == '0' { return null }      // turned off
+    }
+    trace("attach"&);
+    hwnd: Handle = undefined;
+    switch win.handle() {
+        .win32 => h: do { hwnd = h.hwnd }
+        else { return null }
+    }
+    lib := LoadLibraryW(UIA_DLL&[0..].ptr)? orelse return null;
+    trace("loaded"&);
+    uia := Uia{
+        .return_provider = (ReturnProvider).from(get(lib, "UiaReturnRawElementProvider\x00"&)? orelse return null),
+        .host_from_hwnd = (HostFromHwnd).from(get(lib, "UiaHostProviderFromHwnd\x00"&)? orelse return null),
+        .raise_event = (RaiseEvent).from(get(lib, "UiaRaiseAutomationEvent\x00"&)? orelse return null),
+        .raise_property = (RaiseProperty).from(get(lib, "UiaRaiseAutomationPropertyChangedEvent\x00"&)? orelse return null),
+        .raise_structure = (RaiseStructure).from(get(lib, "UiaRaiseStructureChangedEvent\x00"&)? orelse return null),
+        .listening = (Listening).from(get(lib, "UiaClientsAreListening\x00"&)? orelse return null),
+        .disconnect_all = (Disconnect).from(get(lib, "UiaDisconnectAllProviders\x00"&)? orelse return null),
+    };
+    trace("functions"&);
+    _ = CoInitializeEx(null, COINIT_APARTMENTTHREADED);     // (S_FALSE when the window's thread has COM already)
+    trace("com"&);
+    ad := a.create(Adapter).ok orelse panic("ui: out of memory");
+    ad* = .{ .a = a, .hwnd = hwnd, .window = win, .uia = uia };
+    ad*.root = ad.provider(0, true);
+    _ = SetPropW(hwnd, PROP&[0..].ptr, (Handle).from(usize.from(ad)));
+    trace("prop"&);
+    ad*.old_proc = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, isize.from(usize.from(window_proc&)));
+    trace("subclassed"&);
+    return .{
+        .ctx = usize.from(ad),
+        .listening = listening&,
+        .update = update&,
+        .take = take&,
+        .drop = drop&,
+    };
+};
+
+// NOX_UI_ACCESS_TRACE=1 says each step of attaching (for when a screen
+// reader doesn't see the program)
+trace := proc(what: *str) {
+    if std.os.getenv("NOX_UI_ACCESS_TRACE"&) != null { std.io.eprintln(f"ui access: {what*}") }
+};
+
+get := proc(lib: Handle, name: *str) -> ?usize {
+    p := GetProcAddress(lib, name.ptr)? orelse return null;
+    return usize.from(p);
+};
+
+window_proc := proc.callconv(.winapi)(hwnd: Handle, msg: u32, w: usize, l: isize) -> isize {
+    ad := (*mut Adapter).from(usize.from(GetPropW(hwnd, PROP&[0..].ptr)? orelse return 0));
+    if msg == WM_GETOBJECT and l == UIA_ROOT_OBJECT_ID and !ad*.dead {
+        trace("root asked"&);
+        ad*.asked = true;
+        uia := ad*.uia;
+        return call_return_provider(uia, hwnd, w, l, ad*.root);
+    }
+    old := ad*.old_proc;
+    if msg == WM_NCDESTROY {
+        uia := ad*.uia;
+        _ = call_return_provider(uia, hwnd, 0, 0, null);
+        _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old);
+        _ = RemovePropW(hwnd, PROP&[0..].ptr);
+        ad*.dead = true;
+    }
+    return CallWindowProcW(old, hwnd, msg, w, l);
+};
+
+listening := proc(ctx: usize) -> bool {
+    ad := (*mut Adapter).from(ctx);
+    uia := ad*.uia;
+    return ad*.asked or call_listening(uia) != 0;
+};
+
+take := proc(ctx: usize, u: *mut Ui) {
+    ad := (*mut Adapter).from(ctx);
+    for q: in ad*.queue.elems {
+        r := q*.request;
+        if q*.has_text { r.text = ad*.texts.elems[usize.from(q*.text[0])..usize.from(q*.text[0] + q*.text[1])] }
+        u.request(r);
+    }
+    ad*.queue mut&.clear();
+    ad*.texts mut&.clear();
+};
+
+drop := proc(ctx: usize) {
+    ad := (*mut Adapter).from(ctx);
+    if !ad*.dead {
+        uia := ad*.uia;
+        _ = call_return_provider(uia, ad*.hwnd, 0, 0, null);
+        _ = SetWindowLongPtrW(ad*.hwnd, GWLP_WNDPROC, ad*.old_proc);
+        _ = RemovePropW(ad*.hwnd, PROP&[0..].ptr);
+        ad*.dead = true;
+    }
+    uia := ad*.uia;
+    _ = call_disconnect_all(uia);
+    ad*.root*.refs -= 1;
+    if ad*.root*.refs == 0 { ad*.a.destroy(ad*.root) }
+    ad*.tree mut&.drop(ad*.a);
+    ad*.before mut&.drop(ad*.a);
+    ad*.queue mut&.drop(ad*.a);
+    ad*.texts mut&.drop(ad*.a);
+    ad*.wide mut&.drop(ad*.a);
+    // (providers a client still holds keep the adapter: they answer "not available")
+    if ad*.live == 0 { ad*.a.destroy(ad) }
+};
+
+// Takes a request from a provider, for the next frame, and wakes the window.
+Adapter.ask := proc(this: *mut Self, r: access.Request) {
+    q := Asked{ .request = r };
+    q.request.text = null;
+    if r.text? => t: {
+        q.text = [u32.truncate(this*.texts.elems.len), u32.truncate(t.len)];
+        q.has_text = true;
+        oom(this*.texts mut&.extend(this*.a, t));
+    }
+    oom(this*.queue mut&.append(this*.a, q));
+    this*.window.wake();
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+// The last frame's node with this id (null: gone).
+Adapter.node := proc(this: *Self, id: u64) -> ?u32 {
+    if this*.dead or this*.tree.nodes.elems.len == 0 { return null }
+    if id == 0 { return 0 }
+    return this*.tree&.find(id);
+};
+
+// ---------------------------------------------------------------- what changed
+
+update := proc(ctx: usize, tree: *Tree) {
+    ad := (*mut Adapter).from(ctx);
+    if ad*.dead { return }
+    (ad*.before, ad*.tree) = (ad*.tree, ad*.before);
+    ad*.tree mut&.copy(ad*.a, tree);
+    if !ad*.told {
+        ad*.told = true;
+        return;
+    }
+    uia := ad*.uia;
+    if !(ad*.asked or call_listening(uia) != 0) { return }
+    ad.tell_changes();
+};
+
+Adapter.tell_changes := proc(this: *mut Self) {
+    t := this*.tree&;
+    b := this*.before&;
+    for n: in t*.nodes.elems, i: u32 in 0.. {
+        if i == 0 { continue }
+        found := b.find(n*.id);
+        if found == null {
+            if n*.role == .status { this.raise(n*.id, E_LIVE_REGION_CHANGED) }
+            if n*.role == .menu { this.raise(n*.id, E_MENU_OPENED) }
+            continue;
+        }
+        was := found? orelse 0;
+        o := b.node(was);
+        if !same(t.name(i), b.name(was)) { this.tell_text(n*.id, P_NAME, t.name(i)) }
+        if n*.has_value and !n*.protected and (!o*.has_value or !same(t.bytes(n*.value), b.bytes(o*.value))) {
+            this.tell_text(n*.id, P_VALUE, t.bytes(n*.value));
+        }
+        if n*.toggle != o*.toggle { this.tell(n*.id, P_TOGGLE_STATE, int_variant(toggle_state(n*.toggle)), int_variant(toggle_state(o*.toggle))) }
+        if n*.expanded != o*.expanded { this.tell(n*.id, P_EXPAND_STATE, int_variant(expand_state(n)), int_variant(expand_state(o))) }
+        if n*.selected != o*.selected { this.tell(n*.id, P_IS_SELECTED, bool_variant(n*.selected == true), bool_variant(o*.selected == true)) }
+        if n*.number? => v: {
+            if o*.number? => w: {
+                if v.value != w.value { this.tell(n*.id, P_RANGE_VALUE, real_variant(v.value), real_variant(w.value)) }
+            }
+        }
+        if n*.disabled != o*.disabled { this.tell(n*.id, P_IS_ENABLED, bool_variant(!n*.disabled), bool_variant(!o*.disabled)) }
+        if !same_children(t, i, b, was) { this.structure(n*.id) }
+    }
+    if !same_children(t, 0, b, 0) { this.structure(0) }
+    // the focus
+    f := t*.focus;
+    was_id: u64 = 0;
+    if b*.focus != NO_NODE { was_id = b.node(b*.focus)*.id }
+    if f != NO_NODE and f != 0 and t.node(f)*.id != was_id {
+        if GetForegroundWindow()? => fg: {
+            if usize.from(fg) == usize.from(this*.hwnd) { this.raise(t.node(f)*.id, E_FOCUS_CHANGED) }
+        }
+    }
+};
+
+same := proc(a: *[]u8, b: *[]u8) -> bool {
+    if a.len != b.len { return false }
+    for x: in a, i: in 0.. {
+        if x* != b[i]* { return false }
+    }
+    return true;
+};
+
+same_children := proc(t: *Tree, i: u32, b: *Tree, j: u32) -> bool {
+    x := t.children(i);
+    y := b.children(j);
+    if x.len != y.len { return false }
+    for k: in x, n: in 0.. {
+        if t.node(k*)*.id != b.node(y[n]*)*.id { return false }
+    }
+    return true;
+};
+
+Adapter.raise := proc(this: *mut Self, id: u64, event: i32) {
+    p := this.provider(id, id == 0);
+    uia := this*.uia;
+    _ = call_raise_event(uia, p, event);
+    _ = provider_release(usize.from(p));
+};
+
+Adapter.tell := proc(this: *mut Self, id: u64, property: i32, new: Variant, old: Variant) {
+    p := this.provider(id, false);
+    uia := this*.uia;
+    _ = call_raise_property(uia, p, property, old, new);
+    _ = provider_release(usize.from(p));
+};
+
+Adapter.tell_text := proc(this: *mut Self, id: u64, property: i32, text: *[]u8) {
+    p := this.provider(id, false);
+    uia := this*.uia;
+    _ = call_raise_property(uia, p, property, Variant{ .vt = VT_EMPTY }, this.bstr_variant(text));
+    _ = provider_release(usize.from(p));
+};
+
+// Children came or went under node `id` (0: the root).
+Adapter.structure := proc(this: *mut Self, id: u64) {
+    p := this.provider(id, id == 0);
+    ids := runtime_id(id);
+    uia := this*.uia;
+    _ = call_raise_structure(uia, p, 2, ids&[0..].ptr, 3);     // StructureChangeType_ChildrenInvalidated
+    _ = provider_release(usize.from(p));
+};
+
+runtime_id := proc(id: u64) -> [3]i32 {
+    return [3, i32.bitcast(u32.truncate(id)), i32.bitcast(u32.truncate(id >> 32))];   // UiaAppendRuntimeId, then the id
+};
+
+// ---------------------------------------------------------------- variants
+
+int_variant := proc(v: i32) -> Variant {
+    return .{ .vt = VT_I4, .value = u64.from(u32.bitcast(v)) };
+};
+
+bool_variant := proc(v: bool) -> Variant {
+    return .{ .vt = VT_BOOL, .value = 0xffff if v else 0 };       // VARIANT_TRUE is -1
+};
+
+real_variant := proc(v: f64) -> Variant {
+    return .{ .vt = VT_R8, .value = u64.bitcast(v) };
+};
+
+// UTF-8 as UTF-16, in `wide` (0 after it).
+Adapter.widen := proc(this: *mut Self, text: *[]u8) -> *[]u16 {
+    w := this*.wide mut&;
+    w.clear();
+    i: usize = 0;
+    while i < text.len {
+        b := u32.from(text[i]*);
+        c: u32 = 0xfffd;
+        n: usize = 1;
+        if b < 0x80 {
+            c = b;
+        } else if b >= 0xc0 and b < 0xe0 and i + 1 < text.len {
+            c = (b & 0x1f) << 6 | u32.from(text[i + 1]*) & 0x3f;
+            n = 2;
+        } else if b >= 0xe0 and b < 0xf0 and i + 2 < text.len {
+            c = (b & 0x0f) << 12 | (u32.from(text[i + 1]*) & 0x3f) << 6 | u32.from(text[i + 2]*) & 0x3f;
+            n = 3;
+        } else if b >= 0xf0 and i + 3 < text.len {
+            c = (b & 0x07) << 18 | (u32.from(text[i + 1]*) & 0x3f) << 12 | (u32.from(text[i + 2]*) & 0x3f) << 6 | u32.from(text[i + 3]*) & 0x3f;
+            n = 4;
+        }
+        if c >= 0x10000 {
+            c -= 0x10000;
+            oom(w.append(this*.a, u16.truncate(0xd800 + (c >> 10))));
+            oom(w.append(this*.a, u16.truncate(0xdc00 + (c & 0x3ff))));
+        } else {
+            oom(w.append(this*.a, u16.truncate(c)));
+        }
+        i += n;
+    }
+    n := w*.elems.len;
+    oom(w.append(this*.a, 0));
+    return w*.elems[0..n];
+};
+
+// UTF-16 (0-terminated) as UTF-8.
+narrow := proc(a: Allocator, text: [*]u16, out: *mut List(u8)) {
+    i: usize = 0;
+    while text[i]* != 0 {
+        c := u32.from(text[i]*);
+        i += 1;
+        if c >= 0xd800 and c < 0xdc00 and text[i]* >= 0xdc00 and text[i]* < 0xe000 {
+            c = 0x10000 + ((c - 0xd800) << 10) + (u32.from(text[i]*) - 0xdc00);
+            i += 1;
+        }
+        if c < 0x80 {
+            oom(out.append(a, u8.truncate(c)));
+        } else if c < 0x800 {
+            oom(out.append(a, u8.truncate(0xc0 | c >> 6)));
+            oom(out.append(a, u8.truncate(0x80 | c & 0x3f)));
+        } else if c < 0x10000 {
+            oom(out.append(a, u8.truncate(0xe0 | c >> 12)));
+            oom(out.append(a, u8.truncate(0x80 | c >> 6 & 0x3f)));
+            oom(out.append(a, u8.truncate(0x80 | c & 0x3f)));
+        } else {
+            oom(out.append(a, u8.truncate(0xf0 | c >> 18)));
+            oom(out.append(a, u8.truncate(0x80 | c >> 12 & 0x3f)));
+            oom(out.append(a, u8.truncate(0x80 | c >> 6 & 0x3f)));
+            oom(out.append(a, u8.truncate(0x80 | c & 0x3f)));
+        }
+    }
+};
+
+Adapter.bstr := proc(this: *mut Self, text: *[]u8) -> ?[*mut]u16 {
+    w := this.widen(text);
+    return SysAllocStringLen(w.ptr, u32.truncate(w.len));
+};
+
+Adapter.bstr_variant := proc(this: *mut Self, text: *[]u8) -> Variant {
+    s := this.bstr(text);
+    return .{ .vt = VT_BSTR, .value = u64.from(usize.from(s? orelse return .{ .vt = VT_EMPTY })) };
+};
+
+// ---------------------------------------------------------------- providers
+
+// One node as UI Automation sees it: its interfaces' tables first, one
+// pointer each, so that each interface is a pointer into the object.
+Provider := struct.ordered {
+    simple: *SimpleTable,
+    fragment: *FragmentTable,
+    root_table: *RootTable,
+    invoke: *InvokeTable,
+    toggle: *ToggleTable,
+    value: *ValueTable,
+    range: *RangeTable,
+    expand: *ExpandTable,
+    select: *SelectTable,
+    refs: u32 = 1,
+    adapter: *mut Adapter,
+    id: u64,
+    is_root: bool,
+};
+
+// where each interface's pointer is in a Provider
+AT_SIMPLE: usize = 0;
+AT_FRAGMENT: usize = 8;
+AT_ROOT: usize = 16;
+AT_INVOKE: usize = 24;
+AT_TOGGLE: usize = 32;
+AT_VALUE: usize = 40;
+AT_RANGE: usize = 48;
+AT_EXPAND: usize = 56;
+AT_SELECT: usize = 64;
+
+// A new provider for node `id` (the caller has its one reference).
+Adapter.provider := proc(this: *mut Self, id: u64, root: bool) -> *mut Provider {
+    p := this*.a.create(Provider).ok orelse panic("ui: out of memory");
+    p* = .{
+        .simple = SIMPLE&, .fragment = FRAGMENT&, .root_table = ROOT&, .invoke = INVOKE&, .toggle = TOGGLE&,
+        .value = VALUE&, .range = RANGE&, .expand = EXPAND&, .select = SELECT&,
+        .adapter = this, .id = id, .is_root = root,
+    };
+    this*.live += 1;
+    return p;
+};
+
+// The provider an interface pointer `this` is in, `at` bytes from its start.
+of := proc(this: usize, at: usize) -> *mut Provider {
+    return (*mut Provider).from(this - at);
+};
+
+// (`this` is the provider's address, from any of its interfaces once adjusted)
+QueryFn := *proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32;
+RefFn := *proc.callconv(.winapi)(this: usize) -> u32;
+
+SimpleTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    options: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
+    pattern: *proc.callconv(.winapi)(this: usize, id: i32, out: *mut usize) -> u32,
+    property: *proc.callconv(.winapi)(this: usize, id: i32, out: *mut Variant) -> u32,
+    host: *proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u8) -> u32,
+};
+
+FragmentTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    navigate: *proc.callconv(.winapi)(this: usize, direction: i32, out: *mut usize) -> u32,
+    runtime_id: *proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u8) -> u32,
+    bounds: *proc.callconv(.winapi)(this: usize, out: *mut UiaRect) -> u32,
+    embedded: *proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u8) -> u32,
+    set_focus: *proc.callconv(.winapi)(this: usize) -> u32,
+    root: *proc.callconv(.winapi)(this: usize, out: *mut usize) -> u32,
+};
+
+RootTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    at_point: *proc.callconv(.winapi)(this: usize, x: f64, y: f64, out: *mut usize) -> u32,
+    focus: *proc.callconv(.winapi)(this: usize, out: *mut usize) -> u32,
+};
+
+InvokeTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    invoke: *proc.callconv(.winapi)(this: usize) -> u32,
+};
+
+ToggleTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    toggle: *proc.callconv(.winapi)(this: usize) -> u32,
+    state: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
+};
+
+ValueTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    set: *proc.callconv(.winapi)(this: usize, text: [*]u16) -> u32,
+    get: *proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u16) -> u32,
+    read_only: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
+};
+
+RangeTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    set: *proc.callconv(.winapi)(this: usize, v: f64) -> u32,
+    get: *proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32,
+    read_only: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
+    max: *proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32,
+    min: *proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32,
+    large: *proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32,
+    small: *proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32,
+};
+
+ExpandTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    expand: *proc.callconv(.winapi)(this: usize) -> u32,
+    collapse: *proc.callconv(.winapi)(this: usize) -> u32,
+    state: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
+};
+
+SelectTable := struct.ordered {
+    query: QueryFn, add_ref: RefFn, release: RefFn,
+    select: *proc.callconv(.winapi)(this: usize) -> u32,
+    add: *proc.callconv(.winapi)(this: usize) -> u32,
+    remove: *proc.callconv(.winapi)(this: usize) -> u32,
+    selected: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
+    container: *proc.callconv(.winapi)(this: usize, out: *mut usize) -> u32,
+};
+
+// IUnknown, once for each interface (each knows where it is in the object)
+q_simple := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_SIMPLE), iid, out) };
+q_fragment := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_FRAGMENT), iid, out) };
+q_root := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_ROOT), iid, out) };
+q_invoke := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_INVOKE), iid, out) };
+q_toggle := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_TOGGLE), iid, out) };
+q_value := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_VALUE), iid, out) };
+q_range := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_RANGE), iid, out) };
+q_expand := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_EXPAND), iid, out) };
+q_select := proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> u32 { return query(of(this, AT_SELECT), iid, out) };
+r_simple := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_SIMPLE)) };
+r_fragment := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_FRAGMENT)) };
+r_root := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_ROOT)) };
+r_invoke := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_INVOKE)) };
+r_toggle := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_TOGGLE)) };
+r_value := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_VALUE)) };
+r_range := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_RANGE)) };
+r_expand := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_EXPAND)) };
+r_select := proc.callconv(.winapi)(this: usize) -> u32 { return add_ref(of(this, AT_SELECT)) };
+x_simple := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_SIMPLE)) };
+x_fragment := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_FRAGMENT)) };
+x_root := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_ROOT)) };
+x_invoke := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_INVOKE)) };
+x_toggle := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_TOGGLE)) };
+x_value := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_VALUE)) };
+x_range := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_RANGE)) };
+x_expand := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_EXPAND)) };
+x_select := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_SELECT)) };
+
+static SIMPLE: SimpleTable = .{
+    .query = q_simple&, .add_ref = r_simple&, .release = x_simple&,
+    .options = simple_options&, .pattern = simple_pattern&, .property = simple_property&, .host = simple_host&,
+};
+static FRAGMENT: FragmentTable = .{
+    .query = q_fragment&, .add_ref = r_fragment&, .release = x_fragment&,
+    .navigate = fragment_navigate&, .runtime_id = fragment_runtime_id&, .bounds = fragment_bounds&,
+    .embedded = fragment_embedded&, .set_focus = fragment_set_focus&, .root = fragment_root&,
+};
+static ROOT: RootTable = .{ .query = q_root&, .add_ref = r_root&, .release = x_root&, .at_point = root_at_point&, .focus = root_focus& };
+static INVOKE: InvokeTable = .{ .query = q_invoke&, .add_ref = r_invoke&, .release = x_invoke&, .invoke = invoke_invoke& };
+static TOGGLE: ToggleTable = .{ .query = q_toggle&, .add_ref = r_toggle&, .release = x_toggle&, .toggle = toggle_toggle&, .state = toggle_state_of& };
+static VALUE: ValueTable = .{ .query = q_value&, .add_ref = r_value&, .release = x_value&, .set = value_set&, .get = value_get&, .read_only = value_read_only& };
+static RANGE: RangeTable = .{
+    .query = q_range&, .add_ref = r_range&, .release = x_range&,
+    .set = range_set&, .get = range_get&, .read_only = range_read_only&,
+    .max = range_max&, .min = range_min&, .large = range_large&, .small = range_small&,
+};
+static EXPAND: ExpandTable = .{ .query = q_expand&, .add_ref = r_expand&, .release = x_expand&, .expand = expand_expand&, .collapse = expand_collapse&, .state = expand_state_of& };
+static SELECT: SelectTable = .{
+    .query = q_select&, .add_ref = r_select&, .release = x_select&,
+    .select = select_select&, .add = select_select&, .remove = select_remove&, .selected = select_selected&, .container = select_container&,
+};
+
+query := proc(p: *mut Provider, iid: *Guid, out: *mut usize) -> u32 {
+    base := usize.from(p);
+    at: ?usize = null;
+    if same_guid(iid, IID_IUnknown&) or same_guid(iid, IID_Simple&) { at = AT_SIMPLE }
+    if same_guid(iid, IID_Fragment&) { at = AT_FRAGMENT }
+    if same_guid(iid, IID_Root&) and p*.is_root { at = AT_ROOT }
+    if at == null {
+        // a pattern's interface, when the node has it
+        if p*.adapter.node(p*.id)? => i: {
+            n := p*.adapter*.tree&.node(i);
+            if same_guid(iid, IID_Invoke&) and has_pattern(n, PAT_INVOKE) { at = AT_INVOKE }
+            if same_guid(iid, IID_Toggle&) and has_pattern(n, PAT_TOGGLE) { at = AT_TOGGLE }
+            if same_guid(iid, IID_Value&) and has_pattern(n, PAT_VALUE) { at = AT_VALUE }
+            if same_guid(iid, IID_Range&) and has_pattern(n, PAT_RANGE_VALUE) { at = AT_RANGE }
+            if same_guid(iid, IID_Expand&) and has_pattern(n, PAT_EXPAND_COLLAPSE) { at = AT_EXPAND }
+            if same_guid(iid, IID_Select&) and has_pattern(n, PAT_SELECTION_ITEM) { at = AT_SELECT }
+        }
+    }
+    if at? => k: {
+        out* = base + k;
+        p*.refs += 1;
+        return S_OK;
+    }
+    out* = 0;
+    return E_NOINTERFACE;
+};
+
+add_ref := proc(p: *mut Provider) -> u32 {
+    p*.refs += 1;
+    return p*.refs;
+};
+
+release := proc(p: *mut Provider) -> u32 {
+    if p*.refs > 0 { p*.refs -= 1 }
+    n := p*.refs;
+    if n == 0 {
+        ad := p*.adapter;
+        ad*.live -= 1;
+        a := ad*.a;
+        a.destroy(p);
+        if ad*.dead and ad*.live == 0 { a.destroy(ad) }
+    }
+    return n;
+};
+
+provider_release := proc(this: usize) -> u32 {
+    return release(of(this, AT_SIMPLE));
+};
+
+// Which patterns a node has.
+has_pattern := proc(n: *Node, pattern: i32) -> bool {
+    if pattern == PAT_TOGGLE { return n*.toggle != .none and n*.role != .radio_button }
+    if pattern == PAT_SELECTION_ITEM { return n*.selected != null }
+    if pattern == PAT_EXPAND_COLLAPSE { return n*.expanded != null }
+    if pattern == PAT_INVOKE { return n*.actions.click and n*.toggle == .none and n*.selected == null }
+    if pattern == PAT_VALUE { return n*.has_value and (n*.role == .text_input or n*.role == .combo_box) or n*.protected }
+    if pattern == PAT_RANGE_VALUE { return n*.number != null }
+    return false;
+};
+
+// ---- IRawElementProviderSimple
+
+simple_options := proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32 {
+    _ = this;
+    out* = 0x1 | 0x20;          // ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading
+    return S_OK;
+};
+
+simple_pattern := proc.callconv(.winapi)(this: usize, id: i32, out: *mut usize) -> u32 {
+    p := of(this, AT_SIMPLE);
+    out* = 0;
+    i := p*.adapter.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    n := p*.adapter*.tree&.node(i);
+    if !has_pattern(n, id) { return S_OK }
+    at: usize = 0;
+    if id == PAT_INVOKE { at = AT_INVOKE }
+    if id == PAT_TOGGLE { at = AT_TOGGLE }
+    if id == PAT_VALUE { at = AT_VALUE }
+    if id == PAT_RANGE_VALUE { at = AT_RANGE }
+    if id == PAT_EXPAND_COLLAPSE { at = AT_EXPAND }
+    if id == PAT_SELECTION_ITEM { at = AT_SELECT }
+    out* = usize.from(p) + at;
+    p*.refs += 1;
+    return S_OK;
+};
+
+simple_host := proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u8) -> u32 {
+    p := of(this, AT_SIMPLE);
+    out* = null;
+    if p*.is_root and !p*.adapter*.dead {
+        uia := p*.adapter*.uia;
+        return u32.bitcast(call_host_from_hwnd(uia, p*.adapter*.hwnd, out));
+    }
+    return S_OK;
+};
+
+simple_property := proc.callconv(.winapi)(this: usize, id: i32, out: *mut Variant) -> u32 {
+    p := of(this, AT_SIMPLE);
+    ad := p*.adapter;
+    out* = .{ .vt = VT_EMPTY };
+    i := ad.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    t := ad*.tree&;
+    n := t.node(i);
+    if p*.is_root {
+        // the window's own provider says the rest
+        if id == P_FRAMEWORK_ID { out* = ad.bstr_variant("nox-ui"&) }
+        return S_OK;
+    }
+    if id == P_CONTROL_TYPE {
+        out* = int_variant(control_type(n));
+    } else if id == P_NAME {
+        out* = ad.bstr_variant(t.name(i));
+    } else if id == P_HELP_TEXT or id == P_FULL_DESCRIPTION {
+        if t.description(i).len > 0 { out* = ad.bstr_variant(t.description(i)) }
+    } else if id == P_ACCELERATOR_KEY {
+        if t.shortcut(i).len > 0 { out* = ad.bstr_variant(t.shortcut(i)) }
+    } else if id == P_AUTOMATION_ID {
+        said := hex(n*.id);
+        out* = ad.bstr_variant(said&[0..]);
+    } else if id == P_FRAMEWORK_ID {
+        out* = ad.bstr_variant("nox-ui"&);
+    } else if id == P_HAS_KEYBOARD_FOCUS {
+        out* = bool_variant(t*.focus == i);
+    } else if id == P_IS_KEYBOARD_FOCUSABLE {
+        out* = bool_variant(n*.actions.focus);
+    } else if id == P_IS_ENABLED {
+        out* = bool_variant(!n*.disabled);
+    } else if id == P_IS_OFFSCREEN {
+        out* = bool_variant(n*.offscreen);
+    } else if id == P_IS_PASSWORD {
+        out* = bool_variant(n*.protected);
+    } else if id == P_IS_CONTROL_ELEMENT or id == P_IS_CONTENT_ELEMENT {
+        out* = bool_variant(true);
+    } else if id == P_POSITION_IN_SET {
+        if n*.index > 0 { out* = int_variant(i32.from(n*.index)) }
+    } else if id == P_SIZE_OF_SET {
+        if n*.count > 0 { out* = int_variant(i32.from(n*.count)) }
+    } else if id == P_LEVEL {
+        if n*.level > 0 and n*.role != .heading { out* = int_variant(i32.from(n*.level)) }
+    } else if id == P_HEADING_LEVEL {
+        if n*.role == .heading {
+            level := n*.level if n*.level > 0 and n*.level <= 9 else 2;
+            out* = int_variant(80050 + i32.from(level));       // HeadingLevel1 is 80051
+        }
+    } else if id == P_IS_DIALOG {
+        out* = bool_variant(n*.role == .dialog);
+    } else if id == P_LIVE_SETTING {
+        if n*.role == .status { out* = int_variant(1) }       // Polite
+        if n*.role == .alert { out* = int_variant(2) }        // Assertive
+    } else if id == P_TOGGLE_STATE {
+        if has_pattern(n, PAT_TOGGLE) { out* = int_variant(toggle_state(n*.toggle)) }
+    } else if id == P_VALUE {
+        if n*.has_value and !n*.protected { out* = ad.bstr_variant(t.bytes(n*.value)) }
+    }
+    return S_OK;
+};
+
+hex := proc(v: u64) -> [17]u8 {
+    out: [17]u8 = [0].repeat(17);
+    digits := "0123456789abcdef"&;
+    for k: in 0..16 {
+        out[k] = digits[usize.from(v >> (u64.from(15 - k) * 4) & 0xf)]*;
+    }
+    return out;
+};
+
+control_type := proc(n: *Node) -> i32 {
+    switch n*.role {
+        .window do { return 50032 }
+        .group do { return 50026 }
+        .label, .paragraph, .heading, .status, .alert, .cell do { return 50020 }     // Text
+        .button do { return 50000 }
+        .toggle_switch do { return 50000 }      // a button that toggles (as Windows' own switches)
+        .check_box do { return 50002 }
+        .radio_button do { return 50013 }
+        .slider do { return 50015 }
+        .spin_button do { return 50016 }
+        .text_input do { return 50004 }         // Edit
+        .combo_box do { return 50003 }
+        .list_box, .list do { return 50008 }
+        .list_item do { return 50007 }
+        .table do { return 50036 }
+        .row do { return 50029 }                // DataItem
+        .column_header do { return 50035 }      // HeaderItem
+        .tree do { return 50023 }
+        .tree_item do { return 50024 }
+        .menu_bar do { return 50010 }
+        .menu do { return 50009 }
+        .menu_item do { return 50011 }
+        .tab_list do { return 50018 }
+        .tab do { return 50019 }
+        .tab_panel, .scroll_view do { return 50033 }    // Pane
+        .dialog do { return 50032 }             // Window
+        .tooltip do { return 50022 }
+        .progress_bar do { return 50012 }
+        .image do { return 50006 }
+        .link do { return 50005 }
+        .separator do { return 50038 }
+        .canvas do { return 50025 }             // Custom
+        .splitter do { return 50027 }           // Thumb
+        else { return 50026 }
+    }
+};
+
+toggle_state := proc(t: access.Toggle) -> i32 {
+    if t == .on { return 1 }
+    if t == .mixed { return 2 }
+    return 0;
+};
+
+expand_state := proc(n: *Node) -> i32 {
+    if n*.expanded? => open: { return 1 if open else 0 }
+    return 3;                   // LeafNode
+};
+
+// ---- IRawElementProviderFragment
+
+fragment_navigate := proc.callconv(.winapi)(this: usize, direction: i32, out: *mut usize) -> u32 {
+    p := of(this, AT_FRAGMENT);
+    ad := p*.adapter;
+    out* = 0;
+    i := ad.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    t := ad*.tree&;
+    to: u32 = NO_NODE;
+    if direction == 0 {
+        if i == 0 { return S_OK }               // the root's parent: the window says
+        to = t.node(i)*.parent;
+    } else if direction == 1 or direction == 2 {
+        if i == 0 { return S_OK }
+        parent := t.node(i)*.parent;
+        kids := t.children(parent);
+        at := t.place(i);
+        if direction == 1 and at + 1 < kids.len { to = kids[at + 1]* }
+        if direction == 2 and at > 0 { to = kids[at - 1]* }
+    } else if direction == 3 or direction == 4 {
+        kids := t.children(i);
+        if kids.len > 0 { to = kids[0]* if direction == 3 else kids[kids.len - 1]* }
+    }
+    if to == NO_NODE { return S_OK }
+    out* = usize.from(provider_for(ad, to)) + AT_FRAGMENT;
+    return S_OK;
+};
+
+// A new provider for node `i` of the adapter's tree (the root's own for node 0).
+provider_for := proc(ad: *mut Adapter, i: u32) -> *mut Provider {
+    if i == 0 {
+        ad*.root*.refs += 1;
+        return ad*.root;
+    }
+    return ad.provider(ad*.tree&.node(i)*.id, false);
+};
+
+fragment_runtime_id := proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u8) -> u32 {
+    p := of(this, AT_FRAGMENT);
+    out* = null;
+    if p*.is_root { return S_OK }               // the window's own
+    _ = p*.adapter.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    ids := runtime_id(p*.id);
+    arr := SafeArrayCreateVector(VT_I4, 0, 3)? orelse return E_INVALIDARG;
+    for v: in ids&, k: i32 in 0.. { _ = SafeArrayPutElement(arr, k&, v) }
+    out* = arr;
+    return S_OK;
+};
+
+fragment_bounds := proc.callconv(.winapi)(this: usize, out: *mut UiaRect) -> u32 {
+    p := of(this, AT_FRAGMENT);
+    ad := p*.adapter;
+    out* = .{ .left = 0.0, .top = 0.0, .width = 0.0, .height = 0.0 };
+    if p*.is_root { return S_OK }               // the window's own
+    i := ad.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    r := ad*.tree&.node(i)*.rect;
+    corner := Point{ .x = i32.from(r.x), .y = i32.from(r.y) };
+    _ = ClientToScreen(ad*.hwnd, corner mut&);
+    out* = .{ .left = f64.from(corner.x), .top = f64.from(corner.y), .width = f64.from(r.w), .height = f64.from(r.h) };
+    return S_OK;
+};
+
+fragment_embedded := proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u8) -> u32 {
+    _ = this;
+    out* = null;
+    return S_OK;
+};
+
+fragment_set_focus := proc.callconv(.winapi)(this: usize) -> u32 {
+    p := of(this, AT_FRAGMENT);
+    _ = p*.adapter.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    if !p*.is_root { p*.adapter.ask(.{ .id = p*.id, .action = .focus }) }
+    return S_OK;
+};
+
+fragment_root := proc.callconv(.winapi)(this: usize, out: *mut usize) -> u32 {
+    p := of(this, AT_FRAGMENT);
+    out* = usize.from(provider_for(p*.adapter, 0)) + AT_ROOT;
+    return S_OK;
+};
+
+// ---- IRawElementProviderFragmentRoot
+
+root_at_point := proc.callconv(.winapi)(this: usize, x: f64, y: f64, out: *mut usize) -> u32 {
+    p := of(this, AT_ROOT);
+    ad := p*.adapter;
+    out* = 0;
+    _ = ad.node(0)? orelse return S_OK;
+    at := Point{ .x = i32.from(x), .y = i32.from(y) };
+    _ = ScreenToClient(ad*.hwnd, at mut&);
+    px := f32.from(at.x);
+    py := f32.from(at.y);
+    t := ad*.tree&;
+    // the deepest node there (of children, the last drawn: on top)
+    i: u32 = 0;
+    with going := true while going {
+        going = false;
+        kids := t.children(i);
+        k := kids.len;
+        while k > 0 {
+            k -= 1;
+            n := t.node(kids[k]*);
+            if !n*.offscreen and n*.rect.contains(px, py) {
+                i = kids[k]*;
+                going = true;
+                break;
+            }
+        }
+    }
+    out* = usize.from(provider_for(ad, i)) + AT_FRAGMENT;
+    return S_OK;
+};
+
+root_focus := proc.callconv(.winapi)(this: usize, out: *mut usize) -> u32 {
+    p := of(this, AT_ROOT);
+    ad := p*.adapter;
+    out* = 0;
+    _ = ad.node(0)? orelse return S_OK;
+    f := ad*.tree.focus;
+    if f == NO_NODE or f == 0 { return S_OK }
+    out* = usize.from(provider_for(ad, f)) + AT_FRAGMENT;
+    return S_OK;
+};
+
+// ---- patterns
+
+// The node of the provider an interface is in (null: gone), and asks for `action`.
+act := proc(p: *mut Provider, action: access.Action) -> u32 {
+    i := p*.adapter.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    if p*.adapter*.tree&.node(i)*.disabled { return UIA_E_ELEMENTNOTENABLED }
+    p*.adapter.ask(.{ .id = p*.id, .action = action });
+    return S_OK;
+};
+
+invoke_invoke := proc.callconv(.winapi)(this: usize) -> u32 { return act(of(this, AT_INVOKE), .click) };
+toggle_toggle := proc.callconv(.winapi)(this: usize) -> u32 { return act(of(this, AT_TOGGLE), .click) };
+expand_expand := proc.callconv(.winapi)(this: usize) -> u32 { return act(of(this, AT_EXPAND), .expand) };
+expand_collapse := proc.callconv(.winapi)(this: usize) -> u32 { return act(of(this, AT_EXPAND), .collapse) };
+select_select := proc.callconv(.winapi)(this: usize) -> u32 {
+    p := of(this, AT_SELECT);
+    i := p*.adapter.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    if p*.adapter*.tree&.node(i)*.selected == true { return S_OK }
+    return act(p, .click);
+};
+select_remove := proc.callconv(.winapi)(this: usize) -> u32 {
+    _ = this;
+    return S_OK;
+};
+
+// The node an interface's provider shows (null: gone).
+node_of := proc(this: usize, at: usize) -> ?*Node {
+    p := of(this, at);
+    i := p*.adapter.node(p*.id)? orelse return null;
+    return p*.adapter*.tree&.node(i);
+};
+
+toggle_state_of := proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32 {
+    n := node_of(this, AT_TOGGLE)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = toggle_state(n*.toggle);
+    return S_OK;
+};
+
+expand_state_of := proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32 {
+    n := node_of(this, AT_EXPAND)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = expand_state(n);
+    return S_OK;
+};
+
+select_selected := proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32 {
+    n := node_of(this, AT_SELECT)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = 1 if n*.selected == true else 0;
+    return S_OK;
+};
+
+select_container := proc.callconv(.winapi)(this: usize, out: *mut usize) -> u32 {
+    p := of(this, AT_SELECT);
+    out* = 0;
+    i := p*.adapter.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    parent := p*.adapter*.tree&.node(i)*.parent;
+    if parent != NO_NODE { out* = usize.from(provider_for(p*.adapter, parent)) + AT_SIMPLE }
+    return S_OK;
+};
+
+value_set := proc.callconv(.winapi)(this: usize, text: [*]u16) -> u32 {
+    p := of(this, AT_VALUE);
+    ad := p*.adapter;
+    i := ad.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    n := ad*.tree&.node(i);
+    if n*.disabled or n*.read_only { return UIA_E_ELEMENTNOTENABLED }
+    bytes: List(u8) = .{ };
+    defer bytes mut&.drop(ad*.a);
+    narrow(ad*.a, text, bytes mut&);
+    ad.ask(.{ .id = p*.id, .action = .set_value, .text = bytes.elems });
+    return S_OK;
+};
+
+value_get := proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u16) -> u32 {
+    p := of(this, AT_VALUE);
+    ad := p*.adapter;
+    i := ad.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    n := ad*.tree&.node(i);
+    text := ""& if n*.protected else ad*.tree&.bytes(n*.value);
+    out* = ad.bstr(text);
+    return S_OK;
+};
+
+value_read_only := proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32 {
+    n := node_of(this, AT_VALUE)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = 1 if n*.read_only or n*.role == .combo_box else 0;
+    return S_OK;
+};
+
+range_of := proc(this: usize) -> ?access.Range {
+    n := node_of(this, AT_RANGE)? orelse return null;
+    return n*.number;
+};
+
+range_set := proc.callconv(.winapi)(this: usize, v: f64) -> u32 {
+    p := of(this, AT_RANGE);
+    i := p*.adapter.node(p*.id)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    n := p*.adapter*.tree&.node(i);
+    if n*.disabled or n*.read_only { return UIA_E_ELEMENTNOTENABLED }
+    p*.adapter.ask(.{ .id = p*.id, .action = .set_value, .number = v });
+    return S_OK;
+};
+
+range_get := proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32 {
+    r := range_of(this)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = r.value;
+    return S_OK;
+};
+
+range_read_only := proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32 {
+    n := node_of(this, AT_RANGE)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = 1 if n*.read_only else 0;
+    return S_OK;
+};
+
+range_max := proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32 {
+    r := range_of(this)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = r.max;
+    return S_OK;
+};
+
+range_min := proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32 {
+    r := range_of(this)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = r.min;
+    return S_OK;
+};
+
+range_large := proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32 {
+    r := range_of(this)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = r.step * 10.0 if r.step > 0.0 else (r.max - r.min) / 10.0;
+    return S_OK;
+};
+
+range_small := proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32 {
+    r := range_of(this)? orelse return UIA_E_ELEMENTNOTAVAILABLE;
+    out* = r.step if r.step > 0.0 else (r.max - r.min) / 100.0;
+    return S_OK;
+};
+
+// (calls through UIAutomationCore.dll's pointers)
+call_return_provider := proc(uia: Uia, hwnd: Handle, w: usize, l: isize, p: ?*mut Provider) -> isize {
+    f := uia.return_provider;
+    return f*(hwnd, w, l, p);
+};
+
+call_host_from_hwnd := proc(uia: Uia, hwnd: Handle, out: *mut ?[*mut]u8) -> i32 {
+    f := uia.host_from_hwnd;
+    return f*(hwnd, out);
+};
+
+call_raise_event := proc(uia: Uia, p: *mut Provider, id: i32) -> i32 {
+    f := uia.raise_event;
+    return f*(p, id);
+};
+
+call_raise_property := proc(uia: Uia, p: *mut Provider, id: i32, old: Variant, new: Variant) -> i32 {
+    f := uia.raise_property;
+    return f*(p, id, old, new);
+};
+
+call_raise_structure := proc(uia: Uia, p: *mut Provider, kind: i32, ids: ?[*]i32, count: i32) -> i32 {
+    f := uia.raise_structure;
+    return f*(p, kind, ids, count);
+};
+
+call_listening := proc(uia: Uia) -> i32 {
+    f := uia.listening;
+    return f*();
+};
+
+call_disconnect_all := proc(uia: Uia) -> i32 {
+    f := uia.disconnect_all;
+    return f*();
+};
