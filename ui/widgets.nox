@@ -184,13 +184,15 @@ Ui.focusable := proc(this: *mut Self, i: u32, p: Press) -> bool {
         return false;
     }
     oom(this*.focusables mut&.append(this*.a, id));
+    oom(this*.focus_elems mut&.append(this*.a, i));
     if this*.input.pressed[0] and p.hover {
         this*.focus = id;
         this*.focus_claimed = true;
     }
     if this*.focus == id {
         this*.focus_seen = true;
-        return true;
+        // (while menus are open, the keys are theirs)
+        return !this*.menus.open or this*.popup != 0;
     }
     return false;
 };
@@ -229,7 +231,7 @@ Ui.button_styled := proc(this: *mut Self, f: Format, style: ButtonStyle) -> bool
     e*.box.fill = style.fill.mix(style.hover, hover).mix(style.press, held);
     if focused { e*.box.border_color = this*.theme.accent }
     this.set_text(i, start, len, style.font, style.text, false);
-    return p.clicked or focused and (this*.input&.key(.enter) or this*.input&.key(.space));
+    return p.clicked or focused and this.pressed_key(true);
 };
 
 // ---------------------------------------------------------------- checkbox
@@ -243,7 +245,7 @@ Ui.checkbox := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
     row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
     focused := this.focusable(row, p);
-    toggled := p.clicked or focused and this*.input&.key(.space);
+    toggled := p.clicked or focused and this.pressed_key(false);
     if toggled { value* = !value* }
     on := value*;
     (hover:, _) = this.lit(id, p.hover, p.held);
@@ -284,6 +286,7 @@ Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32
         value* = lo + (hi - lo) * clamp01(k);
     }
     if focused {
+        this.keep_arrows(true, false);
         step := (hi - lo) / 20.0;
         if this*.input&.key(.left) { value* = value* - step }
         if this*.input&.key(.right) { value* = value* + step }

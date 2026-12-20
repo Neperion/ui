@@ -40,6 +40,9 @@ export {
     TextRun,
     TextMark,
     NONE,
+    MAX_MENU_DEPTH,
+    Menu,
+    NO_MODS,
     break_lines,
     hash_bytes,
     hash_u64,
@@ -200,6 +203,11 @@ Input := struct {
     keys: [MAX_KEYS]media.KeyEvent = undefined,     // keys that went down (or repeat)
     nkeys: usize = 0,
     mods: media.Mods = .{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 },
+    // from a gamepad (its D-pad and left stick come as arrow keys, B as Escape)
+    pad_a: bool = false,                            // A (the bottom button) pressed: press what has the focus
+    from_pad: bool = false,                         // this frame's arrows came from a gamepad
+    tab_step: i32 = 0,                              // the shoulder buttons, Ctrl+Page Up/Down: the tab before (-1) or after (1)
+    menu_key: bool = false,                         // Alt alone, or F10: the menu bar takes the keyboard
 };
 
 Input.key := proc(this: *Self, k: media.Key) -> bool {
@@ -207,6 +215,55 @@ Input.key := proc(this: *Self, k: media.Key) -> bool {
         if e*.key == k { return true }
     }
     return false;
+};
+
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+
+push_key := proc(input: *mut Input, k: media.Key) {
+    if input*.nkeys < MAX_KEYS {
+        input*.keys[input*.nkeys] = .{ .key = k, .down = true, .repeat = false, .mods = NO_MODS };
+        input*.nkeys += 1;
+    }
+};
+
+pad_arrow := proc(b: media.PadButton) -> media.Key {
+    if b == .dpad_up { return .up }
+    if b == .dpad_down { return .down }
+    if b == .dpad_left { return .left }
+    if b == .dpad_right { return .right }
+    return .unknown;
+};
+
+// The arrow the stick points (`was`: the one it pointed, kept down to a third).
+stick_arrow := proc(s: [2]f32, was: media.Key) -> media.Key {
+    ax := s[0] if s[0] > 0.0 else -s[0];
+    ay := s[1] if s[1] > 0.0 else -s[1];
+    most := ax if ax > ay else ay;
+    if most < 0.33 or was == .unknown and most < 0.5 { return .unknown }
+    if ax > ay { return .right if s[0] > 0.0 else .left }
+    return .down if s[1] > 0.0 else .up;
+};
+
+// An arrow from a gamepad: now, and again while it is held.
+Ui.pad_key := proc(this: *mut Self, k: media.Key) {
+    push_key(this*.input mut&, k);
+    this*.input.from_pad = true;
+    this*.pad_held = k;
+    this*.pad_repeat = this*.now + PAD_DELAY;
+};
+
+// Whether the widget with the focus is pressed by a key this frame: Space,
+// Enter too when `enter`, or a gamepad's A.
+Ui.pressed_key := proc(this: *Self, enter: bool) -> bool {
+    input := this*.input&;
+    return input.key(.space) or enter and (input.key(.enter) or input.key(.kp_enter)) or input*.pad_a;
+};
+
+// Said by the widget with the focus when it uses the arrows itself (a text
+// field across, a list up and down): those don't move the focus then.
+Ui.keep_arrows := proc(this: *mut Self, across: bool, down: bool) {
+    if across { this*.arrows_kept[0] = true }
+    if down { this*.arrows_kept[1] = true }
 };
 
 Ui := struct {
@@ -238,6 +295,8 @@ Ui := struct {
     focus_seen: bool = false,
     focus_claimed: bool = false,
     focusables: List(u64) = .{ },
+    focus_elems: List(u32) = .{ },      // their elements (for the arrows)
+    arrows_kept: [2]bool = [false, false],  // the widget with the focus uses the arrows: across, up and down
     changed: bool = true,               // something changed: draw again
     salt: u64 = 0,                      // mixed into ids (`Ui.scope`)
     scale: f32 = 1.0,                   // device pixels a layout pixel (a high DPI screen: 1.5, 2)
@@ -297,6 +356,36 @@ Ui := struct {
     reveal: bool = false,               // the focus moved by a key: scroll it into view
     last_mouse: [2]f32 = [0.0, 0.0],    // the pointer the frame before
     last_now: f64 = 0.0,                // the clock the frame before
+    // keyboard and gamepad reach
+    pad_held: media.Key = .unknown,     // the arrow a gamepad holds (it repeats)
+    pad_repeat: f64 = 0.0,              // when it next repeats
+    stick: [2]f32 = [0.0, 0.0],         // the left stick
+    stick_key: media.Key = .unknown,    // the arrow it points
+    alt_alone: bool = false,            // Alt is down and nothing else happened since
+    tabs_claimed: bool = false,         // a `tabs` took this frame's tab_step
+    menus: Menu = .{ },                 // the menus' keyboard
+};
+
+PAD_DELAY: f64 = 0.4;       // a held D-pad or stick repeats after this
+PAD_REPEAT: f64 = 0.1;      // and then this often
+MAX_MENU_DEPTH := 8;
+
+// Where the keyboard is in the open menus: the item lit at each depth of
+// the pop-up chain, and how many each had the frame before.
+Menu := struct {
+    lit: [MAX_MENU_DEPTH]i32 = [-1].repeat(MAX_MENU_DEPTH),
+    count: [MAX_MENU_DEPTH]u32 = [0].repeat(MAX_MENU_DEPTH),
+    next: [MAX_MENU_DEPTH]u32 = [0].repeat(MAX_MENU_DEPTH),    // the index the next item takes
+    bar_count: u32 = 0,         // titles in the menu bar, the frame before
+    bar_next: u32 = 0,
+    bar_open: i32 = -1,         // the bar's open title, the frame before
+    bar_go: i32 = -1,           // the title to open this frame (keys)
+    bar_open_now: i32 = -1,
+    scanning: u32 = 0,          // closed menus being read for their shortcuts
+    used: bool = false,         // a key did something in the menus this frame
+    boxes: u32 = 0,             // menus described this frame
+    open: bool = false,         // menus were open the frame before: they have the keys
+    right_used: bool = false,   // Right opened a submenu this frame
 };
 
 // A message in the window's bottom right corner (`Ui.toast`).
@@ -380,6 +469,7 @@ Ui.drop := proc(this: *mut Self) {
     this*.memory mut&.drop(a);
     this*.gone mut&.drop(a);
     this*.focusables mut&.drop(a);
+    this*.focus_elems mut&.drop(a);
     this*.copied mut&.drop(a);
     this*.floating mut&.drop(a);
     this*.popups mut&.drop(a);
@@ -492,6 +582,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.points mut&.clear();
     this*.cmds mut&.clear();
     this*.focusables mut&.clear();
+    this*.focus_elems mut&.clear();
+    this*.arrows_kept = [false, false];
+    this*.tabs_claimed = false;
     this*.focus_seen = false;
     this*.focus_claimed = false;
     this*.popup_claimed = false;
@@ -506,6 +599,10 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.disabled = 0;
     this*.modal = null;
     this*.escape_used = false;
+    this*.menus.used = false;
+    this*.menus.right_used = false;
+    this*.menus.open = this*.menus.boxes > 0;
+    this*.menus.boxes = 0;
     // the last frame's boxes become what clicks are tested against
     (this*.hits, this*.last_hits) = (this*.last_hits, this*.hits);
     this*.hits mut&.clear();
@@ -518,6 +615,10 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     input*.clicks = 0;
     input*.nchars = 0;
     input*.nkeys = 0;
+    input*.pad_a = false;
+    input*.from_pad = false;
+    input*.tab_step = 0;
+    input*.menu_key = false;
     // the events left from the last frame come first; a Tab ends a frame's
     // events (what is typed after it goes where it moves the keyboard)
     oom(this*.queue mut&.extend(this*.a, events));
@@ -540,6 +641,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                     .right do { i = 2 }
                     else { i = 3 }
                 }
+                if b.down { this*.alt_alone = false }
                 if i < 3 {
                     if b.down {
                         input*.down[i] = true;
@@ -563,11 +665,51 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
             }
             .key => k: do {
                 input*.mods = k.mods;
-                if k.down and input*.nkeys < MAX_KEYS {
+                alt := k.key == .left_alt or k.key == .right_alt;
+                if alt and k.down and !k.repeat {
+                    this*.alt_alone = true;
+                } else if alt and !k.down {
+                    if this*.alt_alone { input*.menu_key = true }
+                    this*.alt_alone = false;
+                } else if k.down {
+                    this*.alt_alone = false;
+                }
+                if k.down and k.key == .f10 and !k.mods.shift { input*.menu_key = true }
+                if k.down and k.mods.ctrl and (k.key == .page_up or k.key == .page_down) {
+                    input*.tab_step += -1 if k.key == .page_up else 1;
+                } else if k.down and input*.nkeys < MAX_KEYS {
                     input*.keys[input*.nkeys] = k;
                     input*.nkeys += 1;
                 }
                 if k.down and k.key == .tab { stop = true }
+            }
+            .pad_button => b: do {
+                arrow := pad_arrow(b.button);
+                if b.down {
+                    this*.alt_alone = false;
+                    if arrow != .unknown {
+                        this.pad_key(arrow);
+                    } else if b.button == .south {
+                        input*.pad_a = true;
+                    } else if b.button == .east {
+                        push_key(input, .escape);
+                    } else if b.button == .left_shoulder {
+                        input*.tab_step -= 1;
+                    } else if b.button == .right_shoulder {
+                        input*.tab_step += 1;
+                    }
+                } else if arrow != .unknown and this*.pad_held == arrow {
+                    this*.pad_held = .unknown;
+                }
+            }
+            .pad_axis => a: do {
+                if a.axis == .left_x { this*.stick[0] = a.value }
+                if a.axis == .left_y { this*.stick[1] = a.value }
+            }
+            .pad_removed do {
+                this*.pad_held = .unknown;
+                this*.stick = [0.0, 0.0];
+                this*.stick_key = .unknown;
             }
             .focus => on: do {
                 if !on { input*.down = [false, false, false] }
@@ -587,6 +729,26 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     }
     this*.changed = took > 0;
     this*.queue mut&.remove_range(0, took);
+    // the stick points an arrow past half way (and lets go under a third);
+    // a held arrow repeats
+    sk := stick_arrow(this*.stick, this*.stick_key);
+    if sk != this*.stick_key {
+        if sk != .unknown {
+            this.pad_key(sk);
+        } else if this*.pad_held == this*.stick_key {
+            this*.pad_held = .unknown;
+        }
+        this*.stick_key = sk;
+    }
+    if this*.pad_held != .unknown {
+        if this*.now >= this*.pad_repeat {
+            push_key(input, this*.pad_held);
+            input*.from_pad = true;
+            this*.pad_repeat = this*.now + PAD_REPEAT;
+            this*.changed = true;
+        }
+        this.wake(this*.pad_repeat);
+    }
     this*.fonts.scale = k;
     this*.size = [f32.from(size[0]) / k, f32.from(size[1]) / k];
 
@@ -714,6 +876,22 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         this*.changed = true;
         this*.reveal = true;            // scrolled into view in the next frame
     }
+    // the arrows (a gamepad's too) move it to the nearest widget that way
+    if this*.popups.elems.len == 0 and order.len > 0 {
+        elems := this*.focus_elems.elems;
+        if this*.modal? => r: { elems = elems[r[0]..r[1]] }
+        for k: in this*.input.keys&[0..this*.input.nkeys] {
+            if k*.mods.ctrl or k*.mods.alt or k*.mods.shift { continue }
+            dir: [2]f32 = [0.0, 0.0];
+            if k*.key == .left { dir = [-1.0, 0.0] }
+            if k*.key == .right { dir = [1.0, 0.0] }
+            if k*.key == .up { dir = [0.0, -1.0] }
+            if k*.key == .down { dir = [0.0, 1.0] }
+            if dir[0] == 0.0 and dir[1] == 0.0 { continue }
+            if this*.arrows_kept[0 if dir[0] != 0.0 else 1] { continue }
+            move_focus(this, order, elems, dir, this*.input.from_pad);
+        }
+    }
     if this*.input.released[0] { this*.active = 0 }
     end_popups(this);
     // what closed pop-ups drew this frame takes no clicks in the next
@@ -734,6 +912,67 @@ Ui.end := proc(this: *mut Self) -> DrawList {
     }
     for id: in this*.gone.elems { _ = this*.memory mut&.remove(id*) }
     return .{ .cmds = this*.cmds.elems, .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
+};
+
+// Moves the focus to the widget nearest it in direction `dir`: of the boxes
+// past its far edge that way, and farther that way than beside it, the one
+// that starts soonest, the distance beside the way counting four times
+// (and, a little, how far its middle is off the way). With no focus, a gamepad's arrow (`start`) gives it
+// to the first widget.
+move_focus := proc(this: *mut Ui, ids: *[]u64, elems: *[]u32, dir: [2]f32, start: bool) {
+    at: usize = ids.len;
+    for f: in ids, i: in 0.. {
+        if f* == this*.focus { at = i }
+    }
+    if at == ids.len {
+        if !start { return }
+        this*.focus = ids[0]*;
+    } else {
+        f := rect_of(this.element(elems[at]*));
+        fc := [f.x + f.w / 2.0, f.y + f.h / 2.0];
+        best: usize = ids.len;
+        best_score: f32 = 1.0e30;
+        for e: in elems, j: in 0.. {
+            if j == at { continue }
+            r := rect_of(this.element(e*));
+            rc := [r.x + r.w / 2.0, r.y + r.h / 2.0];
+            // past the focus's far edge that way, and nearer that way than beside it
+            ahead := (rc[0] - fc[0]) * dir[0] + (rc[1] - fc[1]) * dir[1];
+            far := (f.w if dir[0] != 0.0 else f.h) / 2.0;
+            if ahead <= far - 1.0 { continue }
+            gap: f32 = 0.0;
+            side: f32 = 0.0;
+            off: f32 = 0.0;
+            if dir[0] != 0.0 {
+                gap = r.x - (f.x + f.w) if dir[0] > 0.0 else f.x - (r.x + r.w);
+                side = maxf(0.0, maxf(r.y, f.y) - minf(r.y + r.h, f.y + f.h));
+                off = absf(rc[1] - fc[1]);
+            } else {
+                gap = r.y - (f.y + f.h) if dir[1] > 0.0 else f.y - (r.y + r.h);
+                side = maxf(0.0, maxf(r.x, f.x) - minf(r.x + r.w, f.x + f.w));
+                off = absf(rc[0] - fc[0]);
+            }
+            gap = maxf(gap, 0.0);
+            if side > gap { continue }
+            score := gap + side * 4.0 + off * 0.1;
+            if score < best_score {
+                best_score = score;
+                best = j;
+            }
+        }
+        if best == ids.len { return }
+        this*.focus = ids[best]*;
+    }
+    this*.changed = true;
+    this*.reveal = true;
+};
+
+maxf := proc(a: f32, b: f32) -> f32 {
+    return a if a > b else b;
+};
+
+minf := proc(a: f32, b: f32) -> f32 {
+    return a if a < b else b;
 };
 
 same_input := proc(a: ?media.TextInput, b: ?media.TextInput) -> bool {
@@ -965,6 +1204,7 @@ Ui.popup_open := proc(this: *Self, id: u64) -> bool {
 // Opens the pop-up `id` at `depth`, closing the ones open there and beyond.
 Ui.open_popup := proc(this: *mut Self, depth: usize, id: u64) {
     this.close_popups(depth);
+    if depth + 1 < MAX_MENU_DEPTH { this*.menus.lit[depth + 1] = -1 }     // (the keys light its first item)
     oom(this*.popups mut&.append(this*.a, Popup{ .id = id, .seen = this*.frame }));
     this*.popup_claimed = true;
     this*.changed = true;

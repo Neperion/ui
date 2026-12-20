@@ -290,13 +290,15 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
     moved := false;             // the list's choice moved by keys
     if focused and n > 0 {
         if !open {
-            if input.key(.down) and input*.mods.alt or input.key(.enter) or input.key(.space) {
+            // (a gamepad's arrows go on to the next widget: A opens it)
+            if !input*.from_pad { this.keep_arrows(false, true) }
+            if input.key(.down) and input*.mods.alt or this.pressed_key(true) {
                 this.open_popup(depth, id);
                 open = true;
                 m.cursor = current*;
-            } else if input.key(.down) {
+            } else if input.key(.down) and !input*.from_pad {
                 if current* + 1 < n { current* += 1 }
-            } else if input.key(.up) {
+            } else if input.key(.up) and !input*.from_pad {
                 if current* > 0 { current* -= 1 }
             }
             if jump_to(this, id, items, current*)? => j: { current* = j }
@@ -307,7 +309,7 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
             if input.key(.home) { m.cursor = 0; moved = true }
             if input.key(.end) { m.cursor = n - 1; moved = true }
             if jump_to(this, id, items, m.cursor)? => j: { m.cursor = j; moved = true }
-            if input.key(.enter) {
+            if input.key(.enter) or input*.pad_a {
                 current* = m.cursor;
                 this.close_popups(depth);
                 open = false;
@@ -444,7 +446,7 @@ Ui.radio := proc(this: *mut Self, f: Format, value: *mut usize, choice: usize) -
     row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
     focused := this.focusable(row, p);
-    picked := (p.clicked or focused and this*.input&.key(.space)) and value* != choice;
+    picked := (p.clicked or focused and this.pressed_key(false)) and value* != choice;
     if picked {
         value* = choice;
         this*.changed = true;
@@ -482,7 +484,7 @@ Ui.toggle := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
     row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
     focused := this.focusable(row, p);
-    flipped := p.clicked or focused and this*.input&.key(.space);
+    flipped := p.clicked or focused and this.pressed_key(false);
     if flipped { value* = !value* }
     (hover:, _) = this.lit(id, p.hover, false);
     k := this.ease(core.hash_u64(id, 0x746f67), 1.0 if value* else 0.0, TOGGLE_SECONDS);
@@ -591,8 +593,12 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     }
     if focused {
         big := n.step * 10.0;
-        if input.key(.up) { value* = snap(value* + n.step, n.step) }
-        if input.key(.down) { value* = snap(value* - n.step, n.step) }
+        // a gamepad changes it with left and right (up and down go on)
+        more := input.key(.right) if input*.from_pad else input.key(.up);
+        less := input.key(.left) if input*.from_pad else input.key(.down);
+        this.keep_arrows(input*.from_pad, !input*.from_pad);
+        if more { value* = snap(value* + n.step, n.step) }
+        if less { value* = snap(value* - n.step, n.step) }
         if input.key(.page_up) { value* = snap(value* + big, n.step) }
         if input.key(.page_down) { value* = snap(value* - big, n.step) }
     }
@@ -725,7 +731,7 @@ Ui.link := proc(this: *mut Self, f: Format) -> bool {
     if focused {
         this.deco(.{ .element = i, .px = -3.0, .py = -1.0, .fw = 1.0, .pw = 6.0, .fh = 1.0, .ph = 2.0, .fill = types.CLEAR, .radius = 3.0, .border = 1.0, .border_color = t.accent });
     }
-    return p.clicked or focused and this*.input&.key(.enter);
+    return p.clicked or focused and this.pressed_key(true);
 };
 
 // ---------------------------------------------------------------- sections
@@ -751,7 +757,7 @@ Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool
     });
     p := this.press(i);
     focused := this.focusable(i, p);
-    clicked := p.clicked or focused and (this*.input&.key(.enter) or this*.input&.key(.space));
+    clicked := p.clicked or focused and this.pressed_key(true);
     if clicked {
         m.open = !m.open;
         this*.changed = true;

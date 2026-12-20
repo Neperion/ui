@@ -35,7 +35,9 @@ The look comes from a typed theme struct.
 | Scrolling both ways: the wheel (Shift or a sideways wheel: across), bars to drag and to click a page at a time, Page Up and Down, Home and End, sticky headers, the keyboard's widget kept in view, touch-style dragging with a fling (`Ui.touch_scroll`) | works |
 | Motion: hover and press fades, pop-ups, dialogs and tips that fade in, trees and sections that unfold, `Ui.ease` for a program's own; all off with `Ui.motion = false` | works |
 | A style per widget kind (fields, checkboxes, radio buttons, toggles, sliders, tabs, rows) and theme files read when the program runs (`Theme.read`, `Theme.write`) | works |
-| Keys in menus, text in scripts beyond Latin (font fallback, shaping, right to left) | later |
+| Keyboard and gamepad reach: the arrows move the focus to the nearest widget that way; a gamepad's D-pad and stick do too (repeating while held), A presses, B goes back, the shoulder buttons (and Ctrl+Page Up/Down) switch tabs; trees open and close with the keys | works (gamepads: checked with made-up events) |
+| Keys in menus: Alt alone or F10 opens the bar, the arrows walk the items and the menus, Enter (or A) picks; the shortcuts that menu items list do what the items do | works |
+| Text in scripts beyond Latin (font fallback, shaping, right to left) | later |
 
 Design choices: an immediate API with the layout solved late, a flexbox
 subset, and a typed theme.
@@ -394,6 +396,31 @@ turns true when the time comes, so a program that only draws when
 Events after a Tab wait for the next frame (`busy()` is true then): what
 is typed quickly after a Tab goes where the Tab moved the keyboard.
 
+### Keyboard and gamepad
+
+Tab and Shift+Tab move the keyboard from widget to widget in the order
+they are described; the arrows move it to the nearest widget that way. A
+widget that uses arrows itself keeps them while it has the keyboard: a
+text field Left and Right, a text area, list or table Up and Down, a
+slider Left and Right, a number field Up and Down. Its own widgets do it
+with `u.keep_arrows(across, down)`.
+
+A gamepad needs nothing more than its events passed to `begin`: the D-pad
+and the left stick are arrows (repeating while held), A presses what has
+the keyboard (`u.pressed_key(enter)` in a widget of one's own), B is
+Escape (closes menus, dialogs), and the shoulder buttons switch the first
+`tabs` of the frame, as Ctrl+Page Up and Page Down do. With a gamepad the
+arrows go past text fields, number fields change with Left and Right, and
+a dropdown opens with A.
+
+In menus, Alt alone or F10 opens the bar's first menu; Up, Down, Home and
+End light an item, Enter, Space or A pick it, Right opens a submenu (or
+the bar's next menu), Left closes it (or opens the one before), Escape
+closes one menu. A shortcut a menu item lists (`"Ctrl+S"`, `"Ctrl+Shift+Z"`,
+`"F5"`, `"Delete"`) does what the item does while the menu is closed,
+except keys a text widget with the keyboard uses itself;
+`u.shortcut("Ctrl+K")` tests one anywhere.
+
 ### Tool widgets
 
 What an editor or a file manager is made of (`ui/tools.nox`; the example
@@ -402,7 +429,7 @@ What an editor or a file manager is made of (`ui/tools.nox`; the example
 ```nox
 u.menu_bar(proc() {
     u.menu("File", proc() {
-        if u.menu_item("Save", "Ctrl+S"&) { save() }        // the program handles the keys
+        if u.menu_item("Save", "Ctrl+S"&) { save() }        // Ctrl+S does it too, the menu closed
         u.menu("Open recent", proc() { ... });              // a submenu
         u.separator();
         if u.menu_item("Quit") { quit() }
@@ -485,6 +512,7 @@ nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, repl
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
 nox run tests/edit_test.nox       # text fields and areas: characters, words, clicks, undo, passwords, lines, input methods, the pointer
 nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock
+nox run tests/reach_test.nox      # the arrows, a gamepad (made-up events), menus' keys and shortcuts
 nox run tests/look_test.nox       # grids, wrapping, aspect, scrolling both ways, motion with a made-up clock, theme files
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)

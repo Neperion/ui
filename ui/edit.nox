@@ -634,6 +634,7 @@ text_field_of := proc(this: *mut Ui, name: *str, s: *mut String, field: Field) -
     m.had_focus = focused;
     // (a press elsewhere this frame moves the keyboard: what was typed with
     // it goes where it moves)
+    if focused { this.keep_arrows(!this*.input.from_pad, false) }  // (a gamepad's go on)
     if focused and !(this*.input.pressed[0] and !p.hover) {
         entered = e mut&.keys();
         this*.history.after = core.hash_bytes(0, s*.text);
@@ -757,6 +758,7 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
         e mut&.mouse(p.hover and this*.input.pressed[0], p.held, e mut&.at_x(row, x));
     }
     m.had_focus = focused;
+    if focused { this.keep_arrows(!this*.input.from_pad, !this*.input.from_pad) }
     if focused and !(this*.input.pressed[0] and !p.hover) {
         _ = e mut&.keys();
         this*.history.after = core.hash_bytes(0, s*.text);
