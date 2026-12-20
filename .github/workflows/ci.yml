@@ -53,6 +53,8 @@ jobs:
           nox run tests/layout_test.nox
           nox run tests/input_test.nox
           nox run tests/tools_test.nox
+          nox run tests/edit_test.nox
+          nox run tests/controls_test.nox
           nox run tests/fonts_test.nox
           nox run tests/render_test.nox -- /tmp/ui-out
           nox run tests/render_gpu_test.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
@@ -62,4 +64,6 @@ jobs:
         run: |
           nox build examples/settings.nox --target x86_64-windows -o /tmp/settings.exe
           nox build examples/tools.nox --target x86_64-windows -o /tmp/tools.exe
+          nox build examples/text.nox --target x86_64-windows -o /tmp/text.exe
+          nox build examples/controls.nox --target x86_64-windows -o /tmp/controls.exe
           nox build --target wasm32-freestanding -O fast examples/page.nox -o /tmp/page.wasm

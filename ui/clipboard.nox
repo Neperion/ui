@@ -1,7 +1,9 @@
-// The system clipboard of a `media.Window`, for `Ui.clipboard`:
+// The system clipboard, the pointer's shape and input methods of a
+// `media.Window`, for a Ui:
 //
-//     u.clipboard = ui.Clipboard.window(win mut&);
+//     u mut&.use_window(win mut&);
 //
+// (or only the clipboard: `u.clipboard = ui.Clipboard.window(win mut&)`).
 // The window must stay where it is while the Ui uses it.
 std := import("std.nox");
 using std.prelude;
@@ -9,13 +11,30 @@ media := import("media");
 core := import("core.nox");
 
 Clipboard := core.Clipboard;
+Host := core.Host;
+Ui := core.Ui;
 
 export {
     Clipboard,
+    Host,
+    Ui,
 }
+
+// The window's clipboard, pointer and input methods: the pointer takes the
+// shape of what it is over (an I-beam over text), and the input method
+// shows its choices by the caret of the text widget with the keyboard (and
+// is off while none has it).
+Ui.use_window := proc(this: *mut Self, win: *mut media.Window) {
+    this*.clipboard = Clipboard.window(win);
+    this*.host = Host.window(win);
+};
 
 Clipboard.window := proc(win: *mut media.Window) -> Clipboard {
     return .{ .ctx = usize.from(win), .set = window_set&, .get = window_get& };
+};
+
+Host.window := proc(win: *mut media.Window) -> Host {
+    return .{ .ctx = usize.from(win), .set_cursor = window_cursor&, .text_input = window_text_input&, .composition = window_composition& };
 };
 
 window_set := proc(ctx: usize, text: *str) {
@@ -27,4 +46,16 @@ window_get := proc(ctx: usize, a: Allocator) -> ?*mut str {
         return got;
     }
     return null;
+};
+
+window_cursor := proc(ctx: usize, shape: media.Cursor) {
+    (*mut media.Window).from(ctx).set_cursor(shape);
+};
+
+window_text_input := proc(ctx: usize, input: ?media.TextInput) {
+    (*mut media.Window).from(ctx).text_input(input);
+};
+
+window_composition := proc(ctx: usize) -> media.Composition {
+    return (*mut media.Window).from(ctx).composition();
 };

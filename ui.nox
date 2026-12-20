@@ -10,6 +10,8 @@
 types := import("ui/types.nox");
 
 tools := import("ui/tools.nox");
+edit := import("ui/edit.nox");
+controls := import("ui/controls.nox");
 theme := import("ui/theme.nox");
 render_cpu := import("ui/render_cpu.nox");
 font := import("ui/font.nox");
@@ -40,6 +42,9 @@ export {
     BitmapGlyph,
     Clipboard,
     TextMark,
+    Host,
+    Field,
+    Number,
     render,
 }
 
@@ -69,4 +74,7 @@ Font := types.Font;
 BitmapFont := font.BitmapFont;
 BitmapGlyph := font.BitmapGlyph;
 Clipboard := clipboard.Clipboard;
+Host := clipboard.Host;
+Field := edit.Field;
+Number := controls.Number;
 render := render_cpu.render;

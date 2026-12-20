@@ -1,0 +1,357 @@
+// Drives text fields and a text area with made-up events and checks the
+// editing: characters made of several code points, words, double and
+// triple clicks, undo and redo, passwords, read-only fields, hints, the
+// length limit, lines in a text area (wrapping, Up and Down, Page Down,
+// scrolling), an input method's composition and where its list goes, and
+// the pointer's shape.
+//
+//     nox run tests/edit_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+W := 480;
+H := 360;
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+CTRL := media.Mods{ .shift = false, .ctrl = true, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+SHIFT := media.Mods{ .shift = true, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+CTRL_SHIFT := media.Mods{ .shift = true, .ctrl = true, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+
+// What the Ui asked of its window, as a host records it.
+static cursor_now: media.Cursor = .arrow;
+static cursor_calls: u32 = 0;
+static input_on: bool = true;
+static input_area: [4]f32 = [0.0, 0.0, 0.0, 0.0];
+
+host_cursor := proc(ctx: usize, shape: media.Cursor) {
+    cursor_now = shape;
+    cursor_calls += 1;
+};
+
+host_input := proc(ctx: usize, input: ?media.TextInput) {
+    input_on = input != null;
+    if input? => t: { input_area = t.area }
+};
+
+host_composition := proc(ctx: usize) -> media.Composition {
+    return .{ .text = "\u{d55c}"&, .caret = 3 };       // 한
+};
+
+State := struct {
+    name: String = .{ },
+    secret: String = .{ },
+    fixed: String = .{ },
+    empty: String = .{ },
+    short: String = .{ },
+    notes: String = .{ },
+    entered: u32 = 0,
+    changes: u32 = 0,
+};
+
+State.drop := proc(this: *mut Self, a: std.mem.Allocator) {
+    this*.name mut&.drop(a);
+    this*.secret mut&.drop(a);
+    this*.fixed mut&.drop(a);
+    this*.empty mut&.drop(a);
+    this*.short mut&.drop(a);
+    this*.notes mut&.drop(a);
+};
+
+State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.column(.{ .width = .grow, .padding = ui.Insets.all(10.0), .gap = 8.0 }, proc() {
+        if u.text_field("name"&, this*.name mut&) { this*.entered += 1 }
+        _ = u.text_field_with("secret"&, this*.secret mut&, .{ .password = true });
+        _ = u.text_field_with("fixed"&, this*.fixed mut&, .{ .read_only = true });
+        _ = u.text_field_with("empty"&, this*.empty mut&, .{ .hint = "Search"& });
+        _ = u.text_field_with("short"&, this*.short mut&, .{ .max_len = 5 });
+        if u.text_area("notes"&, this*.notes mut&, .{ .width = .{ .fixed = 200.0 } }) { this*.changes += 1 }
+        u.label("plain words");
+    });
+};
+
+Run := struct {
+    u: ui.Ui,
+    st: State,
+    failed: u32 = 0,
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    this*.u mut&.begin([W, H], events);
+    this*.st mut&.describe(this*.u mut&);
+    _ = this*.u mut&.end();
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+// A press and a release at `p`; `clicks` is what the window counts (2: the
+// second of a double click).
+Run.press_at := proc(this: *mut Self, p: [2]f32, clicks: u8, mods: media.Mods) {
+    // the modifiers come with a key event; Shift is held during the click
+    if mods.shift {
+        down := [media.Event{ .key = .{ .key = .left_shift, .down = true, .repeat = false, .mods = mods } }];
+        this.frame(down&[..]);
+    }
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = p[0], .y = p[1], .clicks = clicks } },
+        media.Event{ .button = .{ .button = .left, .down = false, .x = p[0], .y = p[1] } },
+    ];
+    this.frame(events&[..]);
+    if mods.shift {
+        up := [media.Event{ .key = .{ .key = .left_shift, .down = false, .repeat = false, .mods = NO_MODS } }];
+        this.frame(up&[..]);
+    }
+    this.idle();
+};
+
+Run.click_at := proc(this: *mut Self, p: [2]f32) {
+    this.press_at(p, 1, NO_MODS);
+};
+
+Run.move_to := proc(this: *mut Self, p: [2]f32) {
+    events := [media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } }];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.keys_with := proc(this: *mut Self, mods: media.Mods, keys: *[]media.Key) {
+    for k: in keys {
+        events := [media.Event{ .key = .{ .key = k*, .down = true, .repeat = false, .mods = mods } }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+Run.keys := proc(this: *mut Self, keys: *[]media.Key) {
+    this.keys_with(NO_MODS, keys);
+};
+
+// Types `text` a character a frame.
+Run.type_text := proc(this: *mut Self, text: *str) {
+    with it := text.chars() while it mut&.next()? => c: {
+        events := [media.Event{ .text = c }];
+        this.frame(events&[..]);
+    }
+    this.idle();
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: *str) {
+    if ok {
+        println(f"ok   {what*}");
+    } else {
+        println(f"FAIL {what*}");
+        this*.failed += 1;
+    }
+};
+
+// The box of the n-th text widget (fields first, the area last), by
+// position: the column's children in order.
+Run.widget := proc(this: *mut Self, n: usize) -> ui.Rect {
+    root := this*.u.elements.elems[0];
+    column := this*.u.elements.elems[usize.from(root*.first)];
+    c := column*.first;
+    for _ in 0..n { c = this*.u.elements.elems[usize.from(c)]*.next }
+    e := this*.u.elements.elems[usize.from(c)];
+    return .{ .x = e*.x, .y = e*.y, .w = e*.w, .h = e*.h };
+};
+
+// A point in widget `n`: `fx` of the way across, `dy` below its top.
+Run.at := proc(this: *mut Self, n: usize, fx: f32, dy: f32) -> [2]f32 {
+    r := this.widget(n);
+    return [r.x + r.w * fx, r.y + dy];
+};
+
+Run.shows := proc(this: *mut Self, text: *str) -> bool {
+    return this*.u&.rect_of_text(text) != null;
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .st = .{ } };
+    defer run.u mut&.drop();
+    defer run.st mut&.drop(a);
+    _ = run.st.fixed mut&.append(a, "read me"&);
+    r := run mut&;
+    r*.u.host = .{ .ctx = 0, .set_cursor = host_cursor&, .text_input = host_input&, .composition = host_composition& };
+    r.idle();
+    r.idle();
+    st := r*.st mut&;
+    name := st*.name mut&;
+
+    // ---- the pointer's shape, and input methods off without a text widget
+    r.check(!input_on, "no text widget has the keyboard: input methods are off"&);
+    r.move_to(r.at(0, 0.5, 10.0));
+    r.check(cursor_now == .text and r*.u.cursor == .text, "over a text field the pointer is an I-beam"&);
+    r.move_to(r.at(6, 0.1, 5.0));
+    r.check(cursor_now == .arrow, "over a label it is an arrow again"&);
+    calls := cursor_calls;
+    r.idle();
+    r.check(cursor_calls == calls, "the window is told only when the shape changes"&);
+
+    // ---- characters made of several code points
+    r.click_at(r.at(0, 0.5, 10.0));
+    r.check(input_on, "a text field with the keyboard turns input methods on"&);
+    r.type_text("ae\u{301}"&);              // a, e and a combining acute accent
+    r.keys([media.Key{ .backspace }]&);
+    r.check(name*.text.eq("a"&), "Backspace takes an accented letter made of two code points"&);
+    r.type_text("\u{1f1eb}\u{1f1f7}b"&);   // a flag of two regional indicators, then b
+    r.keys([media.Key{ .left }, media.Key{ .left }, media.Key{ .delete }]&);
+    r.check(name*.text.eq("ab"&), "Left steps over a flag in one go, Delete takes it whole"&);
+
+    // ---- words, and double and triple clicks
+    name.clear();
+    _ = name.append(a, "the quick, brown fox"&);
+    r.idle();
+    r.keys([media.Key{ .end }]&);
+    r.keys_with(CTRL, [media.Key{ .left }, media.Key{ .left }]&);
+    r.keys_with(CTRL, [media.Key{ .backspace }]&);
+    r.check(name*.text.eq("the quickbrown fox"&), "Ctrl+Left twice, then Ctrl+Backspace takes the comma and space before \"brown\""&);
+    name.clear();
+    _ = name.append(a, "the quick brown fox"&);
+    r.idle();
+    // a double click on "quick" selects it: typing replaces it
+    field := r.widget(0);
+    font := r*.u.fonts&.get(.regular);
+    x := field.x + 8.0 + font.measure("the qu"&);
+    r.press_at([x, field.y + 10.0], 2, NO_MODS);
+    r.type_text("slow"&);
+    r.check(name*.text.eq("the slow brown fox"&), "a double click selects the word under it"&);
+    r.click_at([field.x + 4.0, field.y + 10.0]);
+    r.press_at([field.x + 8.0 + font.measure("the sl"&) + 1.0, field.y + 10.0], 1, SHIFT);
+    r.type_text("X"&);
+    r.check(name*.text.eq("Xow brown fox"&), "Shift and a click select from the caret to there"&);
+    r.press_at([x, field.y + 10.0], 3, NO_MODS);
+    r.type_text("x"&);
+    r.check(name*.text.eq("x"&), "a triple click selects the whole line"&);
+
+    // ---- undo and redo
+    name.clear();
+    r.idle();
+    r.type_text("hello world"&);
+    r.keys_with(CTRL, [media.Key{ .z }]&);
+    r.check(name*.text.eq("hello "&), "Ctrl+Z undoes the last word typed"&);
+    r.keys_with(CTRL, [media.Key{ .z }]&);
+    r.check(name*.text.eq(""&), "a second Ctrl+Z the word before"&);
+    r.keys_with(CTRL, [media.Key{ .y }]&);
+    r.check(name*.text.eq("hello "&), "Ctrl+Y redoes it"&);
+    r.keys_with(CTRL_SHIFT, [media.Key{ .z }]&);
+    r.check(name*.text.eq("hello world"&), "Ctrl+Shift+Z redoes too"&);
+    r.keys([media.Key{ .backspace }, media.Key{ .backspace }]&);
+    r.keys_with(CTRL, [media.Key{ .z }]&);
+    r.check(name*.text.eq("hello world"&), "Backspaces in a row are one step"&);
+    name.clear();
+    _ = name.append(a, "set by the program"&);
+    r.idle();
+    r.keys_with(CTRL, [media.Key{ .z }]&);
+    r.check(name*.text.eq("set by the program"&), "after the program changes the text, there is nothing to undo"&);
+    r.keys([media.Key{ .enter }]&);
+    r.check(st*.entered == 1, "Enter in a text field returns true"&);
+
+    // ---- a click on another field with typing in the same frame: it goes there
+    r.idle();
+    both := [
+        media.Event{ .motion = .{ .x = r.at(3, 0.5, 10.0)[0], .y = r.at(3, 0.5, 10.0)[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = r.at(3, 0.5, 10.0)[0], .y = r.at(3, 0.5, 10.0)[1] } },
+        media.Event{ .button = .{ .button = .left, .down = false, .x = r.at(3, 0.5, 10.0)[0], .y = r.at(3, 0.5, 10.0)[1] } },
+        media.Event{ .text = 'q' },
+    ];
+    r.frame(both&[..]);
+    r.idle();
+    r.check(st*.empty.text.eq("q"&) and name*.text.eq("set by the program"&), "a click and a letter in one frame: the letter goes to the field clicked"&);
+    st*.empty mut&.clear();
+
+    // ---- a password
+    r.click_at(r.at(1, 0.5, 10.0));
+    r.type_text("owl"&);
+    r.check(st*.secret.text.eq("owl"&) and r.shows("\u{2022}\u{2022}\u{2022}"&) and !r.shows("owl"&), "a password field shows dots"&);
+    r.check(!input_on, "and keeps input methods off"&);
+    r*.u.copied mut&.clear();
+    r.keys_with(CTRL, [media.Key{ .a }, media.Key{ .c }]&);
+    r.check(r*.u.copied&.len() == 0, "Ctrl+C copies nothing from it"&);
+
+    // ---- read only: selected and copied, not changed
+    r.click_at(r.at(2, 0.5, 10.0));
+    r.type_text("x"&);
+    r.keys([media.Key{ .backspace }]&);
+    r.check(st*.fixed.text.eq("read me"&), "typing doesn't change a read-only field"&);
+    r.keys_with(CTRL, [media.Key{ .a }, media.Key{ .c }]&);
+    r.check(r*.u.copied.text.eq("read me"&), "Ctrl+A, Ctrl+C copy from it"&);
+
+    // ---- a hint, a length limit
+    r.check(r.shows("Search"&), "an empty field shows its hint"&);
+    r.click_at(r.at(3, 0.5, 10.0));
+    r.type_text("o"&);
+    r.check(!r.shows("Search"&), "and hides it once there is text"&);
+    r.click_at(r.at(4, 0.5, 10.0));
+    r.type_text("abcdefg"&);
+    r.check(st*.short.text.eq("abcde"&), "a field of max_len 5 takes five bytes"&);
+
+    // ---- a text area: lines, wrapping, Up and Down, Page Down, scrolling
+    notes := st*.notes mut&;
+    r.click_at(r.at(5, 0.5, 10.0));
+    r.type_text("one"&);
+    r.keys([media.Key{ .enter }]&);
+    r.type_text("two"&);
+    r.check(notes*.text.eq("one\ntwo"&) and st*.changes > 0, "Enter starts a new line in a text area"&);
+    r.keys([media.Key{ .up }]&);
+    r.type_text("!"&);
+    r.check(notes*.text.eq("one!\ntwo"&), "Up goes to the line above, at the same place across"&);
+    r.keys([media.Key{ .down }, media.Key{ .home }]&);
+    r.type_text(">"&);
+    r.check(notes*.text.eq("one!\n>two"&), "Down and Home: the start of the line below"&);
+    notes.clear();
+    _ = notes.append(a, "a long line of words that has to wrap in a narrow box"&);
+    r.idle();
+    r.idle();
+    lines := r*.u.lines.elems.len;
+    println(f"     {lines} lines");
+    r.check(lines >= 3, "a line too long for 200 pixels wraps"&);
+    r.keys_with(CTRL, [media.Key{ .home }]&);
+    r.keys([media.Key{ .end }]&);
+    r.type_text("|"&);
+    bar := notes*.text.index_of("|"&)? orelse 0;
+    println(f"     the bar went in at byte {bar}");
+    r.check(bar > 5 and bar < 40 and notes*.text[bar + 1]* == ' ', "End goes to the end of the line as drawn (before the space it wraps at)"&);
+    notes.clear();
+    for i: in 0..40 { _ = notes.print(a, f"line {i}\n") }
+    r.idle();
+    r.keys_with(CTRL, [media.Key{ .home }]&);
+    r.keys([media.Key{ .page_down }, media.Key{ .page_down }]&);
+    r.type_text("#"&);
+    at := notes*.text.index_of("#"&)? orelse 0;
+    r.check(at > 30, "Page Down moves the caret a page"&);
+    r.check(r.shows("#line 6"&) or r.shows("#line 7"&) or r.shows("#line 8"&) or r.shows("#line 5"&), "and the area scrolls to keep it in view"&);
+    r.check(!r.shows("line 0"&), "the lines scrolled out are not described"&);
+    r.check(r*.u.elements.elems.len < 40, "only the lines in view are described"&);
+
+    // ---- an input method's composition, drawn at the caret
+    r.click_at(r.at(0, 0.5, 10.0));
+    name.clear();
+    r.idle();
+    r.type_text("k"&);
+    events := [media.Event{ .composition }];
+    r.frame(events&[..]);
+    r.check(r.shows("k\u{d55c}"&), "the composition is drawn at the caret"&);
+    r.check(name*.text.eq("k"&), "and is not typed yet"&);
+    r.check(input_on and input_area[0] > r.widget(0).x + 8.0, "the input method's list goes by the caret"&);
+    r*.u.scale = 2.0;
+    r.idle();
+    r.check(input_area[0] > 2.0 * r.widget(0).x + 16.0 and input_area[3] > 20.0, "in device pixels (scale 2)"&);
+    r*.u.scale = 1.0;
+    r*.u mut&.set_composition(""&, 0);
+    r.type_text("\u{d55c}"&);
+    r.check(name*.text.eq("k\u{d55c}"&), "what is chosen comes as typed text"&);
+    r.click_at(r.at(6, 0.1, 5.0));
+    r.check(!input_on, "the field loses the keyboard: input methods off"&);
+
+    if r*.failed > 0 {
+        println(f"{r*.failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

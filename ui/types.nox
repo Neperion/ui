@@ -133,15 +133,20 @@ Font := union {
 // Where a floating box goes: out of its parent's flow, above everything
 // that doesn't float (menus, pop-ups, tool tips). At x = parent.x +
 // fx * parent.w + x (fx 1: just right of the parent), the same for y (fy 1:
-// just below it); against the window's corner when `window`. It is moved
-// back inside the window when it would stick out. Its size is its content's
-// or fixed (a percent is of the window).
+// just below it); against the window when `window` (fx 0.5: its middle).
+// `ax`, `ay` say which point of the box goes there (0.5, 0.5: its centre).
+// It is moved back inside the window when it would stick out. Its size is
+// its content's or fixed (a percent is of the window). Nothing under it
+// gets the pointer, unless it lets it `through` (a tooltip).
 Float := struct {
     window: bool = false,
     fx: f32 = 0.0,
     fy: f32 = 0.0,
     x: f32 = 0.0,
     y: f32 = 0.0,
+    ax: f32 = 0.0,
+    ay: f32 = 0.0,
+    through: bool = false,
 };
 
 // What a box is: its size, how it places its children, how it looks.

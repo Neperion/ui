@@ -1,0 +1,837 @@
+// Text to edit: one-line text fields and text areas of many lines. Both
+// edit the same way: the caret and the selection, the keys, clicks (a
+// double click selects a word, a triple click the line), the clipboard,
+// undo and redo, and the text an input method is composing, drawn at the
+// caret. Methods of Ui, like the ones in widgets.nox.
+std := import("std.nox");
+using std.prelude;
+math := std.math;
+unicode := std.unicode;
+types := import("types.nox");
+core := import("core.nox");
+widgets := import("widgets.nox");
+fonts_mod := import("font.nox");
+
+Ui := widgets.Ui;
+Box := types.Box;
+Insets := types.Insets;
+Font := types.Font;
+Memory := core.Memory;
+Line := core.Line;
+Snapshot := core.Snapshot;
+History := core.History;
+Face := fonts_mod.Face;
+
+export {
+    Ui,
+    Field,
+}
+
+// How a text field or a text area behaves.
+Field := struct {
+    font: Font = .regular,
+    hint: *str = ""&,           // shown, dimmed, while it is empty
+    password: bool = false,     // dots for the letters, nothing to copy (text fields)
+    read_only: bool = false,    // can be selected and copied, not changed
+    max_len: usize = 0,         // the most bytes it takes (0: no limit)
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+DOT := "\u{2022}"&;                  // what a password shows for each character
+UNDO_STEPS := 200;                  // undo keeps at most this many steps
+UNDO_BYTES: usize = 4 << 20;        // and this many bytes of text in them
+
+// What an edit works on while a text widget is described.
+Edit := struct {
+    u: *mut Ui,
+    id: u64,
+    s: *mut String,
+    m: *mut Memory,
+    font: *Face,
+    field: Field,
+    multi: bool,
+    width: f32 = 0.0,           // where lines wrap (a text area)
+    page: usize = 1,            // lines a Page Up or Page Down moves
+    fresh: bool = false,        // `u.lines` are the text's lines
+    changed: bool = false,      // the text changed
+    moved: bool = false,        // the caret moved (it is kept in view)
+    disp: List(u8) = .{ },      // a line as drawn
+};
+
+Edit.drop := proc(this: *mut Self) {
+    this*.disp mut&.drop(this*.u*.a);
+};
+
+Edit.text := proc(this: *Self) -> *str {
+    return this*.s*.text;
+};
+
+// The selection, its start first.
+Edit.range := proc(this: *Self) -> (usize, usize) {
+    c := this*.m*.cursor;
+    a := this*.m*.anchor;
+    return (c, a) if c < a else (a, c);
+};
+
+Edit.composing := proc(this: *Self) -> bool {
+    return this*.u*.composition&.len() > 0 and !this*.field.read_only and !this*.field.password;
+};
+
+// ---------------------------------------------------------------- lines
+
+// The lines of the text as drawn: one for a text field; for a text area
+// broken at spaces to fit `width` and at line breaks.
+Edit.lines := proc(this: *mut Self) -> *[]Line {
+    if !this*.fresh {
+        u := this*.u;
+        u*.lines mut&.clear();
+        text := this.text();
+        if this*.multi {
+            a := u*.a;
+            lines := u*.lines mut&;
+            core.break_lines(this*.font, text, this*.width, proc(s: usize, e: usize) {
+                oom(lines.append(a, .{ .start = s, .end = e }));
+            });
+        } else {
+            oom(u*.lines mut&.append(u*.a, .{ .start = 0, .end = text.len }));
+        }
+        this*.fresh = true;
+    }
+    return this*.u*.lines.elems;
+};
+
+// The line the caret at byte `at` is on.
+Edit.line_of := proc(this: *mut Self, at: usize) -> usize {
+    lines := this.lines();
+    lo: usize = 0;
+    hi := lines.len;
+    while hi - lo > 1 {
+        mid := (lo + hi) / 2;
+        if lines[mid]*.start <= at { lo = mid } else { hi = mid }
+    }
+    return lo;
+};
+
+// Line `l` as drawn into `disp`: dots for a password, the composition at
+// the caret. Returns where in it byte `at` of the text is (with `at` on
+// the line).
+Edit.show := proc(this: *mut Self, l: Line, at: usize) -> usize {
+    a := this*.u*.a;
+    text := this.text();
+    this*.disp mut&.clear();
+    if this*.field.password {
+        mapped: usize = 0;
+        i := l.start;
+        while i < l.end {
+            if i < at { mapped += DOT.len }
+            oom(this*.disp mut&.extend(a, DOT));
+            i = unicode.grapheme_end(text, i);
+        }
+        return mapped;
+    }
+    c := this*.m*.cursor;
+    if this.composing() and c >= l.start and c <= l.end {
+        comp := this*.u*.composition.text;
+        oom(this*.disp mut&.extend(a, text[l.start..c]));
+        oom(this*.disp mut&.extend(a, comp));
+        oom(this*.disp mut&.extend(a, text[c..l.end]));
+        return at - l.start if at <= c else at - l.start + comp.len;
+    }
+    oom(this*.disp mut&.extend(a, text[l.start..l.end]));
+    return at - l.start;
+};
+
+// How far from the start of its line byte `at` is drawn.
+Edit.x_of := proc(this: *mut Self, at: usize) -> f32 {
+    l := this.lines()[this.line_of(at)]*;
+    n := this.show(l, at);
+    return this*.font.measure(this*.disp.elems[0..n]);
+};
+
+// The character boundary of line `index` nearest to `x`.
+Edit.at_x := proc(this: *mut Self, index: usize, x: f32) -> usize {
+    lines := this.lines();
+    l := lines[index if index < lines.len else lines.len - 1]*;
+    text := this.text();
+    before: f32 = 0.0;
+    i := l.start;
+    while i < l.end {
+        next := unicode.grapheme_end(text, i);
+        if next > l.end { next = l.end }
+        n := this.show(l, next);
+        after := this*.font.measure(this*.disp.elems[0..n]);
+        if x < (before + after) / 2.0 { return i }
+        before = after;
+        i = next;
+    }
+    return l.end;
+};
+
+// ---------------------------------------------------------------- characters and words
+
+// Where the character (grapheme cluster: a letter and its accents, an
+// emoji and its modifiers) before byte `at` starts.
+previous_char := proc(text: *str, at: usize) -> usize {
+    if at == 0 { return 0 }
+    // clusters never cross a line break: walk from the line's start
+    start := at - 1;
+    while start > 0 and text[start - 1]* != '\n' { start -= 1 }
+    if text[at - 1]* == '\n' { return at - 1 }
+    i := start;
+    last := start;
+    while i < at {
+        last = i;
+        i = unicode.grapheme_end(text, i);
+    }
+    return last;
+};
+
+next_char := proc(text: *str, at: usize) -> usize {
+    if at >= text.len { return text.len }
+    return unicode.grapheme_end(text, at);
+};
+
+// 0 a space, 1 a line break, 2 punctuation, 3 a letter or digit (any
+// character past ASCII counts as one).
+class_of := proc(b: u8) -> u8 {
+    if b == ' ' or b == '\t' { return 0 }
+    if b == '\n' or b == '\r' { return 1 }
+    if b >= 0x80 or b == '_' or b >= '0' and b <= '9' or b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' { return 3 }
+    return 2;
+};
+
+// Where the word before `at` starts (Ctrl+Left, Ctrl+Backspace): spaces
+// skipped, then letters, or punctuation.
+word_left := proc(text: *str, at: usize) -> usize {
+    i := at;
+    while i > 0 and class_of(text[i - 1]*) == 0 { i -= 1 }
+    if i > 0 and class_of(text[i - 1]*) == 1 { return i - 1 if i == at else i }
+    if i > 0 {
+        c := class_of(text[i - 1]*);
+        while i > 0 and class_of(text[i - 1]*) == c { i -= 1 }
+    }
+    return i;
+};
+
+// Where the word after `at` ends (Ctrl+Right, Ctrl+Delete).
+word_right := proc(text: *str, at: usize) -> usize {
+    i := at;
+    while i < text.len and class_of(text[i]*) == 0 { i += 1 }
+    if i < text.len and class_of(text[i]*) == 1 { return i + 1 if i == at else i }
+    if i < text.len {
+        c := class_of(text[i]*);
+        while i < text.len and class_of(text[i]*) == c { i += 1 }
+    }
+    return i;
+};
+
+// The word (or the spaces, or the punctuation) around `at`: what a double
+// click selects.
+word_at := proc(text: *str, at: usize) -> (usize, usize) {
+    if text.len == 0 { return (0, 0) }
+    p := at;
+    if p >= text.len or class_of(text[p]*) == 1 {
+        if p == 0 or class_of(text[p - 1]*) == 1 { return (p, p) }
+        p -= 1;
+    }
+    c := class_of(text[p]*);
+    lo := p;
+    while lo > 0 and class_of(text[lo - 1]*) == c { lo -= 1 }
+    hi := p + 1;
+    while hi < text.len and class_of(text[hi]*) == c { hi += 1 }
+    return (lo, hi);
+};
+
+// The line around `at`, between line breaks: what a triple click selects.
+line_at := proc(text: *str, at: usize) -> (usize, usize) {
+    lo := at;
+    while lo > 0 and text[lo - 1]* != '\n' { lo -= 1 }
+    hi := at;
+    while hi < text.len and text[hi]* != '\n' { hi += 1 }
+    return (lo, hi);
+};
+
+// What a drag by words or lines selects at `at`.
+Edit.unit_at := proc(this: *Self, at: usize) -> (usize, usize) {
+    text := this.text();
+    if this*.u*.select_unit == 2 { return word_at(text, at) }
+    if this*.multi { return line_at(text, at) }
+    return (0, text.len);
+};
+
+// ---------------------------------------------------------------- undo
+
+// The history is this widget's from now on; started again when it was
+// another's, or when the program changed the text since the last edit.
+Edit.own_history := proc(this: *mut Self) {
+    h := this*.u*.history mut&;
+    if h*.id != this*.id or h*.after != core.hash_bytes(0, this.text()) {
+        clear_history(this*.u, h);
+        h*.id = this*.id;
+        h*.after = core.hash_bytes(0, this.text());
+    }
+};
+
+clear_history := proc(u: *mut Ui, h: *mut History) {
+    a := u*.a;
+    for s: in h*.undo.elems { s*.text mut&.drop(a) }
+    for s: in h*.redo.elems { s*.text mut&.drop(a) }
+    h*.undo mut&.clear();
+    h*.redo mut&.clear();
+    h*.bytes = 0;
+    h*.kind = 0;
+};
+
+Edit.snapshot := proc(this: *Self) -> Snapshot {
+    copy := String.from(this*.u*.a, this.text()).ok orelse panic("ui: out of memory");
+    return .{ .text = copy, .cursor = this*.m*.cursor, .anchor = this*.m*.anchor };
+};
+
+// Before an edit of `kind` (1 letters typed, 2 deleting, 3 spaces typed,
+// 4 anything else): starts a new undo step unless it goes on the last one
+// (typing a word and the spaces after it, deleting a run of characters).
+Edit.step := proc(this: *mut Self, kind: u8) {
+    u := this*.u;
+    h := u*.history mut&;
+    same := h*.kind == kind or h*.kind == 1 and kind == 3;
+    if !same or kind == 4 {
+        snap := this.snapshot();
+        h*.bytes += snap.text&.len();
+        oom(h*.undo mut&.append(u*.a, snap));
+        for s: in h*.redo.elems {
+            h*.bytes -= s*.text&.len();
+            s*.text mut&.drop(u*.a);
+        }
+        h*.redo mut&.clear();
+        while h*.undo.elems.len > UNDO_STEPS or h*.bytes > UNDO_BYTES and h*.undo.elems.len > 1 {
+            old := h*.undo mut&.remove(0);
+            h*.bytes -= old.text&.len();
+            old.text mut&.drop(u*.a);
+        }
+    }
+    h*.kind = kind;
+};
+
+// Ctrl+Z (`back`) and Ctrl+Y: the text as it was before the last step, or
+// after the step undone last.
+Edit.undo := proc(this: *mut Self, back: bool) {
+    u := this*.u;
+    h := u*.history mut&;
+    from := h*.undo mut& if back else h*.redo mut&;
+    to := h*.redo mut& if back else h*.undo mut&;
+    if from.pop()? => snap: {
+        now := this.snapshot();
+        h*.bytes += now.text&.len();
+        oom(to.append(u*.a, now));
+        this*.s.clear();
+        oom(this*.s.append(u*.a, snap.text.text));
+        h*.bytes -= snap.text&.len();
+        this*.m*.cursor = snap.cursor;
+        this*.m*.anchor = snap.anchor;
+        mut_snap := snap;
+        mut_snap.text mut&.drop(u*.a);
+        h*.kind = 0;
+        this*.fresh = false;
+        this*.changed = true;
+        this*.moved = true;
+    }
+};
+
+// ---------------------------------------------------------------- editing
+
+// Replaces the selection (or `lo..hi`) with `text`, as an edit of `kind`
+// (Edit.step). A text field turns line breaks and tabs into spaces; a text
+// area keeps line breaks and turns tabs into four spaces; other control
+// characters go.
+Edit.replace := proc(this: *mut Self, lo: usize, hi: usize, text: *str, kind: u8) {
+    if this*.field.read_only { return }
+    a := this*.u*.a;
+    clean: List(u8) = .{ };
+    defer clean mut&.drop(a);
+    i: usize = 0;
+    while i < text.len {
+        b := text[i]*;
+        if b == '\r' {
+            oom(clean mut&.append(a, '\n' if this*.multi else ' '));
+            if i + 1 < text.len and text[i + 1]* == '\n' { i += 1 }
+        } else if b == '\n' {
+            oom(clean mut&.append(a, '\n' if this*.multi else ' '));
+        } else if b == '\t' {
+            oom(clean mut&.extend(a, "    "& if this*.multi else " "&));
+        } else if b >= 32 and b != 127 {
+            oom(clean mut&.append(a, b));
+        }
+        i += 1;
+    }
+    insert := (*str).from_unchecked(clean.elems);
+    // at most `max_len` bytes, cut between characters
+    if this*.field.max_len > 0 {
+        room: usize = 0;
+        kept := this*.s.len() - (hi - lo);
+        if this*.field.max_len > kept { room = this*.field.max_len - kept }
+        n: usize = 0;
+        while n < insert.len {
+            next := unicode.grapheme_end(insert, n);
+            if next > room { break }
+            n = next;
+        }
+        insert = insert.part(0, n);
+    }
+    if lo == hi and insert.len == 0 { return }
+    this.step(kind);
+    this*.s.remove_range(lo, hi);
+    oom(this*.s.insert(a, lo, insert));
+    this*.m*.cursor = lo + insert.len;
+    this*.m*.anchor = this*.m*.cursor;
+    this*.m*.goal = -1.0;
+    this*.fresh = false;
+    this*.changed = true;
+    this*.moved = true;
+    this*.u*.changed = true;
+};
+
+// Moves the caret to `at`; with `extend` (Shift held) the selection grows.
+Edit.go := proc(this: *mut Self, at: usize, extend: bool) {
+    this*.m*.cursor = at;
+    if !extend { this*.m*.anchor = at }
+    this*.u*.history.kind = 0;
+    this*.moved = true;
+    this*.u*.changed = true;
+};
+
+// The typing and the keys of a frame. True on Enter in a text field, on
+// Ctrl+Enter in a text area.
+Edit.keys := proc(this: *mut Self) -> bool {
+    u := this*.u;
+    input := u*.input&;
+    entered := false;
+    for c: in input*.chars&[0..input*.nchars] {
+        if c* >= 32 and c* != 127 {
+            buffer: [4]u8;
+            if unicode.utf8_encode(c*, buffer mut&).ok => n: {
+                (lo:, hi:) = this.range();
+                this.replace(lo, hi, (*str).from_unchecked(buffer&[0..n]), 3 if c* == ' ' else 1);
+            }
+        }
+    }
+    for k: in input*.keys&[0..input*.nkeys] {
+        text := this.text();
+        shift := k*.mods.shift;
+        ctrl := k*.mods.ctrl;           // Cmd on macOS, once media has it
+        (lo:, hi:) = this.range();
+        cursor := this*.m*.cursor;
+        goal := this*.m*.goal;
+        this*.m*.goal = -1.0;           // only Up, Down and the Page keys keep it
+        switch k*.key {
+            .backspace do {
+                if lo == hi and lo > 0 { lo = word_left(text, lo) if ctrl else previous_char(text, lo) }
+                this.replace(lo, hi, ""&, 2);
+            }
+            .delete do {
+                if lo == hi and hi < text.len { hi = word_right(text, hi) if ctrl else next_char(text, hi) }
+                this.replace(lo, hi, ""&, 2);
+            }
+            .left do {
+                if lo != hi and !shift {
+                    this.go(lo, false);
+                } else {
+                    this.go(word_left(text, cursor) if ctrl else previous_char(text, cursor), shift);
+                }
+            }
+            .right do {
+                if lo != hi and !shift {
+                    this.go(hi, false);
+                } else {
+                    this.go(word_right(text, cursor) if ctrl else next_char(text, cursor), shift);
+                }
+            }
+            .up, .down, .page_up, .page_down do {
+                if this*.multi {
+                    x := goal if goal >= 0.0 else this.x_of(cursor);
+                    line := this.line_of(cursor);
+                    n := this.lines().len;
+                    step: usize = 1;
+                    if k*.key == .page_up or k*.key == .page_down { step = this*.page }
+                    up := k*.key == .up or k*.key == .page_up;
+                    if up and line == 0 {
+                        this.go(0, shift);
+                    } else if !up and line + 1 >= n {
+                        this.go(text.len, shift);
+                    } else {
+                        to := (line - step if line > step else 0) if up else (line + step if line + step < n else n - 1);
+                        this.go(this.at_x(to, x), shift);
+                        this*.m*.goal = x;
+                    }
+                }
+            }
+            .home do {
+                if this*.multi and !ctrl {
+                    this.go(this.lines()[this.line_of(cursor)]*.start, shift);
+                } else {
+                    this.go(0, shift);
+                }
+            }
+            .end do {
+                if this*.multi and !ctrl {
+                    this.go(this.lines()[this.line_of(cursor)]*.end, shift);
+                } else {
+                    this.go(text.len, shift);
+                }
+            }
+            .a do {
+                if ctrl {
+                    this*.m*.anchor = 0;
+                    this.go(text.len, true);
+                }
+            }
+            .c do {
+                if ctrl and lo != hi and !this*.field.password { u.copy(text.part(lo, hi)) }
+            }
+            .x do {
+                if ctrl and lo != hi and !this*.field.password and !this*.field.read_only {
+                    u.copy(text.part(lo, hi));
+                    this.replace(lo, hi, ""&, 4);
+                }
+            }
+            .v do {
+                if ctrl {
+                    if u.paste()? => got: { this.replace(lo, hi, got, 4) }
+                }
+            }
+            .z do {
+                if ctrl and !this*.field.read_only { this.undo(!shift) }
+            }
+            .y do {
+                if ctrl and !this*.field.read_only { this.undo(false) }
+            }
+            .enter, .kp_enter do {
+                if this*.multi and !ctrl {
+                    this.replace(lo, hi, "\n"&, 3);
+                } else {
+                    entered = true;
+                }
+            }
+            .escape do {
+                if lo != hi { this.go(cursor, false) }
+            }
+            else { }
+        }
+    }
+    return entered;
+};
+
+// A press at `at` (with the pointer at `at` while the button is held after
+// it): a click puts the caret there (Shift: selects to there), a double
+// click selects the word, a triple click the line; a drag after them
+// selects by characters, words or lines.
+Edit.mouse := proc(this: *mut Self, pressed: bool, held: bool, at: usize) {
+    u := this*.u;
+    if pressed {
+        n := u*.input.clicks;
+        unit: u8 = (n - 1) % 3 + 1 if n > 0 else 1;
+        u*.select_unit = unit;
+        if unit == 1 {
+            this.go(at, u*.input.mods.shift);
+        } else {
+            (lo:, hi:) = this.unit_at(at);
+            u*.select_from = [lo, hi];
+            this*.m*.anchor = lo;
+            this.go(hi, true);
+        }
+        this*.m*.goal = -1.0;
+    } else if held and u*.input.moved {
+        if u*.select_unit == 1 {
+            this.go(at, true);
+        } else {
+            (lo:, hi:) = this.unit_at(at);
+            from := u*.select_from;
+            if lo < from[0] {
+                this*.m*.anchor = from[1];
+                this.go(lo, true);
+            } else {
+                this*.m*.anchor = from[0];
+                this.go(hi if hi > from[1] else from[1], true);
+            }
+        }
+    }
+};
+
+// The caret and the anchor where the text has them (the program may have
+// changed it since the last frame).
+Edit.fit := proc(this: *mut Self) {
+    text := this.text();
+    m := this*.m;
+    if m*.cursor > text.len or !text.is_boundary(m*.cursor) { m*.cursor = text.len }
+    if m*.anchor > text.len or !text.is_boundary(m*.anchor) { m*.anchor = m*.cursor }
+};
+
+// ---------------------------------------------------------------- text fields
+
+// One line of text to edit; true when Enter is pressed in it. Click or Tab
+// into it; the arrows, Home and End move (with Shift they select, with Ctrl
+// by words); a double click selects a word, a triple click all of it;
+// Ctrl+A selects all; Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste through
+// `Ui.clipboard`; Ctrl+Z undoes, Ctrl+Y (or Ctrl+Shift+Z) redoes.
+Ui.text_field := proc(this: *mut Self, name: *str, s: *mut String) -> bool {
+    return this.text_field_with(name, s, .{ });
+};
+
+// A text field (as `text_field`) in face `face`.
+Ui.text_field_font := proc(this: *mut Self, name: *str, s: *mut String, face: Font) -> bool {
+    return this.text_field_with(name, s, .{ .font = face });
+};
+
+// A text field (as `text_field`) with a hint, as a password, read only...
+Ui.text_field_with := proc(this: *mut Self, name: *str, s: *mut String, field: Field) -> bool {
+    (entered:, _) = text_field_of(this, name, s, field);
+    return entered;
+};
+
+// A text field (as `text_field_font`): whether Enter was pressed in it,
+// and its element, to colour its text (as it is after this frame's
+// typing) by `Ui.color_text`.
+Ui.text_field_element := proc(this: *mut Self, name: *str, s: *mut String, face: Font) -> (bool, u32) {
+    return text_field_of(this, name, s, .{ .font = face });
+};
+
+text_field_of := proc(this: *mut Ui, name: *str, s: *mut String, field: Field) -> (bool, u32) {
+    t := this*.theme;
+    id := this.id_of(name);
+    m := this.recall(id);
+    font := this*.fonts&.get(field.font);
+    lh := font*.line_height;
+    pad := Insets.xy(8.0, 6.0);
+    i := this.leaf(id, .{
+        .width = .grow,
+        .min_width = 60.0,
+        .height = .{ .fixed = lh + pad.top + pad.bottom },
+        .padding = pad,
+        .fill = t.field,
+        .radius = t.radius,
+        .border = 1.0,
+        .border_color = t.border,
+        .align_y = .center,
+        .clip = true,
+    });
+    this.element(i)*.cursor = .text;
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    e := Edit{ .u = this, .id = id, .s = s, .m = m mut&, .font = font, .field = field, .multi = false };
+    defer e mut&.drop();
+    e mut&.fit();
+    entered := false;
+    if focused { e mut&.own_history() }
+    if p.hover and this*.input.pressed[0] or p.held {
+        x := this*.input.mouse[0] - m.rect.x - pad.left + m.text_scroll;
+        e mut&.mouse(p.hover and this*.input.pressed[0], p.held, e mut&.at_x(0, x));
+    } else if focused and !m.had_focus {
+        m.anchor = 0;       // tabbed to: all of it selected
+        m.cursor = s.len();
+    }
+    m.had_focus = focused;
+    // (a press elsewhere this frame moves the keyboard: what was typed with
+    // it goes where it moves)
+    if focused and !(this*.input.pressed[0] and !p.hover) {
+        entered = e mut&.keys();
+        this*.history.after = core.hash_bytes(0, s*.text);
+    }
+    // keep the caret in view
+    cursor_x := e mut&.x_of(m.cursor);
+    whole := e mut&.x_of(s.len());
+    if e&.composing() and focused {
+        cursor_x += font.measure(this*.composition.text[0..this*.composition_caret]);
+    }
+    inner := m.rect.w - pad.left - pad.right - 2.0;
+    if inner > 0.0 {
+        if cursor_x - m.text_scroll > inner { m.text_scroll = cursor_x - inner }
+        if cursor_x < m.text_scroll { m.text_scroll = cursor_x }
+        if whole - m.text_scroll < inner and m.text_scroll > 0.0 {
+            m.text_scroll = whole - inner if whole > inner else 0.0;
+        }
+    }
+    // what it shows
+    line := Line{ .start = 0, .end = s.len() };
+    if focused { _ = e mut&.show(line, 0) } else {
+        // (the composition is the focused field's)
+        e.disp mut&.clear();
+        if field.password {
+            j: usize = 0;
+            while j < s.len() {
+                oom(e.disp mut&.extend(this*.a, DOT));
+                j = unicode.grapheme_end(s*.text, j);
+            }
+        } else {
+            oom(e.disp mut&.extend(this*.a, s*.text));
+        }
+    }
+    empty := e.disp.elems.len == 0;
+    (start:, len:) = this.keep_text(field.hint if empty else e.disp.elems);
+    this.set_text(i, start, len, field.font, t.text_dim if empty else t.text, false);
+    el := this.element(i);
+    el*.text.dx = m.text_scroll + 0.0001;     // never 0: the text is cut at the field's edge
+    if focused {
+        el*.box.border_color = t.accent;
+        (lo:, hi:) = e&.range();
+        if lo != hi and !e&.composing() {
+            left := e mut&.x_of(lo);
+            right := e mut&.x_of(hi);
+            this.deco(.{ .element = i, .px = pad.left + left - m.text_scroll, .py = 4.0, .pw = right - left, .fh = 1.0, .ph = -8.0, .fill = t.selection });
+        }
+        if e&.composing() {
+            // the composition, underlined
+            comp_x := e mut&.x_of(m.cursor);
+            comp_w := font.measure(this*.composition.text);
+            this.deco(.{ .element = i, .px = pad.left + comp_x - m.text_scroll, .py = pad.top + lh - 2.0, .pw = comp_w, .ph = 1.0, .fill = t.text, .over = true });
+        }
+        caret := pad.left + cursor_x - m.text_scroll;
+        this.deco(.{ .element = i, .px = caret, .py = 5.0, .pw = 1.0, .fh = 1.0, .ph = -10.0, .fill = t.text, .over = true });
+        if !field.password {
+            this*.caret_element = i;
+            this*.caret_box = [caret, pad.top, 1.0, lh];
+        }
+    } else if p.hover {
+        el*.box.border_color = t.text_dim;
+    }
+    this.remember(id, m);
+    return (entered, i);
+};
+
+// ---------------------------------------------------------------- text areas
+
+LINES_ID := 0x6c696e6573;
+
+// Text of many lines to edit; true the frame it changes. It wraps at its
+// width and scrolls; Enter starts a new line (Ctrl+Enter, which is for the
+// program, doesn't). The keys are a text field's, plus Up and Down, Page
+// Up and Page Down; Home and End go to the start and end of the line as
+// drawn (with Ctrl: of the text). `b` sizes it (it grows across, and is
+// five lines high, unless it says otherwise).
+Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ }, field: Field = .{ }) -> bool {
+    t := this*.theme;
+    id := this.id_of(name);
+    lid := core.hash_u64(id, LINES_ID);
+    m := this.recall(id);
+    lm := this.recall(lid);
+    font := this*.fonts&.get(field.font);
+    lh := font*.line_height;
+    pad := Insets.xy(8.0, 6.0);
+    bb := b;
+    if bb.width == .fit { bb.width = .grow }
+    if bb.height == .fit { bb.height = .{ .fixed = lh * 5.0 + pad.top + pad.bottom + 2.0 } }
+    if bb.min_width == 0.0 { bb.min_width = 60.0 }
+    bb.fill = t.field;
+    bb.radius = t.radius;
+    bb.border = 1.0;
+    bb.border_color = t.border;
+    bb.padding = Insets.all(1.0);
+    bb.clip = true;
+    bb.direction = .column;
+    i := this.open(id, bb);
+    this.element(i)*.cursor = .text;
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    fd := field;
+    fd.password = false;
+    e := Edit{ .u = this, .id = id, .s = s, .m = m mut&, .font = font, .field = fd, .multi = true };
+    defer e mut&.drop();
+    // the width lines wrap at and the height in view, from the last frame
+    known := lm.rect.w > 0.0;
+    e.width = lm.rect.w - pad.left - pad.right - t.scrollbar - 4.0 if known else this*.size[0];
+    if e.width < 1.0 { e.width = 1.0 }
+    view_h := lm.rect.h - pad.top - pad.bottom if known else lh * 5.0;
+    page := f32.from(math.floor(f64.from(view_h / lh)));
+    e.page = usize.from(page) - 1 if page > 1.0 else 1;
+    if !known { this*.changed = true }      // draw again once the size is known
+    e mut&.fit();
+    if focused { e mut&.own_history() }
+    if p.hover and this*.input.pressed[0] or p.held {
+        y := this*.input.mouse[1] - lm.rect.y - pad.top + lm.scroll;
+        n := e mut&.lines().len;
+        row: usize = 0;
+        if y > 0.0 { row = usize.from(y / lh) }
+        if row >= n { row = n - 1 }
+        x := this*.input.mouse[0] - lm.rect.x - pad.left;
+        e mut&.mouse(p.hover and this*.input.pressed[0], p.held, e mut&.at_x(row, x));
+    }
+    m.had_focus = focused;
+    if focused and !(this*.input.pressed[0] and !p.hover) {
+        _ = e mut&.keys();
+        this*.history.after = core.hash_bytes(0, s*.text);
+    }
+    // the wheel, and the caret kept in view
+    lines := e mut&.lines();
+    whole := f32.from(lines.len) * lh;
+    if this*.hovered_scroll == lid and this*.input.wheel[1] != 0.0 {
+        lm.scroll -= this*.input.wheel[1] * lh * 3.0;
+        this*.changed = true;
+    }
+    caret_line := e mut&.line_of(m.cursor);
+    if e.moved {
+        top := f32.from(caret_line) * lh;
+        if top < lm.scroll { lm.scroll = top }
+        if top + lh > lm.scroll + view_h { lm.scroll = top + lh - view_h }
+    }
+    if lm.scroll > whole - view_h { lm.scroll = whole - view_h }
+    if lm.scroll < 0.0 { lm.scroll = 0.0 }
+    this.remember(id, m);
+    this.remember(lid, lm);
+    // the lines in view, between two spacers as tall as the lines not shown
+    li := this.open(lid, .{ .width = .grow, .height = .grow, .scroll = true, .direction = .column, .padding = pad });
+    this.element(li)*.interact = .scroll;
+    first := usize.from(lm.scroll / lh);
+    if first > lines.len { first = lines.len }
+    last := usize.from((lm.scroll + view_h) / lh) + 2;
+    if last > lines.len { last = lines.len }
+    if first > 0 { _ = this.leaf(core.hash_u64(lid, 0x746f70), .{ .width = .grow, .height = .{ .fixed = f32.from(first) * lh } }) }
+    (lo:, hi:) = e&.range();
+    empty := s.len() == 0 and !(focused and e&.composing());
+    space := font.measure(" "&);
+    for r: in first..last {
+        l := e mut&.lines()[r]*;
+        ri := this.leaf(core.hash_u64(lid, u64.from(r) + 1), .{ .width = .grow, .height = .{ .fixed = lh } });
+        _ = e mut&.show(l, l.start);
+        if empty {
+            (start:, len:) = this.keep_text(field.hint);
+            this.set_text(ri, start, len, field.font, t.text_dim, false);
+        } else if e.disp.elems.len > 0 {
+            (start:, len:) = this.keep_text(e.disp.elems);
+            this.set_text(ri, start, len, field.font, t.text, false);
+        }
+        if focused {
+            // the selection on this line (and the line break after it, when selected)
+            if lo != hi and !e&.composing() and lo <= l.end and hi >= l.start {
+                from := lo if lo > l.start else l.start;
+                to := hi if hi < l.end else l.end;
+                left := e mut&.x_of(from);
+                right := e mut&.x_of(to);
+                if hi > l.end { right += space }
+                if right > left { this.deco(.{ .element = ri, .px = left, .pw = right - left, .fh = 1.0, .fill = t.selection }) }
+            }
+            if r == caret_line {
+                x := e mut&.x_of(m.cursor);
+                if e&.composing() {
+                    comp := this*.composition.text;
+                    this.deco(.{ .element = ri, .px = x, .py = lh - 2.0, .pw = font.measure(comp), .ph = 1.0, .fill = t.text, .over = true });
+                    x += font.measure(comp[0..this*.composition_caret]);
+                }
+                this.deco(.{ .element = ri, .px = x, .py = 1.0, .pw = 1.0, .fh = 1.0, .ph = -2.0, .fill = t.text, .over = true });
+                this*.caret_element = ri;
+                this*.caret_box = [x, 0.0, 1.0, lh];
+            }
+        }
+    }
+    if last < lines.len {
+        _ = this.leaf(core.hash_u64(lid, 0x626f74), .{ .width = .grow, .height = .{ .fixed = f32.from(lines.len - last) * lh } });
+    }
+    this.close();
+    if focused {
+        this.element(i)*.box.border_color = t.accent;
+    } else if p.hover {
+        this.element(i)*.box.border_color = t.text_dim;
+    }
+    this.close();
+    return e.changed;
+};

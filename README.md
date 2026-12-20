@@ -1,7 +1,7 @@
 # ui
 
 User interfaces for Nox programs: boxes, text, buttons, checkboxes,
-sliders, text fields, lists that scroll. Drawn by the library itself, the
+sliders, text fields, dropdowns, dialogs, lists that scroll. Drawn by the library itself, the
 same on every system, in Nox down to the pixels: no Qt, GTK, Dear ImGui
 or browser DOM underneath.
 
@@ -15,9 +15,11 @@ The look comes from a typed theme struct.
 | Part | State |
 |---|---|
 | Layout: rows, columns, stacks; fit, grow, fixed, percent; min, max, padding, gap, alignment; wrapped text; scrolling | works |
-| Widgets: label, caption, heading, paragraph, button, primary button, checkbox, slider, text field, scroll area, spacer, separator, panel | works |
-| Keyboard: Tab and Shift+Tab move the focus; Space and Enter press; text fields edit with arrows, Home, End, Backspace, Delete (Ctrl: by words) | works |
-| Text selection (Shift, Ctrl+A, mouse drag) and the clipboard (Ctrl+C, Ctrl+X, Ctrl+V), the system's through the media library | works |
+| Widgets: label, caption, heading, paragraph, button, primary button, checkbox, slider, text field, text area, scroll area, spacer, separator, panel | works |
+| Keyboard: Tab and Shift+Tab move the focus; Space and Enter press; text fields edit with arrows, Home, End, Backspace, Delete (Ctrl: by words), undo and redo | works |
+| Text selection (Shift, Ctrl+A, mouse drag, Shift+click) and the clipboard (Ctrl+C, Ctrl+X, Ctrl+V), the system's through the media library | works |
+| Text editing: carets that step over whole characters (an accented letter, an emoji, a flag), double and triple clicks (word, line), hints, passwords, read-only fields, a length limit; text areas that wrap, scroll and describe only the lines in view | works (double and triple clicks: once media reports them) |
+| Input methods (Chinese, Japanese, Korean): the text being composed drawn at the caret, the choices placed beside it; the pointer's shape (an I-beam over text, arrows over the bars to drag), through `Ui.use_window` | works |
 | Drawing on the processor (for `media.Window.present`, or a picture), also in a page through the media library's canvas (`examples/web/`) | works |
 | Drawing on the GPU (gpu: Vulkan, Direct3D 12, Metal, a page's WebGPU), the same picture as the processor's | works on Linux (lavapipe); page: next |
 | Fonts: a built-in Inter at 14 px (no file needed), or any TrueType or OpenType font at any size, through media.text and a glyph atlas | works |
@@ -25,7 +27,8 @@ The look comes from a typed theme struct.
 | High-DPI screens: layout in layout pixels, drawing at `scale` device pixels each, following the screen's (the media library's `.scale` events) | works |
 | Tool widgets: panes split by a bar to drag, lists and tables that describe only the rows in view (sorting, column edges to drag, the keys), trees, menus in a bar, submenus, context menus, tabs | works |
 | Floating boxes (out of the flow, above the rest: what menus are made of) | works |
-| Double-click to select a word, multi-line editing, tooltips, dialogs, keys in menus, a grid layout | later |
+| Everyday widgets: tooltips, dialogs and message boxes, dropdowns (typing jumps), radio buttons, toggle switches, number fields (drag or type), progress bars, spinners, links, sections that open and close, toasts; disabled widgets (`Ui.enabled`) | works |
+| Keys in menus, a grid layout, text in scripts beyond Latin (font fallback, shaping, right to left) | later |
 
 Design choices: an immediate API with the layout solved late, a flexbox
 subset, and a typed theme.
@@ -135,14 +138,24 @@ the device size (sharp, not stretched); borders keep whole device pixels.
 `begin` follows the window's `.scale` events (another monitor, the page's
 zoom) by itself.
 
-### Clipboard
+### The window: clipboard, pointer, input methods
 
-Without more, copies and pastes stay inside the Ui. To use the system's
-clipboard, give the Ui the window's:
+Without more, copies and pastes stay inside the Ui, the pointer keeps the
+system's arrow and input methods do as the window likes. Give the Ui its
+window and it uses the window's clipboard, sets the pointer's shape (an
+I-beam over text, left and right arrows over a bar to drag), and turns
+input methods on while a text widget has the keyboard, with their list of
+choices by its caret (off otherwise, so a game's keys stay keys):
 
 ```nox
-u.clipboard = ui.Clipboard.window(win mut&);    // the window must not move
+u mut&.use_window(win mut&);    // the window must not move
 ```
+
+`u.clipboard = ui.Clipboard.window(win mut&)` gives only the clipboard.
+A program with a window of its own gives a `ui.Host` (the pointer's shape,
+where text is typed, what an input method composes), or reads
+`u.cursor` and `u.text_input` after `end` and passes what an input method
+composes with `u.set_composition(text, caret)`.
 
 A program without a `media.Window` can give its own `ui.Clipboard`
 (`ctx`, plus `set` and `get` procedures, as `std.mem.Allocator` is made).
@@ -200,10 +213,92 @@ if p.button_styled("Delete", danger_style) { ... }
 | `text_field_element(name, *mut String, Font)` | the same, and its element (for `color_text`) |
 | `label_element(f, Font, Color)` | a label's element (for `color_text`) |
 | `color_text(element, marks)` | colours an element's text: each `TextMark{ at, color }` from byte `at` on |
+| `text_field_with(name, *mut String, Field)` | the same, with a `Field`: `hint`, `password`, `read_only`, `max_len`, `font` |
+| `text_area(name, *mut String, box, Field)` | true when the text changed |
 | `row`, `column`, `layers`, `box`, `panel` | |
 | `scroll(name, box, body)` | |
 | `spacer()`, `separator()`, `scope(key, body)` | |
 | `tabs(name, names, *mut usize)` | true when another tab was picked |
+| `dropdown(name, items, *mut usize)`, `radio(f, *mut usize, choice)`, `toggle(f, *mut bool)`, `number(name, *mut f64, Number)` | see Everyday widgets |
+
+### Text editing
+
+Text fields and text areas edit the same way. A click puts the caret
+under the pointer, Shift and a click select to there, a double click
+selects a word and a triple click the line (the whole field); a drag after
+them selects by characters, words or lines. The arrows step over whole
+characters, so an accented letter made of two code points, an emoji with
+its modifiers or a flag takes one step, and Ctrl steps by words.
+Ctrl+Z undoes and Ctrl+Y (or Ctrl+Shift+Z) redoes: a word typed and the
+space after it, or a run of Backspaces, is one step. The history belongs
+to the widget with the keyboard; it starts again when another takes it, or
+when the program changes the text itself.
+
+```nox
+_ = u.text_field_with("password"&, pw mut&, .{ .password = true });       // dots, nothing to copy
+_ = u.text_field_with("search"&, words mut&, .{ .hint = "Words to find"& });
+if u.text_area("notes"&, notes mut&, .{ .height = .grow }) { dirty = true }
+```
+
+A text area wraps at its width and scrolls. Enter starts a new line
+(Ctrl+Enter doesn't: it is the program's); Up and Down keep the caret's
+place across, Home and End go to the ends of the line as drawn (with Ctrl:
+of the text), Page Up and Page Down move by what is in view. Only the
+lines in view are described, as a list's rows are. `examples/text.nox` has
+them all.
+
+### Everyday widgets
+
+`ui/controls.nox`; `examples/controls.nox` has them all.
+
+```nox
+if u.dropdown("theme"&, ["Dark"&, "Light"&]&, theme mut&) { apply(theme) }
+u.tooltip("Type a letter to jump to it");                   // on the widget just before
+_ = u.radio("Small", size mut&, 0);                         // size == 0 when it is the one picked
+_ = u.radio("Large", size mut&, 1);
+_ = u.toggle("Notifications", notify mut&);
+u.enabled(notify, proc() {                                  // faded, no clicks, no keyboard when false
+    _ = u.toggle("Sounds", sounds mut&);
+});
+_ = u.number("font size"&, pt mut&, .{ .lo = 6.0, .hi = 72.0, .suffix = " pt"& });
+if u.link("Copy the settings") { u.toast("Settings copied") }
+_ = u.collapsing("Editor", proc() { ... }, true);           // open to begin with
+u.progress(done);                                           // 0 to 1; below 0: length not known
+u.spinner();
+u.dialog("print"&, printing mut&, "Print", proc() { ... });  // while `printing` is true
+if u.ask("quit"&, asking mut&, "Quit?", "The changes aren't saved.", ["Save"&, "Don't save"&, "Cancel"&]&)? => i: { ... }
+```
+
+| Call | Returns |
+|---|---|
+| `tooltip(f)` | (shown when the pointer rests half a second on the widget before it, disabled ones too; a click hides it) |
+| `dropdown(name, items, *mut usize)` | true when the choice changed: a click in its list, Up and Down, typing the start of a name (the same letter again: the next one with it) |
+| `radio(f, *mut usize, choice)` | true when it was picked |
+| `toggle(f, *mut bool)` | true when it changed (its knob slides) |
+| `number(name, *mut f64, Number)` | true when it changed: dragged sideways (Shift: finer), or clicked and typed (Enter or leaving takes it, Escape doesn't), or Up, Down, Page Up, Page Down. `Number`: `lo`, `hi`, `step`, `digits`, `suffix` |
+| `progress(fraction)`, `spinner()` | |
+| `link(f)` | true when clicked (a hand over it) |
+| `collapsing(f, body, start_open)` | true when it opened or closed |
+| `dialog(name, *mut bool, title, body)` | |
+| `ask(name, *mut bool, title, message, buttons)` | the button clicked, the frame it is (Enter: the first, Escape: the last) |
+| `toast(f)` | (shown four seconds in the bottom right corner; a click dismisses it) |
+| `enabled(on, body)` | |
+
+A dialog is a floating box over the whole window, a shade that takes the
+pointer, with a panel in the middle. While it is open the keyboard stays
+in it: it goes to its first widget when it opens, Tab goes round its
+widgets only, Escape or the button in its title bar closes it (`open*`
+turns false), and the keyboard goes back to where it was.
+
+Some widgets move by themselves: a tooltip due, a toast going, a knob
+sliding, a spinner. They ask for a frame with `Ui.wake(at)`, and `busy()`
+turns true when the time comes, so a program that only draws when
+`busy()` says so still sees them. The Ui's clock is `Ui.clock`
+(`media.seconds`; tests give one of their own), read once a frame into
+`Ui.now`.
+
+Events after a Tab wait for the next frame (`busy()` is true then): what
+is typed quickly after a Tab goes where the Tab moved the keyboard.
 
 ### Tool widgets
 
@@ -249,8 +344,9 @@ passed by pointer.
 Menus are floating boxes: `Box.float` takes a box out of its parent's flow
 and draws it above the rest, against the parent's box (`fx`, `fy`: 1 is
 just right of it or below it) or the window's corner, moved back inside
-the window when it would stick out. Nothing under a floating box gets the
-pointer. A left click outside the open menus closes them and does nothing
+the window when it would stick out; `ax`, `ay` say which of its points
+goes there (0.5, 0.5: its middle). Nothing under a floating box gets the
+pointer, unless it lets it `through` (a tooltip). A left click outside the open menus closes them and does nothing
 else; Escape closes the last one.
 
 New widgets are written the same way, with `open`, `leaf`, `close`,
@@ -262,10 +358,12 @@ against an element's final box: a knob, a cursor).
 
 - `ui.nox`: what programs import.
 - `ui/types.nox`: `Color`, `Rect`, `Insets`, `Size`, `Box`, the draw list.
-- `ui/clipboard.nox`: `Clipboard.window`, the system clipboard through a `media.Window`.
+- `ui/clipboard.nox`: `Ui.use_window`, `Clipboard.window`, `Host.window`: the clipboard, pointer and input methods of a `media.Window`.
 - `ui/core.nox`: `Ui`: a frame's elements, input, ids, widget memory, the layout, the draw list.
 - `ui/widgets.nox`: the widgets (methods of `Ui`).
+- `ui/edit.nox`: text fields and text areas, and the editing they share (keys, clicks, undo, input methods).
 - `ui/tools.nox`: split panes, lists, tables, trees, menus, tabs.
+- `ui/controls.nox`: tooltips, dialogs, message boxes, dropdowns, radio buttons, toggles, number fields, progress bars, spinners, links, sections.
 - `ui/theme.nox`: `Theme`, `ButtonStyle`, the dark and light themes.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
 - `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels.
@@ -275,7 +373,9 @@ against an element's final box: a knob, a cursor).
 - `examples/settings_gpu.nox`: the same, drawn by the GPU.
 - `examples/tools_demo.nox`: a tool's UI (menus, a tree, a table, a log), used by its example and the tests.
 - `examples/tools.nox`: that in a window.
-- `examples/page.nox`, `examples/web/`: both demos under two tabs, in a page.
+- `examples/text_demo.nox`, `examples/text.nox`: text fields and a text area, used by the tests, in a window.
+- `examples/controls_demo.nox`, `examples/controls.nox`: the everyday widgets, in a window.
+- `examples/page.nox`, `examples/web/`: the four demos under tabs, in a page.
 
 ## Tests
 
@@ -285,6 +385,8 @@ From the repository's root, with the media library (`media`) next to it:
 nox run tests/layout_test.nox     # sizes, places, wrapping, as numbers
 nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, replayed as events
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
+nox run tests/edit_test.nox       # text fields and areas: characters, words, clicks, undo, passwords, lines, input methods, the pointer
+nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
 nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (gpu next to it too)
 ```

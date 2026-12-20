@@ -1,0 +1,148 @@
+// The everyday widgets: a dropdown, radio buttons, toggles, number fields,
+// links, tooltips, a progress bar and a spinner, sections that open and
+// close, a dialog, a message box and toasts. Shared by
+// examples/controls.nox (in a window) and the page's "Controls" tab
+// (examples/page.nox).
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+
+export {
+    Controls,
+}
+
+THEMES := ["Dark"&, "Light"&];
+SIZES := ["Small"&, "Medium"&, "Large"&];
+ANSWERS := ["Save"&, "Don't save"&, "Cancel"&];
+WORK_SECONDS: f64 = 4.0;
+
+Controls := struct {
+    theme: usize = 0,
+    size: usize = 1,
+    notify: bool = true,
+    sounds: bool = false,
+    font_size: f64 = 14.0,
+    scale: f64 = 1.0,
+    started: f64 = -1.0,        // when the work began (-1: not running)
+    unknown: bool = false,      // the work's length is not known
+    wrap: bool = true,
+    numbers: bool = false,
+    dialog: bool = false,
+    title: String = .{ },
+    copies: f64 = 1.0,
+    asking: bool = false,
+    answer: ?usize = null,
+};
+
+Controls.drop := proc(this: *mut Self, a: std.mem.Allocator) {
+    this*.title mut&.drop(a);
+};
+
+ROW := ui.Box{ .width = .grow, .direction = .row, .gap = 8.0, .align_y = .center };
+NAME := ui.Box{ .width = .{ .fixed = 96.0 } };
+
+Controls.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.row(.{ .width = .grow, .height = .grow, .gap = 12.0 }, proc() {
+        u.panel(.{ .width = .grow, .height = .grow, .gap = 12.0 }, proc() {
+            u.heading("Choices");
+            u.row(ROW, proc() {
+                u.box(NAME, proc() { u.label("Theme") });
+                if u.dropdown("theme"&, THEMES&, this*.theme mut&) {
+                    u*.theme = ui.Theme.dark() if this*.theme == 0 else ui.Theme.light();
+                }
+                u.tooltip("Type a letter to jump to it");
+            });
+            u.row(ROW, proc() {
+                u.box(NAME, proc() { u.label("Size") });
+                for name: in SIZES, i: usize in 0.. {
+                    _ = u.radio(f"{name*}", this*.size mut&, i);
+                }
+            });
+            u.row(ROW, proc() {
+                u.box(NAME, proc() { u.label("Alerts") });
+                _ = u.toggle("Notifications", this*.notify mut&);
+                u.enabled(this*.notify, proc() {
+                    _ = u.toggle("Sounds", this*.sounds mut&);
+                    u.tooltip("Needs notifications on");
+                });
+            });
+            u.row(ROW, proc() {
+                u.box(NAME, proc() { u.label("Font size") });
+                _ = u.number("font size"&, this*.font_size mut&, .{ .lo = 6.0, .hi = 72.0, .suffix = " pt"& });
+                u.tooltip("Drag sideways, or click and type");
+            });
+            u.row(ROW, proc() {
+                u.box(NAME, proc() { u.label("Scale") });
+                _ = u.number("scale"&, this*.scale mut&, .{ .lo = 0.5, .hi = 4.0, .step = 0.05, .digits = 2, .suffix = " x"& });
+            });
+            u.row(ROW, proc() {
+                if u.link("Copy the settings") { u.toast("Settings copied") }
+                u.caption("(a toast)");
+            });
+            _ = u.collapsing("Editor", proc() {
+                _ = u.checkbox("Wrap long lines", this*.wrap mut&);
+                _ = u.checkbox("Line numbers", this*.numbers mut&);
+            }, true);
+            _ = u.collapsing("About", proc() {
+                u.paragraph("Every widget here is drawn by ui itself, in Nox, on the processor or the GPU.");
+            });
+        });
+        u.panel(.{ .width = .grow, .height = .grow, .gap = 12.0 }, proc() {
+            u.heading("Work");
+            running := this*.started >= 0.0;
+            done := 0.0;
+            if running {
+                done = (u*.now - this*.started) / WORK_SECONDS;
+                if done >= 1.0 {
+                    this*.started = -1.0;
+                    running = false;
+                    u.toast("The work is done");
+                }
+            }
+            u.row(ROW, proc() {
+                u.enabled(!running, proc() {
+                    if u.button_primary("Start") { this*.started = u*.now }
+                });
+                u.tooltip("Takes four seconds");
+                if running { u.spinner() }
+                _ = u.toggle("Length not known", this*.unknown mut&);
+            });
+            if running {
+                u.progress(-1.0 if this*.unknown else f32.from(done));
+                u.caption(f"Working: {done * 100.0#.0f} %");
+            } else {
+                u.progress(0.0);
+                u.caption("Not started");
+            }
+            u.separator();
+            u.row(ROW, proc() {
+                if u.button("Print...") { this*.dialog = true }
+                if u.button("Quit...") { this*.asking = true }
+            });
+            if this*.answer? => i: {
+                u.caption(f"The answer was \"{ANSWERS[i]*}\"");
+            }
+        });
+    });
+    u.dialog("print"&, this*.dialog mut&, "Print", proc() {
+        u.row(ROW, proc() {
+            u.box(NAME, proc() { u.label("Title") });
+            _ = u.text_field_with("title"&, this*.title mut&, .{ .hint = "Untitled"& });
+        });
+        u.row(ROW, proc() {
+            u.box(NAME, proc() { u.label("Copies") });
+            _ = u.number("copies"&, this*.copies mut&, .{ .lo = 1.0, .hi = 99.0 });
+        });
+        u.row(.{ .width = .grow, .direction = .row, .gap = 8.0, .padding = .{ .top = 8.0 } }, proc() {
+            u.spacer();
+            if u.button_primary("Print") {
+                this*.dialog = false;
+                u.toast(f"Printing {this*.copies#.0f} copies");
+            }
+            if u.button("Cancel") { this*.dialog = false }
+        });
+    });
+    if u.ask("quit"&, this*.asking mut&, "Quit?", "The changes aren't saved. Save them before quitting?", ANSWERS&)? => i: {
+        this*.answer = i;
+    }
+};

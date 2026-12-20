@@ -12,6 +12,7 @@ types := import("types.nox");
 fonts_mod := import("font.nox");
 theme_mod := import("theme.nox");
 media := import("media/platform/types.nox");
+media_lib := import("media");
 
 Color := types.Color;
 Rect := types.Rect;
@@ -30,9 +31,14 @@ export {
     Input,
     Deco,
     Clipboard,
+    Host,
+    History,
+    Snapshot,
+    Line,
     TextRun,
     TextMark,
     NONE,
+    break_lines,
     hash_bytes,
     hash_u64,
 }
@@ -96,6 +102,8 @@ Element := struct {
     interact: Interact = .none,
     context: bool = false,      // has a context menu (`Ui.context_menu`)
     popup: u64 = 0,             // the pop-up it is in (0: none)
+    cursor: media.Cursor = .arrow,  // the pointer's shape over it (when it takes clicks)
+    dim: bool = false,          // disabled (`Ui.enabled`): drawn faded, takes no input
     // the layout's results
     min_w: f32 = 0.0,
     min_h: f32 = 0.0,
@@ -115,12 +123,17 @@ Memory := struct {
     content: f32 = 0.0,         // a scroll area's content height
     cursor: usize = 0,          // a text field's cursor (a byte offset)
     anchor: usize = 0,          // where its selection starts (the cursor: none)
+    goal: f32 = -1.0,           // a text area's caret: how far across Up and Down keep it (-1: where it is)
     text_scroll: f32 = 0.0,     // a text field's text, shifted left
     had_focus: bool = false,    // it had the keyboard last frame
     open: bool = false,         // a tree node's
     size: f32 = 0.0,            // a split's first pane, a column's width (0: not set yet)
     point: [2]f32 = [0.0, 0.0], // where a context menu was asked for
     keep: bool = false,         // kept when unused (an open tree node's children may hide it)
+    since: f64 = 0.0,           // when something began (the pointer resting on a tooltip's widget): Ui.now
+    value: f64 = 0.0,           // a number field's value when a drag began
+    moved: bool = false,        // a number field: dragged since the press
+    before: u64 = 0,            // a dialog: what had the keyboard before it opened
 };
 
 Hit := struct {
@@ -130,6 +143,7 @@ Hit := struct {
     context: bool,              // has a context menu
     on_float: bool,             // a floating box or in one
     popup: u64,                 // the pop-up it is in (0: none)
+    cursor: media.Cursor,
 };
 
 // An open pop-up: a menu, a context menu. They open in a chain (a menu,
@@ -149,6 +163,7 @@ Input := struct {
     down: [3]bool = [false, false, false],          // left, middle, right
     pressed: [3]bool = [false, false, false],       // went down this frame
     released: [3]bool = [false, false, false],      // went up this frame
+    clicks: u8 = 0,                                 // the left press this frame: 1 a click, 2 a double click, 3 a triple
     wheel: [2]f32 = [0.0, 0.0],
     chars: [MAX_CHARS]u32 = undefined,
     nchars: usize = 0,
@@ -202,6 +217,92 @@ Ui := struct {
     popup_claimed: bool = false,        // a press this frame opened or used a pop-up
     popup: u64 = 0,                     // the pop-up being described (0: none)
     popup_closed: bool = false,         // a pop-up closed this frame
+    // the window's pointer and input methods
+    host: ?Host = null,                 // null: the program reads `cursor` and `text_input` itself
+    cursor: media.Cursor = .arrow,      // the pointer's shape this frame asks for (after `end`)
+    text_input: ?media.TextInput = null, // where text is typed, in device pixels (after `end`); null: no text widget has the keyboard
+    shown_cursor: media.Cursor = .arrow,    // what the host was last told
+    shown_input: ?media.TextInput = null,
+    host_told: bool = false,
+    caret_element: u32 = NONE,          // the text widget with the keyboard, and its caret's box in it
+    caret_box: [4]f32 = [0.0, 0.0, 0.0, 0.0],
+    composition: String = .{ },         // what an input method is composing (not typed yet)
+    composition_caret: usize = 0,       // its caret, a byte offset
+    // text editing
+    history: History = .{ },            // undo, for the text widget with the keyboard
+    select_unit: u8 = 1,                // a drag selects by: 1 characters, 2 words, 3 lines
+    select_from: [2]usize = [0, 0],     // the word or line first selected (drags by words or lines)
+    lines: List(Line) = .{ },           // a text widget's lines, while it is described
+    // time
+    clock: *proc() -> f64 = media_lib.seconds&,     // seconds; a test gives one of its own
+    now: f64 = 0.0,                     // the clock at `begin`
+    wake_at: f64 = 0.0,                 // when the Ui wants a frame by itself (0: never): `busy` turns true then
+    // disabled widgets, modal dialogs
+    disabled: u32 = 0,                  // `Ui.enabled(false, ...)` around what is being described
+    fading: bool = false,               // drawing a disabled element
+    modal: ?[2]usize = null,            // the focusables of the open dialog (Tab stays among them)
+    escape_used: bool = false,          // a dialog closed on this frame's Escape
+    queue: List(media.Event) = .{ },    // events for the next frames (the ones after a Tab)
+    over_popup: bool = false,           // the pointer is over an open pop-up (last frame's boxes)
+    // typing to jump in a dropdown
+    jump: String = .{ },                // the letters typed
+    jump_id: u64 = 0,                   // into which
+    jump_at: f64 = 0.0,                 // when the last came
+    // the number field being typed in
+    number_edit: u64 = 0,
+    number_text: String = .{ },
+    // toasts
+    toasts: List(Toast) = .{ },
+    toast_ids: u64 = 0,
+};
+
+// A message in the window's bottom right corner (`Ui.toast`).
+Toast := struct {
+    id: u64,
+    text: String,
+    until: f64,                 // when it is gone
+};
+
+TOAST_SECONDS: f64 = 4.0;      // how long a toast stays
+TOAST_FADE: f64 = 0.3;         // the time it takes to go
+TOASTS_MAX := 5;               // the most shown at once (the oldest go)
+
+// What the Ui asks of the window it is drawn in, besides the clipboard:
+// the pointer's shape, where text is typed (input methods place their list
+// of choices there), and what an input method is composing. `Host.window`
+// (ui/clipboard.nox) makes one for a media window; `Ui.use_window` sets it
+// with the clipboard.
+Host := struct {
+    ctx: usize,
+    set_cursor: *proc(ctx: usize, shape: media.Cursor),
+    text_input: *proc(ctx: usize, input: ?media.TextInput),
+    composition: *proc(ctx: usize) -> media.Composition,
+};
+
+// A text as it was, for undo.
+Snapshot := struct {
+    text: String = .{ },
+    cursor: usize = 0,
+    anchor: usize = 0,
+};
+
+// The undo history of the text widget with the keyboard (one at a time: it
+// starts again when another one takes the keyboard, or when the program
+// changes the text itself).
+History := struct {
+    id: u64 = 0,
+    undo: List(Snapshot) = .{ },
+    redo: List(Snapshot) = .{ },
+    kind: u8 = 0,               // the last edit's kind (0: none: the next edit is a new step)
+    after: u64 = 0,             // the text's hash after the last edit
+    bytes: usize = 0,           // in all the snapshots
+};
+
+// A line of a text as drawn: bytes `start..end` (the space or line break
+// after it not included).
+Line := struct {
+    start: usize,
+    end: usize,
 };
 
 // Where copies go and pastes come from. `Clipboard.window(win)`
@@ -233,6 +334,17 @@ Ui.drop := proc(this: *mut Self) {
     this*.copied mut&.drop(a);
     this*.floating mut&.drop(a);
     this*.popups mut&.drop(a);
+    this*.composition mut&.drop(a);
+    this*.lines mut&.drop(a);
+    this*.jump mut&.drop(a);
+    this*.queue mut&.drop(a);
+    this*.number_text mut&.drop(a);
+    for t: in this*.toasts.elems { t*.text mut&.drop(a) }
+    this*.toasts mut&.drop(a);
+    for s: in this*.history.undo.elems { s*.text mut&.drop(a) }
+    for s: in this*.history.redo.elems { s*.text mut&.drop(a) }
+    this*.history.undo mut&.drop(a);
+    this*.history.redo mut&.drop(a);
     this*.fonts mut&.drop();
 };
 
@@ -333,6 +445,12 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.popup_depth = 0;
     this*.popup = 0;
     this*.popup_closed = false;
+    this*.caret_element = NONE;
+    this*.now = this*.clock*();
+    this*.wake_at = 0.0;
+    this*.disabled = 0;
+    this*.modal = null;
+    this*.escape_used = false;
     // the last frame's boxes become what clicks are tested against
     (this*.hits, this*.last_hits) = (this*.last_hits, this*.hits);
     this*.hits mut&.clear();
@@ -342,10 +460,17 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     input*.released = [false, false, false];
     input*.wheel = [0.0, 0.0];
     input*.moved = false;
+    input*.clicks = 0;
     input*.nchars = 0;
     input*.nkeys = 0;
-    this*.changed = events.len > 0;
-    for e: in events {
+    // the events left from the last frame come first; a Tab ends a frame's
+    // events (what is typed after it goes where it moves the keyboard)
+    oom(this*.queue mut&.extend(this*.a, events));
+    took: usize = 0;
+    stop := false;
+    for e: in this*.queue.elems {
+        if stop { break }
+        took += 1;
         switch e* {
             .motion => m: do {
                 input*.mouse = [m.x / k, m.y / k];
@@ -364,6 +489,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                     if b.down {
                         input*.down[i] = true;
                         input*.pressed[i] = true;
+                        if i == 0 { input*.clicks = b.clicks }
                     } else {
                         input*.down[i] = false;
                         input*.released[i] = true;
@@ -386,6 +512,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                     input*.keys[input*.nkeys] = k;
                     input*.nkeys += 1;
                 }
+                if k.down and k.key == .tab { stop = true }
             }
             .focus => on: do {
                 if !on { input*.down = [false, false, false] }
@@ -394,9 +521,17 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 if v > 0.0 { k = v }
                 this*.scale = k;
             }
+            .composition do {
+                if this*.host? => h: {
+                    c := h.composition*(h.ctx);
+                    this.set_composition(c.text, c.caret);
+                }
+            }
             else { }
         }
     }
+    this*.changed = took > 0;
+    this*.queue mut&.remove_range(0, took);
     this*.fonts.scale = k;
     this*.size = [f32.from(size[0]) / k, f32.from(size[1]) / k];
 
@@ -406,6 +541,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.hovered_scroll = 0;
     this*.context_target = 0;
     this*.over_float = false;
+    this*.over_popup = false;
     mx := input*.mouse[0];
     my := input*.mouse[1];
     first := true;
@@ -416,23 +552,39 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
         if h*.rect.contains(mx, my) {
             if first {
                 this*.over_float = h*.on_float;
+                this*.over_popup = h*.popup != 0;
                 first = false;
             }
             if h*.context and this*.context_target == 0 { this*.context_target = h*.id }
             switch h*.interact {
-                .click do { if this*.hovered == 0 { this*.hovered = h*.id } }
+                .click do {
+                    if this*.hovered == 0 {
+                        this*.hovered = h*.id;
+                        this*.cursor = h*.cursor;
+                    }
+                }
                 .scroll do { if this*.hovered_scroll == 0 { this*.hovered_scroll = h*.id } }
                 .block do {
-                    if this*.hovered == 0 { this*.hovered = h*.id }
+                    if this*.hovered == 0 {
+                        this*.hovered = h*.id;
+                        this*.cursor = h*.cursor;
+                    }
                     blocked = true;
                 }
                 .none do { }
             }
         }
     }
+    if this*.hovered == 0 { this*.cursor = .arrow }
+    // while something is dragged, the pointer keeps its shape
+    if this*.active != 0 {
+        for h: in this*.last_hits.elems {
+            if h*.id == this*.active { this*.cursor = h*.cursor }
+        }
+    }
 
     // a left press outside the open pop-ups closes them, and only that
-    if this*.popups.elems.len > 0 and input*.pressed[0] and !this*.over_float {
+    if this*.popups.elems.len > 0 and input*.pressed[0] and !this*.over_popup {
         this.close_popups(0);
         input*.pressed[0] = false;
         input*.down[0] = false;
@@ -453,15 +605,39 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
 // the next `begin`).
 Ui.end := proc(this: *mut Self) -> DrawList {
     assert(this*.stack.elems.len == 1);   // every box closed
+    show_toasts(this);
     this.layout();
     this.draw();
+    // where text is typed, for input methods: the caret, in device pixels
+    this*.text_input = null;
+    if this*.caret_element != NONE {
+        e := this.element(this*.caret_element);
+        k := this*.scale;
+        c := this*.caret_box;
+        this*.text_input = .{ .area = [(e*.x + c[0]) * k, (e*.y + c[1]) * k, c[2] * k, c[3] * k], .inline = true };
+    } else if this*.composition&.len() > 0 {
+        this.set_composition(""&, 0);
+    }
+    if this*.host? => h: {
+        if !this*.host_told or this*.cursor != this*.shown_cursor {
+            h.set_cursor*(h.ctx, this*.cursor);
+            this*.shown_cursor = this*.cursor;
+        }
+        if !this*.host_told or !same_input(this*.text_input, this*.shown_input) {
+            h.text_input*(h.ctx, this*.text_input);
+            this*.shown_input = this*.text_input;
+        }
+        this*.host_told = true;
+    }
     // a click that no focusable widget took takes the focus away; Tab moves it
     if this*.input.pressed[0] and !this*.focus_claimed and !this*.over_float { this*.focus = 0 }
     if !this*.focus_seen { this*.focus = 0 }
-    if this*.input&.key(.tab) and this*.focusables.elems.len > 0 {
-        n := this*.focusables.elems.len;
+    order := this*.focusables.elems;
+    if this*.modal? => r: { order = order[r[0]..r[1]] }     // a dialog keeps the keyboard
+    if this*.input&.key(.tab) and order.len > 0 {
+        n := order.len;
         at: usize = n;
-        for f: in this*.focusables.elems, i: in 0.. {
+        for f: in order, i: in 0.. {
             if f* == this*.focus { at = i }
         }
         back := this*.input.mods.shift;
@@ -473,7 +649,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         } else {
             next = at + 1 if at + 1 < n else 0;
         }
-        this*.focus = this*.focusables.elems[next]*;
+        this*.focus = order[next]*;
         this*.changed = true;
     }
     if this*.input.released[0] { this*.active = 0 }
@@ -496,6 +672,102 @@ Ui.end := proc(this: *mut Self) -> DrawList {
     }
     for id: in this*.gone.elems { _ = this*.memory mut&.remove(id*) }
     return .{ .cmds = this*.cmds.elems, .text = this*.text.elems };
+};
+
+same_input := proc(a: ?media.TextInput, b: ?media.TextInput) -> bool {
+    if a? => x: {
+        if b? => y: {
+            for j: in 0..4 {
+                if x.area[j] != y.area[j] { return false }
+            }
+            return x.inline == y.inline;
+        }
+        return false;
+    }
+    return b == null;
+};
+
+// What an input method is composing, with its caret (a byte offset): for a
+// program that has no `host` and gets it from its window itself. Drawn in
+// the text widget with the keyboard, at its caret; "" when nothing is.
+Ui.set_composition := proc(this: *mut Self, text: *str, caret: usize) {
+    this*.composition mut&.clear();
+    oom(this*.composition mut&.append(this*.a, text));
+    this*.composition_caret = caret if caret <= text.len else text.len;
+    this*.changed = true;
+};
+
+DIM: f32 = 0.4;      // how much of a disabled widget's colour is left
+
+// ---------------------------------------------------------------- toasts
+
+// Shows `f` for a few seconds in the bottom right corner of the window,
+// above everything (a click dismisses it): "Saved", "Copied 3 files".
+// Call it any time, in a frame or between frames.
+Ui.toast := proc(this: *mut Self, f: Format) {
+    a := this*.a;
+    if this*.toasts.elems.len >= TOASTS_MAX {
+        old := this*.toasts mut&.remove(0);
+        old.text mut&.drop(a);
+    }
+    s: String = .{ };
+    oom(s mut&.print(a, f));
+    this*.toast_ids += 1;
+    t := Toast{ .id = hash_u64(0x746f617374, this*.toast_ids), .text = s, .until = this*.clock*() + TOAST_SECONDS };
+    oom(this*.toasts mut&.append(a, t));
+    this*.changed = true;
+};
+
+// The toasts, added under the root at the end of a frame.
+show_toasts := proc(this: *mut Ui) {
+    now := this*.now;
+    kept: usize = 0;
+    for t: in this*.toasts.elems {
+        if t*.until > now {
+            this*.toasts.elems[kept]* = t*;
+            kept += 1;
+        } else {
+            t*.text mut&.drop(this*.a);
+        }
+    }
+    if kept < this*.toasts.elems.len {
+        this*.toasts mut&.truncate(kept);
+        this*.changed = true;
+    }
+    if kept == 0 { return }
+    th := this*.theme;
+    _ = this.open(0x746f61737473, .{
+        .float = .{ .window = true, .fx = 1.0, .fy = 1.0, .ax = 1.0, .ay = 1.0, .x = -16.0, .y = -16.0, .through = true },
+        .direction = .column,
+        .gap = 8.0,
+        .align_x = .end,
+    });
+    for t: in this*.toasts.elems {
+        left := t*.until - now;
+        k := f32.from(left / TOAST_FADE) if left < TOAST_FADE else 1.0;
+        i := this.open(t*.id, .{
+            .padding = types.Insets.xy(14.0, 10.0),
+            .fill = th.panel.fade(k),
+            .radius = th.radius + 2.0,
+            .border = 1.0,
+            .border_color = th.border.fade(k),
+        });
+        e := this.element(i);
+        e*.interact = .click;
+        if this*.hovered == t*.id and this*.input.pressed[0] and left > TOAST_FADE {
+            t*.until = now + TOAST_FADE;     // clicked: it goes
+            this*.changed = true;
+        }
+        (start:, len:) = this.keep_text(t*.text.text);
+        this.set_text(i, start, len, .regular, th.text.fade(k), false);
+        this.close();
+        if left > TOAST_FADE {
+            this.wake(t*.until - TOAST_FADE);
+        } else {
+            this.wake(now + 1.0 / 60.0);
+        }
+    }
+    this.close();
 };
 
 // ---------------------------------------------------------------- pop-ups
@@ -548,16 +820,31 @@ end_popups := proc(this: *mut Ui) {
     }
     // a press outside them closes them all; Escape the last one
     pressed := this*.input.pressed[0] or this*.input.pressed[1] or this*.input.pressed[2];
-    if pressed and !this*.over_float and !this*.popup_claimed { this.close_popups(0) }
+    if pressed and !this*.over_popup and !this*.popup_claimed { this.close_popups(0) }
     if this*.input&.key(.escape) and this*.popups.elems.len > 0 {
         this.close_popups(this*.popups.elems.len - 1);
     }
 };
 
-// Whether the frame showed something moving or that input changed: when
+// Whether the frame showed something moving or that input changed, or the
+// Ui wants another frame (it holds events for it, a tooltip is due): when
 // false, a program that only redraws on input can wait for the next event.
 Ui.busy := proc(this: *Self) -> bool {
-    return this*.changed or this*.active != 0;
+    return this*.changed or this*.active != 0 or this*.queue.elems.len > 0 or this*.wake_at > 0.0 and this*.clock*() >= this*.wake_at;
+};
+
+// Asks for a frame at time `at` (Ui.now's clock), when nothing else happens
+// by then: a tooltip's delay, a toast fading.
+Ui.wake := proc(this: *mut Self, at: f64) {
+    if this*.wake_at == 0.0 or at < this*.wake_at { this*.wake_at = at }
+};
+
+// Describes `body` with its widgets enabled or, when `on` is false,
+// disabled: drawn faded, taking no clicks, no keyboard.
+Ui.enabled := proc(this: *mut Self, on: bool, body: proc()) {
+    if !on { this*.disabled += 1 }
+    body();
+    if !on { this*.disabled -= 1 }
 };
 
 // ---------------------------------------------------------------- elements
@@ -566,7 +853,7 @@ Ui.busy := proc(this: *Self) -> bool {
 Ui.open := proc(this: *mut Self, id: u64, box: Box) -> u32 {
     parent := this.top();
     index := u32.from(this*.elements.elems.len);
-    oom(this*.elements mut&.append(this*.a, Element{ .id = id, .parent = parent, .box = box, .popup = this*.popup }));
+    oom(this*.elements mut&.append(this*.a, Element{ .id = id, .parent = parent, .box = box, .popup = this*.popup, .dim = this*.disabled > 0 }));
     p := this*.elements.elems[usize.from(parent)];
     if p*.last == NONE {
         p*.first = index;
@@ -1047,9 +1334,12 @@ place_floats := proc(this: *mut Ui, e: *mut Element) {
     with c := e*.first while c != NONE {
         ch := es[usize.from(c)];
         if ch*.box.float? => f: {
-            x := f.x;
-            y := f.y;
-            if !f.window {
+            x := f.x - f.ax * ch*.w;
+            y := f.y - f.ay * ch*.h;
+            if f.window {
+                x += f.fx * this*.size[0];
+                y += f.fy * this*.size[1];
+            } else {
                 x += e*.x + f.fx * e*.w;
                 y += e*.y + f.fy * e*.h;
             }
@@ -1068,8 +1358,25 @@ place_floats := proc(this: *mut Ui, e: *mut Element) {
 Ui.cmd := proc(this: *mut Self, c: Cmd) {
     k := this*.scale;
     out := c;
-    if k != 1.0 {
+    if this*.fading {
         switch c {
+            .rect => r: do {
+                rr := r;
+                rr.fill = r.fill.fade(DIM);
+                rr.border_color = r.border_color.fade(DIM);
+                out = .{ .rect = rr };
+            }
+            .text => t: do {
+                tt := t;
+                tt.color = t.color.fade(DIM);
+                out = .{ .text = tt };
+            }
+            .clip do { }
+        }
+    }
+    c2 := out;
+    if k != 1.0 {
+        switch c2 {
             .rect => r: do {
                 border := r.border;
                 if border > 0.0 {
@@ -1145,15 +1452,19 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     visible := rect.intersect(clip);
     // remember where it is, for the next frame's clicks
     interact := e*.interact;
-    if b.float != null and interact == .none { interact = .block }
+    if b.float? => f: {
+        if interact == .none and !f.through { interact = .block }
+    }
     if (interact != .none or e*.context) and visible.w > 0.0 and visible.h > 0.0 {
-        oom(this*.hits mut&.append(this*.a, Hit{ .id = e*.id, .rect = visible, .interact = interact, .context = e*.context, .on_float = this*.in_float, .popup = e*.popup }));
+        oom(this*.hits mut&.append(this*.a, Hit{ .id = e*.id, .rect = visible, .interact = interact, .context = e*.context, .on_float = this*.in_float, .popup = e*.popup, .cursor = e*.cursor }));
     }
     if this*.memory&.get_ptr(e*.id)? => m: {
         m*.rect = rect;
         if b.scroll { m*.content = e*.content_h }
     }
     if visible.w <= 0.0 or visible.h <= 0.0 { return }
+    was_fading := this*.fading;
+    if e*.dim { this*.fading = true }
     if b.fill.a > 0 or (b.border > 0.0 and b.border_color.a > 0) {
         this.cmd(.{ .rect = .{ .rect = rect, .fill = b.fill, .radius = b.radius, .border = b.border, .border_color = b.border_color } });
     }
@@ -1185,6 +1496,7 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     }
     draw_decos(this, index, true);
     if clips { this.cmd(.{ .clip = clip }) }
+    this*.fading = was_fading;
 };
 
 draw_text := proc(this: *mut Ui, e: *mut Element) {

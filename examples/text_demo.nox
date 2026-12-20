@@ -1,0 +1,65 @@
+// Text to edit: fields (a hint, a password, read only, a length limit) and
+// a text area of notes. Shared by examples/text.nox (in a window), the
+// page's "Text" tab (examples/page.nox) and the tests.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+
+export {
+    Text,
+}
+
+Text := struct {
+    name: String = .{ },
+    password: String = .{ },
+    search: String = .{ },
+    code: String = .{ },
+    notes: String = .{ },
+    started: bool = false,
+    said: u32 = 0,
+};
+
+Text.drop := proc(this: *mut Self, a: std.mem.Allocator) {
+    this*.name mut&.drop(a);
+    this*.password mut&.drop(a);
+    this*.search mut&.drop(a);
+    this*.code mut&.drop(a);
+    this*.notes mut&.drop(a);
+};
+
+NOTES := "Notes wrap at the width of the box. Double-click a word to select it, triple-click a line. Ctrl+Z undoes, Ctrl+Y redoes.\n\nAn input method composes its words at the caret, and its list of choices opens beside it.\n";
+
+Text.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    if !this*.started {
+        a := u*.a;
+        _ = this*.notes mut&.append(a, NOTES&);
+        _ = this*.code mut&.append(a, "nox-ui 0.1"&);
+        this*.started = true;
+    }
+    u.panel(.{ .width = .grow, .height = .grow, .gap = 10.0 }, proc() {
+        u.heading("Text");
+        u.row(.{ .width = .grow, .gap = 8.0, .align_y = .center }, proc() {
+            u.box(.{ .width = .{ .fixed = 90.0 } }, proc() { u.label("Name") });
+            if u.text_field_with("name"&, this*.name mut&, .{ .hint = "Your name"& }) { this*.said += 1 }
+        });
+        u.row(.{ .width = .grow, .gap = 8.0, .align_y = .center }, proc() {
+            u.box(.{ .width = .{ .fixed = 90.0 } }, proc() { u.label("Password") });
+            _ = u.text_field_with("password"&, this*.password mut&, .{ .password = true, .max_len = 64 });
+        });
+        u.row(.{ .width = .grow, .gap = 8.0, .align_y = .center }, proc() {
+            u.box(.{ .width = .{ .fixed = 90.0 } }, proc() { u.label("Search") });
+            _ = u.text_field_with("search"&, this*.search mut&, .{ .hint = "Words to find"& });
+        });
+        u.row(.{ .width = .grow, .gap = 8.0, .align_y = .center }, proc() {
+            u.box(.{ .width = .{ .fixed = 90.0 } }, proc() { u.label("Version") });
+            _ = u.text_field_with("code"&, this*.code mut&, .{ .read_only = true });
+        });
+        u.label("Notes");
+        _ = u.text_area("notes"&, this*.notes mut&, .{ .height = .grow, .min_height = 80.0 });
+        if this*.said > 0 and this*.name&.len() > 0 {
+            u.caption(f"Hello, {this*.name.text}! ({this*.notes&.len()} bytes of notes)");
+        } else {
+            u.caption(f"Enter in the name field says hello. {this*.notes&.len()} bytes of notes.");
+        }
+    });
+};
