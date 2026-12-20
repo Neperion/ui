@@ -23,6 +23,7 @@ access := import("ui/access.nox");
 drag := import("ui/drag.nox");
 dock := import("ui/dock.nox");
 driver := import("ui/driver.nox");
+_inspect := import("ui/inspect.nox");     // (Ui.inspector)
 
 export {
     Ui,

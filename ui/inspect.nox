@@ -1,0 +1,213 @@
+// The inspector: a panel over the UI that shows what the frame before was
+// made of and what it cost (as Clay's debug view and Dear ImGui's Metrics
+// window do). Its list shows every element (not its own), indented under
+// its parent: pointing at a row outlines that element in the window, a
+// click shows its box, its place and its text. Pick, then a click anywhere,
+// picks the element under the pointer (as Dear ImGui's Item Picker does).
+//
+//     if key F12 { show_inspector = !show_inspector }
+//     u.inspector(show_inspector mut&);      (last, after the program's UI)
+std := import("std.nox");
+builtin := import("builtin");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+access := import("access.nox");
+tools := import("tools.nox");
+
+Ui := tools.Ui;
+Insets := types.Insets;
+Size := types.Size;
+Seen := core.Seen;
+
+export {
+    Ui,
+}
+
+// Shows the inspector while `open` is true (its close button sets it
+// false). Describe it after the rest of the frame: it reads the frame
+// before.
+Ui.inspector := proc(this: *mut Self, open: *mut bool) {
+    ins := this*.inspect mut&;
+    if !open* {
+        if ins*.on {
+            ins*.on = false;
+            ins*.picking = false;
+            ins*.lit = 0;
+            ins*.picked = 0;
+            ins*.seen mut&.clear();
+            this*.changed = true;
+        }
+        return;
+    }
+    if !ins*.on {
+        ins*.on = true;
+        this*.changed = true;
+        this.wake(this*.now);       // (a frame to see the next one)
+    }
+    t := this*.theme;
+    id := this.id_of("ui inspector"&);
+    ins*.root = id;
+    if !ins*.picking { ins*.lit = 0 }
+    root := this.open(id, .{
+        .float = .{ .window = true, .fx = 1.0, .ax = 1.0, .x = -10.0, .y = 10.0 },
+        .width = .{ .fixed = 380.0 },
+        .height = .{ .percent = 0.94 },
+        .direction = .column,
+        .padding = Insets.all(10.0),
+        .gap = 6.0,
+        .fill = t.panel,
+        .radius = t.radius + 2.0,
+        .border = 1.0,
+        .border_color = t.border,
+        .shadow = t.shadow,
+        .clip = true,
+    });
+    this.describe(root, .{ .role = .dialog, .name = "Inspector"& });
+    // its title, the picker, the close button
+    _ = this.open(this.id_next(), .{ .width = .grow, .direction = .row, .gap = 8.0, .align_y = .center });
+    this.label_styled("Inspector", .bold, t.text);
+    this.spacer();
+    picking := ins*.picking;
+    if this.button_styled("Picking…" if picking else "Pick", t.primary if picking else t.button) {
+        this*.inspect.picking = !picking;
+        this*.inspect.lit = 0;
+    }
+    if this.icon_button("Close the inspector"&, .close) { open* = false }
+    this.close();
+    // what the frame cost
+    ins = this*.inspect mut&;
+    this.caption(f"frame {this*.frame - 1}: {ins*.seen.elems.len} elements, {ins*.cmds} draw commands");
+    this.caption(f"described in {ms(ins*.describe_ms)} ms; layout and drawing {ms(ins*.layout_ms)} ms");
+    this.caption(f"{ins*.hits} pointer boxes, {this*.memory.count} ids remembered, {ins*.texts} bytes of text");
+    this.caption(f"pointer over {hex(this*.hovered)}, keyboard on {hex(this*.focus)}");
+    // the elements, indented
+    count := ins*.seen.elems.len;
+    row: ?usize = null;
+    if ins*.picked != 0 {
+        for s: in ins*.seen.elems, i: usize in 0.. {
+            if s*.id == ins*.picked { row = i }
+        }
+    }
+    was := row;
+    _ = this.list("Elements"&, .{ .width = .grow, .height = .grow, .fill = t.background, .radius = t.radius }, count, row mut&, proc(r: usize) {
+        s := this*.inspect.seen.elems[r]*;
+        if this*.hovered == this.element(this.widget())*.id { this*.inspect.lit = s.id }
+        _ = this.leaf(this.id_next(), .{ .width = .{ .fixed = f32.from(s.depth) * 10.0 }, .height = .{ .fixed = 1.0 } });
+        this.label_styled(f"{kind_of(s&)*}", .regular, t.text if s.role != 0xff or s.interact != .none else t.text_dim);
+        if s.text[1] > 0 {
+            bytes := this*.inspect.text.elems[usize.from(s.text[0])..usize.from(s.text[0] + s.text[1])];
+            this.label_styled(f"{bytes#s}", .regular, t.text_dim);
+        }
+    });
+    if row != was {
+        if row? => r: { this*.inspect.picked = this*.inspect.seen.elems[r]*.id }
+    }
+    // the element picked
+    if row? => r: {
+        if r < this*.inspect.seen.elems.len {
+            s := this*.inspect.seen.elems[r]*;
+            details(this, s&);
+        }
+    }
+    this.close();
+};
+
+// What the element picked is.
+details := proc(this: *mut Ui, s: *Seen) {
+    t := this*.theme;
+    b := s*.box;
+    _ = this.open(this.id_next(), .{ .width = .grow, .direction = .column, .gap = 2.0, .padding = Insets.all(6.0), .fill = t.background, .radius = t.radius });
+    this.label_styled(f"{kind_of(s)*} {hex(s*.id)}", .bold, t.text);
+    this.caption(f"at {s*.rect.x}, {s*.rect.y}, {s*.rect.w} × {s*.rect.h}");
+    this.caption(f"{direction_text(b.direction)*}, width {size_text(b.width)*}");
+    this.caption(f"height {size_text(b.height)*}");
+    this.caption(f"padding {b.padding.left} {b.padding.top} {b.padding.right} {b.padding.bottom}, gap {b.gap}");
+    if b.fill.a > 0 { this.caption(f"fill {b.fill.r}, {b.fill.g}, {b.fill.b}, {b.fill.a}") }
+    if b.float != null { this.caption("floats over the rest") }
+    if b.scroll or b.scroll_x { this.caption("scrolls") }
+    if s*.interact != .none or s*.focusable {
+        what := "takes clicks"& if s*.interact == .click else ("takes the wheel"& if s*.interact == .scroll else "blocks the pointer"&);
+        more := ", takes the keyboard"& if s*.focusable else ""&;
+        this.caption(f"{what*}{more*}");
+    }
+    if s*.text_len > 0 { this.caption(f"text: {s*.text_len} bytes") }
+    this.close();
+};
+
+kind_of := proc(s: *Seen) -> *str {
+    if s*.role != 0xff {
+        return access.Role.tag_name(access.Role.from(s*.role));
+    }
+    if s*.text[1] > 0 or s*.text_len > 0 { return "text"& }
+    return direction_text(s*.box.direction);
+};
+
+direction_text := proc(d: types.Direction) -> *str {
+    switch d {
+        .column do { return "column"& }
+        .row do { return "row"& }
+        .stack do { return "stack"& }
+        .grid do { return "grid"& }
+    }
+    return "box"&;
+};
+
+size_text := proc(s: Size) -> *str {
+    switch s {
+        .fit do { return "fit"& }
+        .grow do { return "grow"& }
+        .fixed => v: do {
+            print_to(f"{v}");
+            return small_text();
+        }
+        .percent => v: do {
+            print_to(f"{v * 100.0}%");
+            return small_text();
+        }
+    }
+    return ""&;
+};
+
+ms := proc(v: f64) -> f64 {
+    return f64.from(i64.from(v * 100.0)) / 100.0;
+};
+
+// (a number as hex, in a small buffer of its own: each call its own)
+static hexes: [4][18]u8 = undefined;
+static hex_at: usize = 0;
+
+hex := proc(v: u64) -> *str {
+    k := hex_at;
+    hex_at = (hex_at + 1) % 4;
+    digits := "0123456789abcdef"&;
+    buf := hexes[k] mut&[..];
+    buf[0]* = '0';
+    buf[1]* = 'x';
+    for j: in 0..16 {
+        buf[2 + j]* = digits[usize.from((v >> u6.truncate(60 - 4 * j)) & 15)]*;
+    }
+    return (*str).parse(buf).ok orelse ""&;
+};
+
+static small: [32]u8 = undefined;
+static small_len: usize = 0;
+
+print_to := proc(f: Format) {
+    small_len = 0;
+    _ = builtin.write_format(f, 0, small_sink&);
+};
+
+small_sink := proc(ctx: usize, bytes: *[]u8) -> bool {
+    for b: in bytes {
+        if small_len < small.len {
+            small[small_len] = b*;
+            small_len += 1;
+        }
+    }
+    return true;
+};
+
+small_text := proc() -> *str {
+    return (*str).parse(small&[0..small_len]).ok orelse ""&;
+};

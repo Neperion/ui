@@ -1,0 +1,214 @@
+// A gallery of ui's widgets: each one's name, the widget working, and the
+// call that makes it. Shared by examples/gallery.nox (in a window), the
+// page and the tests. F12 (or the checkbox at the top) shows the inspector.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+
+export { Gallery }
+
+FRUIT := ["Apple"&, "Banana"&, "Cherry"&, "Damson"&];
+PAGES := ["One"&, "Two"&, "Three"&];
+CHIPS := ["red"&, "green"&, "blue"&, "gold"&];
+MD := "Markdown: **bold**, *leaning*, `code` and [a link](https://github.com/Neperion/ui)."&;
+
+Gallery := struct {
+    clicks: u32 = 0,
+    ticked: bool = true,
+    on: bool = false,
+    size: usize = 1,
+    level: f32 = 0.4,
+    count: f64 = 3.0,
+    name: String = .{ },
+    secret: String = .{ },
+    notes: String = .{ },
+    fruit: usize = 0,
+    page: usize = 0,
+    row: ?usize = null,
+    asking: bool = false,
+    answer: u32 = 0,
+    chips: [4]usize = [0, 1, 2, 3],
+    inspector: bool = false,
+
+};
+
+Gallery.drop := proc(this: *mut Self, a: Allocator) {
+    this*.name mut&.drop(a);
+    this*.secret mut&.drop(a);
+    this*.notes mut&.drop(a);
+};
+
+// A row: the widget's name, then the widget (until `item_end`).
+item := proc(u: *mut ui.Ui, name: *str) {
+    t := u*.theme;
+    _ = u.open(u.id_of(name), .{ .width = .grow, .direction = .row, .gap = 12.0, .align_y = .center, .padding = ui.Insets.xy(0.0, 3.0) });
+    _ = u.open(u.id_next(), .{ .width = .{ .fixed = 120.0 } });
+    u.label_styled(f"{name*}", .bold, t.text);
+    u.close();
+    _ = u.open(u.id_next(), .{ .width = .grow, .direction = .row, .gap = 8.0, .align_y = .center });
+};
+
+// Ends the row with the call that makes the widget.
+item_end := proc(u: *mut ui.Ui, code: *str) {
+    t := u*.theme;
+    u.close();
+    _ = u.open(u.id_next(), .{ .width = .{ .fixed = 300.0 } });
+    u.label_styled(f"{code*}", .regular, t.text_dim);
+    u.close();
+    u.close();
+};
+
+Gallery.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    t := u*.theme;
+    for k: in u*.input.keys&[0..u*.input.nkeys] {
+        if k*.key == .f12 { this*.inspector = !this*.inspector }
+    }
+    _ = u.open(u.id_of("gallery"&), .{ .width = .grow, .height = .grow, .direction = .column, .fill = t.background });
+    _ = u.open(u.id_next(), .{ .width = .grow, .direction = .row, .gap = 12.0, .align_y = .center, .padding = ui.Insets.xy(16.0, 10.0), .fill = t.panel });
+    u.heading("Widget gallery");
+    u.spacer();
+    _ = u.checkbox("Inspector (F12)", this*.inspector mut&);
+    u.close();
+    u.scroll("widgets"&, .{ .width = .grow, .height = .grow, .padding = ui.Insets.xy(16.0, 10.0), .gap = 2.0 }, proc() { this.widgets(u) });
+    u.close();
+    if u.confirm("ask"&, this*.asking mut&, "Delete it?", "This can't be undone.")? => yes: {
+        this*.answer = 1 if yes else 2;
+    }
+    u.inspector(this*.inspector mut&);
+};
+
+Gallery.widgets := proc(this: *mut Self, u: *mut ui.Ui) {
+    t := u*.theme;
+    item(u, "Label"&);
+    u.label("Plain text");
+    u.caption("and a caption");
+    item_end(u, "u.label(\"Plain text\")"&);
+
+    item(u, "Paragraph"&);
+    u.paragraph("Text that wraps: it breaks into lines to fit the room its box has, at spaces, and keeps going.");
+    item_end(u, "u.paragraph(\"Text that wraps...\")"&);
+
+    item(u, "Button"&);
+    if u.button("Click me") { this*.clicks += 1 }
+    if u.button_primary("Primary") { this*.clicks += 1 }
+    u.label(f"{this*.clicks} clicks");
+    item_end(u, "if u.button(\"Click me\") { ... }"&);
+
+    item(u, "Icon button"&);
+    if u.icon_button("Add"&, .plus) { this*.clicks += 1 }
+    u.tooltip("Adds one");
+    if u.icon_button("Search"&, .search) { this*.clicks += 1 }
+    item_end(u, "u.icon_button(\"Add\"&, .plus)"&);
+
+    item(u, "Link"&);
+    if u.link("Open ui on GitHub") { _ = u.open_link("https://github.com/Neperion/ui"&) }
+    item_end(u, "if u.link(\"...\") { u.open_link(url) }"&);
+
+    item(u, "Checkbox"&);
+    _ = u.checkbox("Ticked", this*.ticked mut&);
+    item_end(u, "u.checkbox(\"Ticked\", on mut&)"&);
+
+    item(u, "Toggle"&);
+    _ = u.toggle("Wi-Fi", this*.on mut&);
+    item_end(u, "u.toggle(\"Wi-Fi\", on mut&)"&);
+
+    item(u, "Radio buttons"&);
+    _ = u.radio("Small", this*.size mut&, 0);
+    _ = u.radio("Medium", this*.size mut&, 1);
+    _ = u.radio("Large", this*.size mut&, 2);
+    item_end(u, "u.radio(\"Small\", size mut&, 0)"&);
+
+    item(u, "Slider"&);
+    _ = u.slider("Level"&, this*.level mut&, 0.0, 1.0);
+    item_end(u, "u.slider(\"Level\"&, v mut&, 0.0, 1.0)"&);
+
+    item(u, "Number"&);
+    _ = u.number("Count"&, this*.count mut&, .{ .lo = 0.0, .hi = 99.0, .suffix = " items"& });
+    item_end(u, "u.number(\"Count\"&, n mut&, .{ .hi = 99.0 })"&);
+
+    item(u, "Text field"&);
+    _ = u.text_field_with("Name"&, this*.name mut&, .{ .hint = "Your name"& });
+    _ = u.text_field_with("Password"&, this*.secret mut&, .{ .hint = "Password"&, .password = true });
+    item_end(u, "u.text_field(\"Name\"&, s mut&)"&);
+
+    item(u, "Text area"&);
+    _ = u.text_area("Notes"&, this*.notes mut&, .{ .width = .grow, .height = .{ .fixed = 64.0 } });
+    item_end(u, "u.text_area(\"Notes\"&, s mut&)"&);
+
+    item(u, "Dropdown"&);
+    _ = u.dropdown("Fruit"&, FRUIT&, this*.fruit mut&);
+    item_end(u, "u.dropdown(\"Fruit\"&, names&, i mut&)"&);
+
+    item(u, "Tabs"&);
+    _ = u.open(u.id_next(), .{ .width = .grow, .direction = .column });
+    _ = u.tabs("Pages"&, PAGES&, this*.page mut&);
+    u.caption(f"Page {PAGES[this*.page]*}");
+    u.close();
+    item_end(u, "u.tabs(\"Pages\"&, names&, i mut&)"&);
+
+    item(u, "Progress"&);
+    u.progress(this*.level);
+    u.spinner();
+    item_end(u, "u.progress(0.4); u.spinner()"&);
+
+    item(u, "List"&);
+    _ = u.list("Rows"&, .{ .width = .grow, .height = .{ .fixed = 84.0 }, .radius = t.radius, .fill = t.panel }, 1000, this*.row mut&, proc(r: usize) {
+        u.label(f"Row {r + 1} of 1000");
+    });
+    item_end(u, "u.list(\"Rows\"&, box, 1000, sel mut&, proc(r) {...})"&);
+
+    item(u, "Tree"&);
+    _ = u.open(u.id_next(), .{ .width = .grow, .direction = .column });
+    _ = u.tree("Fruit", proc() {
+        for f: in FRUIT { _ = u.tree_item(f"{f*}", false) }
+    });
+    u.close();
+    item_end(u, "u.tree(\"Fruit\", proc() { u.tree_item(...) })"&);
+
+    item(u, "Collapsing"&);
+    _ = u.open(u.id_next(), .{ .width = .grow, .direction = .column });
+    _ = u.collapsing("More", proc() { u.label("What was folded away") });
+    u.close();
+    item_end(u, "u.collapsing(\"More\", proc() {...})"&);
+
+    item(u, "Dialog"&);
+    if u.button("Delete…") { this*.asking = true }
+    said := "not asked yet"&;
+    if this*.answer == 1 { said = "answered OK"& }
+    if this*.answer == 2 { said = "cancelled"& }
+    u.caption(f"{said*}");
+    item_end(u, "u.confirm(\"ask\"&, open mut&, title, text)"&);
+
+    item(u, "Toast"&);
+    if u.button("Say hello") { u.toast("Hello from the gallery") }
+    item_end(u, "u.toast(\"Hello\")"&);
+
+    item(u, "Context menu"&);
+    _ = u.open(u.id_next(), .{ .padding = ui.Insets.xy(10.0, 6.0), .radius = t.radius, .border = 1.0, .border_color = t.border });
+    u.label("Right-click here");
+    u.context_menu(proc() {
+        if u.menu_item("Copy") { u.toast("Copied") }
+        if u.menu_item("Paste") { u.toast("Pasted") }
+    });
+    u.close();
+    item_end(u, "u.context_menu(proc() { u.menu_item(...) })"&);
+
+    item(u, "Markdown"&);
+    _ = u.open(u.id_next(), .{ .width = .grow, .direction = .column });
+    if u.markdown(MD)? => url: { _ = u.open_link(url) }
+    u.close();
+    item_end(u, "u.markdown(text)"&);
+
+    item(u, "Drag and drop"&);
+    for c: in this*.chips&, k: usize in 0.. {
+        name := CHIPS[c*];
+        i := u.open(u.id_of(name), .{ .padding = ui.Insets.xy(12.0, 6.0), .radius = 12.0, .fill = t.panel, .border = 1.0, .border_color = t.border });
+        u.label(f"{name*}");
+        u.close();
+        if u.drag_source(i, "chip"&, u64.from(k), f"{name*}") { u.element(i)*.alpha = 0.4 }
+        if u.drop_between(i, "chip"&, true)? => d: {
+            if d.dropped { _ = ui.move_item(this*.chips mut&[..], usize.from(d.value), d.slot(k)) }
+        }
+    }
+    item_end(u, "u.drag_source(i, kind, v); u.drop_between(...)"&);
+};

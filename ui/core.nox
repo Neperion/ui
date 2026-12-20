@@ -47,6 +47,9 @@ export {
     MAX_MENU_DEPTH,
     Menu,
     Drag,
+    Inspect,
+    Seen,
+    Interact,
     FILES_KIND,
     DRAG_START,
     NO_MODS,
@@ -429,7 +432,43 @@ Ui := struct {
     dropped: bool = false,              // it was let go this frame, over `drag_over` (when not 0)
     chosen: ?bool = null,               // this frame, a file dialog closed: with files (true) or none
     last_widget: u32 = NONE,            // the element of the widget described last (`Ui.widget`)
+    inspect: Inspect = .{ },            // the inspector's (ui/inspect.nox)
 };
+
+// What the inspector (ui/inspect.nox) keeps of the frame before: its
+// elements as laid out (not the inspector's own), and what the frame cost.
+Inspect := struct {
+    on: bool = false,           // the inspector is shown: keep each frame
+    picking: bool = false,      // the next click picks the element under it (and does nothing else)
+    picked: u64 = 0,            // the element picked (0: none)
+    lit: u64 = 0,               // the element shown lit (pointed at in the list, or while picking)
+    root: u64 = 0,              // the inspector's own box (left out)
+    seen: List(Seen) = .{ },
+    text: List(u8) = .{ },      // their texts' first bytes
+    cmds: usize = 0,            // the frame's draw commands
+    hits: usize = 0,            // boxes that take the pointer
+    texts: usize = 0,           // bytes of text
+    describe_ms: f64 = 0.0,     // from `begin` to `end`
+    layout_ms: f64 = 0.0,       // `end`: the layout and the draw list
+};
+
+// An element as the inspector saw it.
+Seen := struct {
+    id: u64,
+    parent: u32,                // its parent's place in `seen` (NONE: the root)
+    depth: u16,
+    rect: Rect,
+    box: Box,
+    interact: Interact,
+    text: [2]u32 = [0, 0],      // start, length in Inspect.text
+    text_len: u32 = 0,          // its whole text's length
+    info: u32 = NONE,           // its description (Ui.infos) when described
+    role: u8 = 0xff,            // its role (0xff: none said)
+    focusable: bool = false,
+};
+
+INSPECT_TEXT := 48;            // bytes of an element's text the inspector keeps
+LIT_ID: u64 = 0x696e73706c6974;
 
 // What is being dragged (`Ui.drag_source`), or files and text from another
 // program (`kind` FILES_KIND, `system`).
@@ -583,6 +622,8 @@ Ui.drop := proc(this: *mut Self) {
     this*.popups mut&.drop(a);
     this*.composition mut&.drop(a);
     this*.drag.label mut&.drop(a);
+    this*.inspect.seen mut&.drop(a);
+    this*.inspect.text mut&.drop(a);
     this*.lines mut&.drop(a);
     this*.jump mut&.drop(a);
     this*.queue mut&.drop(a);
@@ -964,6 +1005,20 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
             if h*.id == this*.active { this*.cursor = h*.cursor }
         }
     }
+    // the inspector's picker: the next click picks what is under it
+    if this*.inspect.on and this*.inspect.picking {
+        this*.inspect.lit = seen_at(this, mx, my);
+        this*.cursor = .crosshair;
+        this*.hovered = 0;
+        if input*.pressed[0] {
+            this*.inspect.picked = this*.inspect.lit;
+            this*.inspect.picking = false;
+            input*.pressed[0] = false;
+            input*.down[0] = false;
+            input*.clicks = 0;
+        }
+        this*.changed = true;
+    }
     // while a drag is on, nothing lights up under it but drop targets
     if this*.drag.on {
         this*.hovered = 0;
@@ -992,8 +1047,10 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
 // the next `begin`).
 Ui.end := proc(this: *mut Self) -> DrawList {
     assert(this*.stack.elems.len == 1);   // every box closed
+    ended := this*.clock*() if this*.inspect.on else 0.0;
     show_toasts(this);
     show_drag(this);
+    if this*.inspect.on { show_lit(this) }
     this.layout();
     if this*.reveal { reveal_focus(this) }
     // where each box went, also the ones out of view (an unfolding
@@ -1006,6 +1063,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         if this*.reader? => r: { r.update*(r.ctx, this*.access_tree&) }
     }
     this.draw();
+    if this*.inspect.on { keep_seen(this, ended) }
     // where text is typed, for input methods: the caret, in device pixels
     this*.text_input = null;
     if this*.caret_element != NONE {
@@ -1355,6 +1413,82 @@ show_toasts := proc(this: *mut Ui) {
         }
     }
     this.close();
+};
+
+// ---------------------------------------------------------------- the inspector
+
+// Keeps the frame's elements for the inspector: all but its own.
+keep_seen := proc(this: *mut Ui, ended: f64) {
+    ins := this*.inspect mut&;
+    done := this*.clock*();
+    ins*.describe_ms = (ended - this*.now) * 1000.0;
+    ins*.layout_ms = (done - ended) * 1000.0;
+    ins*.cmds = this*.cmds.elems.len;
+    ins*.hits = this*.hits.elems.len;
+    ins*.texts = this*.text.elems.len;
+    ins*.seen mut&.clear();
+    ins*.text mut&.clear();
+    // each element's place in `seen` (NONE: left out), by its index
+    places: List(u32) = .{ };
+    defer places mut&.drop(this*.a);
+    for e: in this*.elements.elems {
+        left_out := e*.id == ins*.root or e*.id == LIT_ID or e*.parent != NONE and places.elems[usize.from(e*.parent)]* == NONE;
+        if left_out {
+            oom(places mut&.append(this*.a, NONE));
+            continue;
+        }
+        parent: u32 = NONE;
+        depth: u16 = 0;
+        if e*.parent != NONE {
+            parent = places.elems[usize.from(e*.parent)]*;
+            if parent != NONE { depth = ins*.seen.elems[usize.from(parent)]*.depth + 1 }
+        }
+        s := Seen{ .id = e*.id, .parent = parent, .depth = depth, .rect = rect_of(e), .box = e*.box, .interact = e*.interact, .focusable = e*.takes_focus };
+        if e*.has_text {
+            bytes := this.text_of(e*.text);
+            n := bytes.len if bytes.len < INSPECT_TEXT else INSPECT_TEXT;
+            // (whole characters)
+            while n > 0 and n < bytes.len and bytes[n]* & 0xc0 == 0x80 { n -= 1 }
+            s.text = [u32.truncate(ins*.text.elems.len), u32.truncate(n)];
+            s.text_len = u32.truncate(bytes.len);
+            oom(ins*.text mut&.extend(this*.a, bytes[0..n]));
+        }
+        if e*.info != NONE and usize.from(e*.info) < this*.infos.elems.len {
+            s.role = access.Role.tag_of(this*.infos.elems[usize.from(e*.info)]*.about.role);
+        }
+        oom(places mut&.append(this*.a, u32.truncate(ins*.seen.elems.len)));
+        oom(ins*.seen mut&.append(this*.a, s));
+    }
+};
+
+// The deepest element kept that holds the point (0: none).
+seen_at := proc(this: *Ui, x: f32, y: f32) -> u64 {
+    got: u64 = 0;
+    for s: in this*.inspect.seen.elems {
+        if s*.rect.contains(x, y) { got = s*.id }
+    }
+    return got;
+};
+
+// The element the inspector lights, outlined over everything.
+show_lit := proc(this: *mut Ui) {
+    id := this*.inspect.lit;
+    if id == 0 { id = this*.inspect.picked }
+    if id == 0 { return }
+    for s: in this*.inspect.seen.elems {
+        if s*.id != id { continue }
+        r := s*.rect;
+        th := this*.theme;
+        _ = this.leaf(LIT_ID, .{
+            .float = .{ .window = true, .x = r.x, .y = r.y, .through = true },
+            .width = .{ .fixed = r.w },
+            .height = .{ .fixed = r.h },
+            .fill = th.accent.fade(0.18),
+            .border = 1.0,
+            .border_color = th.accent,
+        });
+        return;
+    }
 };
 
 // ---------------------------------------------------------------- drag and drop
