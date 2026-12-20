@@ -39,10 +39,13 @@ def walk(o):
     for i in range(o.get_child_count()):
         c = o.get_child_at_index(i)
         if c: yield from walk(c)
+# (libatspi names some roles its own way: "push button" is "button" in newer ones)
+SAME = {'button': 'push button'}
+def same_role(a, b): return SAME.get(a, a) == SAME.get(b, b)
 def find_once(role, name, root, prefix):
     for o in walk(root or app):
         try:
-            if o.get_role_name() == role and (name is None or o.get_name() == name or (prefix and o.get_name().startswith(name))): return o
+            if same_role(o.get_role_name(), role) and (name is None or o.get_name() == name or (prefix and o.get_name().startswith(name))): return o
         except Exception: pass
     return None
 def find(role, name=None, root=None, prefix=False, wait=3.0):
