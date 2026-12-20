@@ -603,16 +603,16 @@ text_field_of := proc(this: *mut Ui, name: *str, s: *mut String, field: Field) -
     m := this.recall(id);
     font := this*.fonts&.get(field.font);
     lh := font*.line_height;
-    pad := Insets.xy(8.0, 6.0);
+    pad := t.fields.padding;
     i := this.leaf(id, .{
         .width = .grow,
         .min_width = 60.0,
         .height = .{ .fixed = lh + pad.top + pad.bottom },
         .padding = pad,
-        .fill = t.field,
-        .radius = t.radius,
+        .fill = t.fields.fill? orelse t.field,
+        .radius = t.fields.radius? orelse t.radius,
         .border = 1.0,
-        .border_color = t.border,
+        .border_color = t.fields.border? orelse t.border,
         .align_y = .center,
         .clip = true,
     });
@@ -717,15 +717,15 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     lm := this.recall(lid);
     font := this*.fonts&.get(field.font);
     lh := font*.line_height;
-    pad := Insets.xy(8.0, 6.0);
+    pad := t.fields.padding;
     bb := b;
     if bb.width == .fit { bb.width = .grow }
     if bb.height == .fit { bb.height = .{ .fixed = lh * 5.0 + pad.top + pad.bottom + 2.0 } }
     if bb.min_width == 0.0 { bb.min_width = 60.0 }
-    bb.fill = t.field;
-    bb.radius = t.radius;
+    bb.fill = t.fields.fill? orelse t.field;
+    bb.radius = t.fields.radius? orelse t.radius;
     bb.border = 1.0;
-    bb.border_color = t.border;
+    bb.border_color = t.fields.border? orelse t.border;
     bb.padding = Insets.all(1.0);
     bb.clip = true;
     bb.direction = .column;
@@ -764,10 +764,7 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     // the wheel, and the caret kept in view
     lines := e mut&.lines();
     whole := f32.from(lines.len) * lh;
-    if this*.hovered_scroll == lid and this*.input.wheel[1] != 0.0 {
-        lm.scroll -= this*.input.wheel[1] * lh * 3.0;
-        this*.changed = true;
-    }
+    this.scroll_input(lid, lm mut&, lh * 3.0);
     caret_line := e mut&.line_of(m.cursor);
     if e.moved {
         top := f32.from(caret_line) * lh;

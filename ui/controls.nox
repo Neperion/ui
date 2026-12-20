@@ -90,7 +90,7 @@ Ui.tooltip := proc(this: *mut Self, f: Format) {
     th := this*.theme;
     was := this*.disabled;
     this*.disabled = 0;
-    _ = this.open(core.hash_u64(tid, 1), .{
+    tip := this.open(core.hash_u64(tid, 1), .{
         .float = .{ .window = true, .x = tm.point[0] + 10.0, .y = tm.point[1] + 20.0, .through = true },
         .padding = Insets.xy(8.0, 5.0),
         .fill = th.panel,
@@ -99,6 +99,7 @@ Ui.tooltip := proc(this: *mut Self, f: Format) {
         .border_color = th.border,
         .shadow = th.shadow,
     });
+    this.appear(tip, 0.0);
     this.label(f);
     this.close();
     this*.disabled = was;
@@ -184,7 +185,7 @@ dialog_begin := proc(this: *mut Ui, name: *str, open: *mut bool, title: Format) 
     th := this*.theme;
     d := Dialog{ .id = id, .first = first, .start = this*.focusables.elems.len, .was = this*.disabled, .closed = false };
     this*.disabled = 0;
-    _ = this.open(id, .{
+    scrim := this.open(id, .{
         .float = .{ .window = true },
         .width = .{ .percent = 1.0 },
         .height = .{ .percent = 1.0 },
@@ -192,6 +193,7 @@ dialog_begin := proc(this: *mut Ui, name: *str, open: *mut bool, title: Format) 
         .align_x = .center,
         .align_y = .center,
     });
+    this.appear(scrim, 0.0);       // (the panel in it fades in with it)
     _ = this.open(this.id_next(), .{
         .direction = .column,
         .min_width = 300.0,
@@ -272,10 +274,10 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
         .gap = 12.0,
         .min_width = 120.0,
         .padding = th.button.padding,
-        .radius = th.radius,
-        .fill = th.field,
+        .radius = th.fields.radius? orelse th.radius,
+        .fill = th.fields.fill? orelse th.field,
         .border = 1.0,
-        .border_color = th.border,
+        .border_color = th.fields.border? orelse th.border,
     });
     p := this.press(i);
     focused := this.focusable(i, p);
@@ -334,10 +336,7 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
         shown := n if n < DROPDOWN_ROWS else DROPDOWN_ROWS;
         sid := core.hash_u64(id, 0x6c697374);
         sm := this.recall(sid);
-        if this*.hovered_scroll == sid and input*.wheel[1] != 0.0 {
-            sm.scroll -= input*.wheel[1] * 48.0;
-            this*.changed = true;
-        }
+        this.scroll_input(sid, sm mut&, rh * 3.0);
         if moved or sm.seen == 0 {
             top := f32.from(m.cursor) * rh;
             if top < sm.scroll { sm.scroll = top }
@@ -441,7 +440,8 @@ Ui.radio := proc(this: *mut Self, f: Format, value: *mut usize, choice: usize) -
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
     id := text_id(this, start, len);
-    row := this.open(id, .{ .direction = .row, .gap = 8.0, .align_y = .center });
+    ms := t.marks;
+    row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
     focused := this.focusable(row, p);
     picked := (p.clicked or focused and this*.input&.key(.space)) and value* != choice;
@@ -450,16 +450,19 @@ Ui.radio := proc(this: *mut Self, f: Format, value: *mut usize, choice: usize) -
         this*.changed = true;
     }
     on := value* == choice;
+    (hover:, _) = this.lit(id, p.hover, false);
+    accent := ms.on? orelse t.accent;
     mark := this.leaf(this.id_next(), .{
-        .width = .{ .fixed = 18.0 },
-        .height = .{ .fixed = 18.0 },
-        .radius = 9.0,
-        .fill = t.field,
+        .width = .{ .fixed = ms.size },
+        .height = .{ .fixed = ms.size },
+        .radius = ms.size / 2.0,
+        .fill = ms.off? orelse t.field,
         .border = 2.0 if on else 1.0,
-        .border_color = t.accent if on or focused else t.text_dim if p.hover else t.border,
+        .border_color = accent if on or focused else (ms.border? orelse t.border).mix(t.text_dim, hover),
     });
     if on {
-        this.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -4.0, .py = -4.0, .pw = 8.0, .ph = 8.0, .fill = t.accent, .radius = 4.0 });
+        dot := ms.size * 4.0 / 9.0;
+        this.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -dot / 2.0, .py = -dot / 2.0, .pw = dot, .ph = dot, .fill = accent, .radius = dot / 2.0 });
     }
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .regular, t.text, false);
@@ -475,39 +478,26 @@ Ui.toggle := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
     id := text_id(this, start, len);
-    m := this.recall(id);
-    row := this.open(id, .{ .direction = .row, .gap = 8.0, .align_y = .center });
+    ms := t.marks;
+    row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
     focused := this.focusable(row, p);
     flipped := p.clicked or focused and this*.input&.key(.space);
     if flipped { value* = !value* }
-    target: f32 = 1.0 if value* else 0.0;
-    now := this*.now;
-    if m.seen == 0 {
-        m.size = target;
-    } else if m.size != target {
-        dt := f32.from(now - m.since) if !flipped else 0.0;
-        if dt > 0.05 { dt = 0.05 }
-        step := dt / TOGGLE_SECONDS;
-        if m.size < target {
-            m.size = m.size + step if m.size + step < target else target;
-        } else {
-            m.size = m.size - step if m.size - step > target else target;
-        }
-    }
-    m.since = now;
-    if m.size != target { this.wake(now + 1.0 / 60.0) }
-    this.remember(id, m);
-    k := m.size;
+    (hover:, _) = this.lit(id, p.hover, false);
+    k := this.ease(core.hash_u64(id, 0x746f67), 1.0 if value* else 0.0, TOGGLE_SECONDS);
+    accent := ms.on? orelse t.accent;
+    h := ms.size + 2.0;
+    knob := h - 6.0;
     track := this.leaf(this.id_next(), .{
-        .width = .{ .fixed = 36.0 },
-        .height = .{ .fixed = 20.0 },
-        .radius = 10.0,
-        .fill = t.field.mix(t.accent, k),
+        .width = .{ .fixed = ms.size * 2.0 },
+        .height = .{ .fixed = h },
+        .radius = h / 2.0,
+        .fill = (ms.off? orelse t.field).mix(accent, k),
         .border = 1.0,
-        .border_color = t.accent if focused else t.text_dim if p.hover else t.border.mix(t.accent, k),
+        .border_color = t.accent if focused else (ms.border? orelse t.border).mix(t.text_dim, hover).mix(accent, k),
     });
-    this.deco(.{ .element = track, .px = 3.0 + 16.0 * k, .py = 3.0, .pw = 14.0, .ph = 14.0, .radius = 7.0, .fill = t.text_dim.mix(t.on_accent, k) });
+    this.deco(.{ .element = track, .px = 3.0 + (ms.size * 2.0 - h) * k, .py = 3.0, .pw = knob, .ph = knob, .radius = knob / 2.0, .fill = t.text_dim.mix(ms.tick? orelse t.on_accent, k) });
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .regular, t.text, false);
     this.close();
@@ -560,16 +550,16 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     }
     m := this.recall(id);
     lh := this*.fonts.regular.line_height;
-    pad := Insets.xy(8.0, 6.0);
+    pad := th.fields.padding;
     i := this.leaf(id, .{
         .width = .grow,
         .min_width = 60.0,
         .height = .{ .fixed = lh + pad.top + pad.bottom },
         .padding = pad,
-        .fill = th.field,
-        .radius = th.radius,
+        .fill = th.fields.fill? orelse th.field,
+        .radius = th.fields.radius? orelse th.radius,
         .border = 1.0,
-        .border_color = th.border,
+        .border_color = th.fields.border? orelse th.border,
         .align_y = .center,
         .clip = true,
     });
@@ -776,10 +766,6 @@ Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .bold, t.text, false);
     this.close();
-    if m.open {
-        _ = this.open(this.id_next(), .{ .width = .grow, .direction = .column, .gap = t.spacing, .padding = .{ .left = 28.0, .top = 4.0, .bottom = 4.0 } });
-        body();
-        this.close();
-    }
+    this.unfold(id, m.open, .{ .width = .grow, .direction = .column, .gap = t.spacing, .padding = .{ .left = 28.0, .top = 4.0, .bottom = 4.0 } }, body);
     return clicked;
 };

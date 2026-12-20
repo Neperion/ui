@@ -132,7 +132,12 @@ Element := struct {
     x: f32 = 0.0,
     y: f32 = 0.0,
     content_h: f32 = 0.0,
+    content_w: f32 = 0.0,
     scroll_y: f32 = 0.0,
+    scroll_x: f32 = 0.0,
+    grid: u32 = NONE,           // a grid's column widths, then row heights, in Ui.grid_sizes
+    alpha: f32 = 1.0,           // how opaque it and what is in it are (a pop-up coming in)
+    lift: f32 = 0.0,            // a floating box: moved down by this much (coming in)
 };
 
 // What the Ui keeps for an id from one frame to the next.
@@ -141,6 +146,8 @@ Memory := struct {
     rect: Rect = .{ },          // its box in that frame
     scroll: f32 = 0.0,          // a scroll area's offset
     content: f32 = 0.0,         // a scroll area's content height
+    scroll_x: f32 = 0.0,        // its sideways offset
+    content_w: f32 = 0.0,       // its content width
     cursor: usize = 0,          // a text field's cursor (a byte offset)
     anchor: usize = 0,          // where its selection starts (the cursor: none)
     goal: f32 = -1.0,           // a text area's caret: how far across Up and Down keep it (-1: where it is)
@@ -154,6 +161,9 @@ Memory := struct {
     value: f64 = 0.0,           // a number field's value when a drag began
     moved: bool = false,        // a number field: dragged since the press
     before: u64 = 0,            // a dialog: what had the keyboard before it opened
+    fling: [2]f32 = [0.0, 0.0], // a scroll area flung by a drag: its speed (layout pixels a second)
+    grab: f32 = 0.0,            // where a scroll bar's thumb was taken, from its start
+    ease: f32 = 0.0,            // a value moving toward a target (`Ui.ease`)
 };
 
 Hit := struct {
@@ -215,6 +225,7 @@ Ui := struct {
     points: List([2]f32) = .{ },        // the draw list's paths' points
     images: List(types.Image) = .{ },   // the pictures (`add_image`): image i at i - 1
     cmds: List(Cmd) = .{ },
+    grid_sizes: List(f32) = .{ },       // grids' column widths and row heights (Element.grid)
     hits: List(Hit) = .{ },             // this frame's, in draw order
     last_hits: List(Hit) = .{ },        // the frame before's
     memory: HashMap(u64, Memory) = .{ },
@@ -278,6 +289,14 @@ Ui := struct {
     // toasts
     toasts: List(Toast) = .{ },
     toast_ids: u64 = 0,
+    // motion
+    motion: bool = true,                // false: what moves goes there at once (the user asks for less motion; tests)
+    opacity: f32 = 1.0,                 // drawing an element this opaque (Element.alpha)
+    // scrolling
+    touch_scroll: bool = false,         // a drag on a scroll area's empty room scrolls it, and a quick one flings it (a touch screen)
+    reveal: bool = false,               // the focus moved by a key: scroll it into view
+    last_mouse: [2]f32 = [0.0, 0.0],    // the pointer the frame before
+    last_now: f64 = 0.0,                // the clock the frame before
 };
 
 // A message in the window's bottom right corner (`Ui.toast`).
@@ -349,6 +368,7 @@ Ui.drop := proc(this: *mut Self) {
     this*.stack mut&.drop(a);
     this*.text mut&.drop(a);
     this*.decos mut&.drop(a);
+    this*.grid_sizes mut&.drop(a);
     this*.paints mut&.drop(a);
     this*.paint_points mut&.drop(a);
     this*.points mut&.drop(a);
@@ -466,6 +486,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.text mut&.clear();
     this*.marks mut&.clear();
     this*.decos mut&.clear();
+    this*.grid_sizes mut&.clear();
     this*.paints mut&.clear();
     this*.paint_points mut&.clear();
     this*.points mut&.clear();
@@ -478,7 +499,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.popup = 0;
     this*.popup_closed = false;
     this*.caret_element = NONE;
+    this*.last_now = this*.now;
     this*.now = this*.clock*();
+    this*.last_mouse = this*.input.mouse;
     this*.wake_at = 0.0;
     this*.disabled = 0;
     this*.modal = null;
@@ -639,6 +662,12 @@ Ui.end := proc(this: *mut Self) -> DrawList {
     assert(this*.stack.elems.len == 1);   // every box closed
     show_toasts(this);
     this.layout();
+    if this*.reveal { reveal_focus(this) }
+    // where each box went, also the ones out of view (an unfolding
+    // section's content, cut to nothing, tells its height so)
+    for e: in this*.elements.elems {
+        if this*.memory&.get_ptr(e*.id)? => m: { m*.rect = rect_of(e) }
+    }
     this.draw();
     // where text is typed, for input methods: the caret, in device pixels
     this*.text_input = null;
@@ -683,6 +712,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         }
         this*.focus = order[next]*;
         this*.changed = true;
+        this*.reveal = true;            // scrolled into view in the next frame
     }
     if this*.input.released[0] { this*.active = 0 }
     end_popups(this);
@@ -1175,18 +1205,26 @@ Ui.layout := proc(this: *mut Self) {
         row := b.direction == .row;
         flow := e*.children - e*.floats;
         gaps := b.gap * f32.from(flow - 1) if row and flow > 1 else 0.0;
-        with c := e*.first while c != NONE {
-            ch := es[usize.from(c)];
-            if ch*.box.float == null {
-                content = sum_or_max(row, content, ch*.w);
-                least = sum_or_max(row, least, ch*.min_w);
+        if b.direction == .grid {
+            (gw:, gl:) = grid_widths(this, e);
+            content = gw;
+            least = gl;
+            gaps = 0.0;
+        } else {
+            with c := e*.first while c != NONE {
+                ch := es[usize.from(c)];
+                if ch*.box.float == null {
+                    content = sum_or_max(row, content, ch*.w);
+                    // a wrapping row is as narrow as its widest child
+                    least = sum_or_max(row and !b.wrap, least, ch*.min_w);
+                }
+                c = ch*.next;
             }
-            c = ch*.next;
         }
         pad := b.padding.left + b.padding.right;
         content += gaps + pad;
-        least += gaps + pad;
-        if b.clip or b.scroll { least = pad }
+        least += (0.0 if b.wrap else gaps) + pad;
+        if b.clip or b.scroll or b.scroll_x { least = pad }
         switch b.width {
             .fixed => px: do { e*.w = px; e*.min_w = px }
             .fit do { e*.w = clampf(content, b.min_width, b.max_width); e*.min_w = clampf(least, b.min_width, b.max_width) }
@@ -1217,13 +1255,24 @@ Ui.layout := proc(this: *mut Self) {
         flow := e*.children - e*.floats;
         gaps := b.gap * f32.from(flow - 1) if column and flow > 1 else 0.0;
         least := content;
-        with c := e*.first while c != NONE {
-            ch := es[usize.from(c)];
-            if ch*.box.float == null {
-                content = sum_or_max(column, content, ch*.h);
-                least = sum_or_max(column, least, ch*.min_h);
+        if b.direction == .grid {
+            (gh:, gl:) = grid_heights(this, e);
+            content = gh;
+            least = gl;
+            gaps = 0.0;
+        } else if b.wrap and b.direction == .row {
+            content = wrapped_height(this, e);
+            least = content;
+            gaps = 0.0;
+        } else {
+            with c := e*.first while c != NONE {
+                ch := es[usize.from(c)];
+                if ch*.box.float == null {
+                    content = sum_or_max(column, content, ch*.h);
+                    least = sum_or_max(column, least, ch*.min_h);
+                }
+                c = ch*.next;
             }
-            c = ch*.next;
         }
         pad := b.padding.top + b.padding.bottom;
         content += gaps + pad;
@@ -1235,6 +1284,11 @@ Ui.layout := proc(this: *mut Self) {
             .fit do { e*.h = clampf(content, b.min_height, b.max_height); e*.min_h = clampf(least, b.min_height, b.max_height) }
             .grow do { e*.h = clampf(content, b.min_height, b.max_height); e*.min_h = clampf(least, b.min_height, b.max_height) }
             .percent do { e*.h = 0.0; e*.min_h = b.min_height }
+        }
+        if b.aspect > 0.0 {
+            // its height follows its width
+            e*.h = clampf(e*.w / b.aspect, b.min_height, b.max_height);
+            e*.min_h = e*.h;
         }
     }
     // 4. heights from parents
@@ -1280,7 +1334,15 @@ fit_children := proc(this: *mut Ui, e: *mut Element, horizontal: bool) {
     inner := e*.w - b.padding.left - b.padding.right if horizontal else e*.h - b.padding.top - b.padding.bottom;
     if inner < 0.0 { inner = 0.0 }
     along := (b.direction == .row) == horizontal and b.direction != .stack;
-    scrolls := b.scroll and !horizontal;
+    scrolls := b.scroll and !horizontal or b.scroll_x and horizontal;
+    if b.direction == .grid {
+        fit_grid(this, e, horizontal, inner, scrolls);
+        return;
+    }
+    if b.wrap and b.direction == .row {
+        fit_wrapped(this, e, horizontal, inner);
+        return;
+    }
     // percents first
     with c := flow_from(es, e*.first) while c != NONE {
         ch := es[usize.from(c)];
@@ -1298,8 +1360,8 @@ fit_children := proc(this: *mut Ui, e: *mut Element, horizontal: bool) {
             least := ch*.min_w if horizontal else ch*.min_h;
             most := ch*.box.max_width if horizontal else ch*.box.max_height;
             v := ch*.w if horizontal else ch*.h;
-            if size == .grow { v = clampf(inner, least, most) }
-            if v > inner and !scrolls and size != .fixed { v = inner if inner > least else least }
+            if size == .grow and !(!horizontal and ch*.box.aspect > 0.0) { v = clampf(inner, least, most) }
+            if v > inner and !scrolls and size != .fixed and !(!horizontal and ch*.box.aspect > 0.0) { v = inner if inner > least else least }
             if horizontal { ch*.w = v } else { ch*.h = v }
             c = flow_from(es, ch*.next);
         }
@@ -1420,51 +1482,629 @@ place_children := proc(this: *mut Ui, e: *mut Element) {
     b := e*.box;
     inner_w := e*.w - b.padding.left - b.padding.right;
     inner_h := e*.h - b.padding.top - b.padding.bottom;
-    // how much the children take along the direction
-    flow := e*.children - e*.floats;
-    total: f32 = b.gap * f32.from(flow - 1) if flow > 1 else 0.0;
-    with c := flow_from(es, e*.first) while c != NONE {
-        ch := es[usize.from(c)];
-        switch b.direction {
-            .row do { total += ch*.w }
-            .column do { total += ch*.h }
-            .stack do { }
+    x0 := e*.x + b.padding.left;
+    y0 := e*.y + b.padding.top;
+    if b.direction == .grid {
+        place_grid(this, e, x0, y0);
+    } else if b.wrap and b.direction == .row {
+        place_wrapped(this, e, x0, y0, inner_w);
+    } else {
+        // how much the children take along the direction
+        flow := e*.children - e*.floats;
+        total: f32 = b.gap * f32.from(flow - 1) if flow > 1 else 0.0;
+        with c := flow_from(es, e*.first) while c != NONE {
+            ch := es[usize.from(c)];
+            switch b.direction {
+                .row do { total += ch*.w }
+                .column do { total += ch*.h }
+                else { }
+            }
+            c = flow_from(es, ch*.next);
         }
-        c = flow_from(es, ch*.next);
+        x := x0;
+        y := y0;
+        switch b.direction {
+            .row do { if !b.scroll_x { x += offset_for(b.align_x, inner_w - total) } }
+            .column do { if !b.scroll { y += offset_for(b.align_y, inner_h - total) } }
+            else { }
+        }
+        with c := flow_from(es, e*.first) while c != NONE {
+            ch := es[usize.from(c)];
+            switch b.direction {
+                .row do {
+                    ch*.x = x;
+                    ch*.y = y + offset_for(b.align_y, inner_h - ch*.h);
+                    x += ch*.w + b.gap;
+                }
+                .column do {
+                    ch*.x = x + offset_for(b.align_x, inner_w - ch*.w);
+                    ch*.y = y;
+                    y += ch*.h + b.gap;
+                }
+                else {
+                    ch*.x = x + offset_for(b.align_x, inner_w - ch*.w);
+                    ch*.y = y + offset_for(b.align_y, inner_h - ch*.h);
+                }
+            }
+            c = flow_from(es, ch*.next);
+        }
     }
-    if b.scroll {
+    if b.scroll or b.scroll_x {
+        // what the children cover, then the offsets the Ui keeps, kept inside it
+        right := x0;
+        bottom := y0;
+        with c := flow_from(es, e*.first) while c != NONE {
+            ch := es[usize.from(c)];
+            if ch*.x + ch*.w > right { right = ch*.x + ch*.w }
+            if ch*.y + ch*.h > bottom { bottom = ch*.y + ch*.h }
+            c = flow_from(es, ch*.next);
+        }
+        e*.content_w = right - e*.x + b.padding.right;
+        e*.content_h = bottom - e*.y + b.padding.bottom;
         m := this.recall(e*.id);
-        e*.content_h = total + b.padding.top + b.padding.bottom;
-        e*.scroll_y = clampf(m.scroll, 0.0, e*.content_h - e*.h if e*.content_h > e*.h else 0.0);
-    }
-    x := e*.x + b.padding.left;
-    y := e*.y + b.padding.top - e*.scroll_y;
-    switch b.direction {
-        .row do { x += offset_for(b.align_x, inner_w - total) }
-        .column do { if !b.scroll { y += offset_for(b.align_y, inner_h - total) } }
-        .stack do { }
-    }
-    with c := flow_from(es, e*.first) while c != NONE {
-        ch := es[usize.from(c)];
-        switch b.direction {
-            .row do {
-                ch*.x = x;
-                ch*.y = y + offset_for(b.align_y, inner_h - ch*.h);
-                x += ch*.w + b.gap;
-            }
-            .column do {
-                ch*.x = x + offset_for(b.align_x, inner_w - ch*.w);
-                ch*.y = y;
-                y += ch*.h + b.gap;
-            }
-            .stack do {
-                ch*.x = x + offset_for(b.align_x, inner_w - ch*.w);
-                ch*.y = y + offset_for(b.align_y, inner_h - ch*.h);
-            }
+        e*.scroll_y = clampf(m.scroll, 0.0, e*.content_h - e*.h) if b.scroll and e*.content_h > e*.h else 0.0;
+        e*.scroll_x = clampf(m.scroll_x, 0.0, e*.content_w - e*.w) if b.scroll_x and e*.content_w > e*.w else 0.0;
+        with c := flow_from(es, e*.first) while c != NONE {
+            ch := es[usize.from(c)];
+            ch*.x -= e*.scroll_x;
+            ch*.y -= e*.scroll_y;
+            c = flow_from(es, ch*.next);
         }
-        c = flow_from(es, ch*.next);
+        if b.scroll { stick(this, e, y0) }
     }
     if e*.floats > 0 { place_floats(this, e) }
+};
+
+// Sticky children of a box that scrolls stay at its top (`top`) while the
+// part after them, up to the next sticky one, is in view.
+stick := proc(this: *mut Ui, e: *mut Element, top: f32) {
+    es := this*.elements.elems;
+    with c := flow_from(es, e*.first) while c != NONE {
+        ch := es[usize.from(c)];
+        if ch*.box.sticky and ch*.y < top {
+            y := top;
+            // the next sticky one pushes it up
+            with d := flow_from(es, ch*.next) while d != NONE {
+                dh := es[usize.from(d)];
+                if dh*.box.sticky {
+                    if dh*.y - ch*.h < y { y = dh*.y - ch*.h }
+                    break;
+                }
+                d = flow_from(es, dh*.next);
+            }
+            ch*.y = y;
+        }
+        c = flow_from(es, ch*.next);
+    }
+};
+
+// ---------------------------------------------------------------- motion
+
+// A value going from where it was toward `target`, a whole step (0 to 1)
+// in `seconds`: what hover colours, a pop-up coming in, a fold opening
+// are drawn with. `key` names it (`hash_u64(id, n)` for a widget's n-th);
+// a new one starts at `start`, or at the target. While it moves, the Ui
+// asks for frames (`busy`). With `motion` off it is at its target at once.
+Ui.ease := proc(this: *mut Self, key: u64, target: f32, seconds: f32 = 0.12, start: ?f32 = null) -> f32 {
+    m := this.recall(key);
+    if m.seen == 0 { m.ease = start? orelse target }
+    if !this*.motion or seconds <= 0.0 { m.ease = target }
+    if m.ease != target {
+        dt := f32.from(this*.now - this*.last_now);
+        if dt > 0.1 { dt = 0.1 }
+        if dt < 0.0 { dt = 0.0 }
+        step := dt / seconds;
+        if m.ease < target {
+            m.ease = m.ease + step if m.ease + step < target else target;
+        } else {
+            m.ease = m.ease - step if m.ease - step > target else target;
+        }
+        if m.ease != target { this.wake(this*.now) }
+    }
+    this.remember(key, m);
+    return m.ease;
+};
+
+// How lit widget `id` is now: the first moves to 1 while it is `hover`ed
+// (or held) and the second while it is `held`, over a moment each.
+Ui.lit := proc(this: *mut Self, id: u64, hover: bool, held: bool) -> (f32, f32) {
+    return (
+        this.ease(hash_u64(id, 0x686f76), 1.0 if hover or held else 0.0, 0.1),
+        this.ease(hash_u64(id, 0x68656c), 1.0 if held else 0.0, 0.05),
+    );
+};
+
+// Brings element `i` (a floating box: a pop-up, a dialog, a tooltip) in:
+// it fades in and drops `drop` points into place over a moment.
+Ui.appear := proc(this: *mut Self, i: u32, drop: f32 = 6.0) {
+    e := this.element(i);
+    k := this.ease(hash_u64(e*.id, 0x617070), 1.0, 0.12, 0.0);
+    k = k * (2.0 - k);              // fast, then slower
+    e = this.element(i);
+    e*.alpha = k;
+    e*.lift = (k - 1.0) * drop;
+};
+
+// `body`, shown as `open` says, opening and closing smoothly: a box that
+// grows to the height its content had in the frame before (`key` names
+// it). `body` is described while it opens or closes, and not when closed.
+Ui.unfold := proc(this: *mut Self, key: u64, open: bool, b: Box, body: proc()) {
+    k := this.ease(hash_u64(key, 0x666f6c64), 1.0 if open else 0.0, 0.15);
+    if k <= 0.0 and !open { return }    // (opening, it is described at 0 to learn its height)
+    // the same boxes, moving or not, so what is in them keeps its ids
+    inner := hash_u64(key, 0x696e6e);
+    im := this.recall(inner);
+    this.remember(inner, im);
+    outer: Box = .{ .width = .grow };
+    if k < 1.0 {
+        s := k * k * (3.0 - 2.0 * k);
+        outer.height = .{ .fixed = im.rect.h * s };
+        outer.clip = true;
+    }
+    _ = this.open(hash_u64(key, 0x6f7574), outer);
+    ib := b;
+    if k < 1.0 { ib.height = .fit }
+    _ = this.open(inner, ib);
+    body();
+    this.close();
+    this.close();
+};
+
+// ---------------------------------------------------------------- scrolling
+
+SCROLL_BAR := 0x626172;
+SCROLL_BAR_X := 0x626178;
+SCROLL_DRAG := 0x647261;
+
+// A scroll bar's track and thumb, for a box at `rect` whose content is
+// `content` long and scrolled by `at`: down its right edge, or (`across`)
+// along its bottom edge.
+bar_rects := proc(rect: Rect, content: f32, at: f32, width: f32, across: bool) -> (Rect, Rect) {
+    view := rect.w if across else rect.h;
+    track := view - 4.0;
+    thumb := track * view / content;
+    if thumb < 20.0 { thumb = 20.0 }
+    if thumb > track { thumb = track }
+    pos := (track - thumb) * at / (content - view) if content > view else 0.0;
+    if across {
+        t := Rect{ .x = rect.x + 2.0, .y = rect.y + rect.h - width - 2.0, .w = track, .h = width };
+        return (t, Rect{ .x = t.x + pos, .y = t.y, .w = thumb, .h = width });
+    }
+    t := Rect{ .x = rect.x + rect.w - width - 2.0, .y = rect.y + 2.0, .w = width, .h = track };
+    return (t, Rect{ .x = t.x, .y = t.y + pos, .w = width, .h = thumb });
+};
+
+// What the wheel, the scroll bars, the keys and (with `touch_scroll`) a
+// drag do to the scroll area `id` (its Memory `m`, from the frame before):
+// moves `m.scroll` and `m.scroll_x`, by `line` a notch of the wheel, and
+// keeps them inside the content. Every box that scrolls calls it.
+Ui.scroll_input := proc(this: *mut Self, id: u64, m: *mut Memory, line: f32) {
+    input := this*.input&;
+    view := m*.rect;
+    most_y := m*.content - view.h if m*.content > view.h else 0.0;
+    most_x := m*.content_w - view.w if m*.content_w > view.w else 0.0;
+    before := [m*.scroll, m*.scroll_x];
+    over := this*.hovered_scroll == id;
+    // the wheel; with Shift, or a sideways wheel, across
+    if over {
+        dy := input*.wheel[1];
+        dx := input*.wheel[0];
+        if input*.mods.shift and dx == 0.0 and most_x > 0.0 {
+            dx = dy;
+            dy = 0.0;
+        }
+        m*.scroll -= dy * line;
+        m*.scroll_x -= dx * line;
+        if dx != 0.0 or dy != 0.0 { m*.fling = [0.0, 0.0] }
+    }
+    // the scroll bars: the thumb dragged, the track clicked a page at a time
+    for across: in [false, true] {
+        bar := hash_u64(id, SCROLL_BAR_X if across else SCROLL_BAR);
+        content := m*.content_w if across else m*.content;
+        at := m*.scroll_x if across else m*.scroll;
+        if (across and most_x <= 0.0) or (!across and most_y <= 0.0) { continue }
+        (track:, thumb:) = bar_rects(view, content, at, this*.theme.scrollbar, across);
+        mouse := input*.mouse[0] if across else input*.mouse[1];
+        start := thumb.x if across else thumb.y;
+        size := thumb.w if across else thumb.h;
+        if this*.hovered == bar and input*.pressed[0] {
+            if mouse >= start and mouse < start + size {
+                this*.active = bar;
+                m*.grab = mouse - start;
+            } else {
+                page := (view.w if across else view.h) * 0.9;
+                step := page if mouse >= start else -page;
+                if across { m*.scroll_x += step } else { m*.scroll += step }
+            }
+        }
+        if this*.active == bar and input*.down[0] {
+            room := (track.w if across else track.h) - size;
+            from := track.x if across else track.y;
+            most := most_x if across else most_y;
+            v := (mouse - m*.grab - from) / room * most if room > 0.0 else 0.0;
+            if across { m*.scroll_x = v } else { m*.scroll = v }
+        }
+    }
+    // keys, over it, when no text widget has the keyboard
+    if over and this*.text_input == null {
+        if input.key(.page_down) { m*.scroll += view.h * 0.9 }
+        if input.key(.page_up) { m*.scroll -= view.h * 0.9 }
+        if input.key(.home) and this*.focus == 0 { m*.scroll = 0.0 }
+        if input.key(.end) and this*.focus == 0 { m*.scroll = most_y }
+    }
+    // a drag on its empty room, and a fling when let go
+    drag := hash_u64(id, SCROLL_DRAG);
+    dt := f32.from(this*.now - this*.last_now);
+    if this*.touch_scroll {
+        if over and this*.hovered == 0 and input*.pressed[0] {
+            this*.active = drag;
+            m*.fling = [0.0, 0.0];
+        }
+        if this*.active == drag and input*.down[0] {
+            dx := input*.mouse[0] - this*.last_mouse[0];
+            dy := input*.mouse[1] - this*.last_mouse[1];
+            m*.scroll -= dy;
+            m*.scroll_x -= dx;
+            if dt > 0.0 { m*.fling = [-dx / dt, -dy / dt] }
+        }
+    }
+    if !(this*.active == drag and input*.down[0]) and (m*.fling[0] != 0.0 or m*.fling[1] != 0.0) {
+        if dt > 0.0 {
+            m*.scroll_x += m*.fling[0] * dt;
+            m*.scroll += m*.fling[1] * dt;
+            k := f32.from(math.exp(-4.0 * f64.from(dt)));
+            m*.fling = [m*.fling[0] * k, m*.fling[1] * k];
+        }
+        if absf(m*.fling[0]) + absf(m*.fling[1]) < 20.0 { m*.fling = [0.0, 0.0] } else { this.wake(this*.now) }
+    }
+    m*.scroll = clampf(m*.scroll, 0.0, most_y);
+    m*.scroll_x = clampf(m*.scroll_x, 0.0, most_x);
+    if m*.scroll != before[0] or m*.scroll_x != before[1] { this*.changed = true }
+};
+
+absf := proc(v: f32) -> f32 {
+    return -v if v < 0.0 else v;
+};
+
+// Scrolls the boxes around the widget with the keyboard so that it shows
+// (after Tab moved the keyboard to it), then places the children again.
+reveal_focus := proc(this: *mut Ui) {
+    this*.reveal = false;
+    if this*.focus == 0 { return }
+    es := this*.elements.elems;
+    at: u32 = NONE;
+    for e: in es, i: usize in 0.. {
+        if e*.id == this*.focus { at = u32.from(i) }
+    }
+    if at == NONE { return }
+    moved := false;
+    with p := es[usize.from(at)]*.parent while p != NONE {
+        a := es[usize.from(p)];
+        if a*.box.scroll or a*.box.scroll_x {
+            el := es[usize.from(at)];
+            b := a*.box;
+            if this*.memory&.get_ptr(a*.id)? => m: {
+                if b.scroll {
+                    top := a*.y + b.padding.top;
+                    bottom := a*.y + a*.h - b.padding.bottom;
+                    if el*.y < top { m*.scroll -= top - el*.y; moved = true }
+                    else if el*.y + el*.h > bottom { m*.scroll += el*.y + el*.h - bottom; moved = true }
+                }
+                if b.scroll_x {
+                    left := a*.x + b.padding.left;
+                    right := a*.x + a*.w - b.padding.right;
+                    if el*.x < left { m*.scroll_x -= left - el*.x; moved = true }
+                    else if el*.x + el*.w > right { m*.scroll_x += el*.x + el*.w - right; moved = true }
+                }
+            }
+            if moved {
+                // place everything again with the new offsets
+                for i: in 0..es.len {
+                    e := es[i];
+                    if e*.first != NONE { place_children(this, e) }
+                }
+            }
+        }
+        p = a*.parent;
+    }
+    if moved { this*.changed = true }
+};
+
+// ---------------------------------------------------------------- grids
+
+// A grid's columns (at least one).
+grid_columns := proc(e: *Element) -> usize {
+    return usize.from(e*.box.columns) if e*.box.columns > 0 else 1;
+};
+
+// The width a grid's content needs and the least it can take: its
+// columns, each as wide as its widest cell. Keeps room for its column
+// widths and row heights in Ui.grid_sizes.
+grid_widths := proc(this: *mut Ui, e: *mut Element) -> (f32, f32) {
+    es := this*.elements.elems;
+    cols := grid_columns(e);
+    flow := usize.from(e*.children - e*.floats);
+    rows := (flow + cols - 1) / cols;
+    e*.grid = u32.truncate(this*.grid_sizes.elems.len);
+    for _ in 0..cols + rows { oom(this*.grid_sizes mut&.append(this*.a, 0.0)) }
+    sizes := this*.grid_sizes.elems[usize.from(e*.grid)..];
+    content: f32 = 0.0;
+    least: f32 = 0.0;
+    for j: in 0..cols {
+        most: f32 = 0.0;
+        low: f32 = 0.0;
+        with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
+            ch := es[usize.from(c)];
+            if k % cols == j {
+                if ch*.w > most { most = ch*.w }
+                if ch*.min_w > low { low = ch*.min_w }
+            }
+            k += 1;
+            c = flow_from(es, ch*.next);
+        }
+        sizes[j]* = most;
+        content += most;
+        least += low;
+    }
+    g := e*.box.gap * f32.from(cols - 1);
+    return (content + g, least + g);
+};
+
+// A grid's content height and the least it can take: its rows, each as
+// high as its highest cell.
+grid_heights := proc(this: *mut Ui, e: *mut Element) -> (f32, f32) {
+    es := this*.elements.elems;
+    cols := grid_columns(e);
+    flow := usize.from(e*.children - e*.floats);
+    rows := (flow + cols - 1) / cols;
+    if e*.grid == NONE or rows == 0 { return (0.0, 0.0) }
+    sizes := this*.grid_sizes.elems[usize.from(e*.grid) + cols..];
+    content: f32 = 0.0;
+    least: f32 = 0.0;
+    for r: in 0..rows {
+        most: f32 = 0.0;
+        low: f32 = 0.0;
+        with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
+            ch := es[usize.from(c)];
+            if k / cols == r {
+                if ch*.h > most { most = ch*.h }
+                if ch*.min_h > low { low = ch*.min_h }
+            }
+            k += 1;
+            c = flow_from(es, ch*.next);
+        }
+        sizes[r]* = most;
+        content += most;
+        least += low;
+    }
+    g := e*.box.gap * f32.from(rows - 1);
+    return (content + g, least + g);
+};
+
+// Sizes a grid's columns (or rows) to its inner size: room left goes to
+// the columns with a cell that grows; too little shrinks the widest toward
+// their least. Then each cell: a growing one fills its column, the others
+// keep their size, no wider than it.
+fit_grid := proc(this: *mut Ui, e: *mut Element, horizontal: bool, inner: f32, scrolls: bool) {
+    es := this*.elements.elems;
+    if e*.grid == NONE { return }
+    cols := grid_columns(e);
+    flow := usize.from(e*.children - e*.floats);
+    rows := (flow + cols - 1) / cols;
+    n := cols if horizontal else rows;
+    if n == 0 { return }
+    sizes := this*.grid_sizes.elems[usize.from(e*.grid) + (0 if horizontal else cols)..][0..n];
+    slot := proc(k: usize) -> usize {
+        return k % cols if horizontal else k / cols;
+    };
+    // the size each line needs, the least, whether one of its cells grows
+    used := e*.box.gap * f32.from(n - 1);
+    growing: usize = 0;
+    for j: in 0..n {
+        most: f32 = 0.0;
+        grows := false;
+        with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
+            ch := es[usize.from(c)];
+            if slot(k) == j {
+                v := ch*.w if horizontal else ch*.h;
+                if v > most { most = v }
+                size := ch*.box.width if horizontal else ch*.box.height;
+                if size == .grow { grows = true }
+            }
+            k += 1;
+            c = flow_from(es, ch*.next);
+        }
+        sizes[j]* = most;
+        used += most;
+        if grows { growing += 1 }
+    }
+    left := inner - used;
+    if left > 0.0 and growing > 0 {
+        share := left / f32.from(growing);
+        for j: in 0..n {
+            grows := false;
+            with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
+                ch := es[usize.from(c)];
+                size := ch*.box.width if horizontal else ch*.box.height;
+                if slot(k) == j and size == .grow { grows = true }
+                k += 1;
+                c = flow_from(es, ch*.next);
+            }
+            if grows { sizes[j]* += share }
+        }
+    } else if left < 0.0 and !scrolls {
+        // shrink every line by its share of what it can give
+        give: f32 = 0.0;
+        lows: [64]f32 = undefined;
+        for j: in 0..n {
+            low: f32 = 0.0;
+            with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
+                ch := es[usize.from(c)];
+                if slot(k) == j {
+                    v := ch*.min_w if horizontal else ch*.min_h;
+                    if v > low { low = v }
+                }
+                k += 1;
+                c = flow_from(es, ch*.next);
+            }
+            if j < 64 { lows[j] = low }
+            give += sizes[j]* - low;
+        }
+        if give > 0.0 {
+            k := -left / give;
+            if k > 1.0 { k = 1.0 }
+            for j: in 0..n {
+                if j < 64 { sizes[j]* -= (sizes[j]* - lows[j]) * k }
+            }
+        }
+    }
+    with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
+        ch := es[usize.from(c)];
+        room := sizes[slot(k)]*;
+        size := ch*.box.width if horizontal else ch*.box.height;
+        v := ch*.w if horizontal else ch*.h;
+        if size == .grow { v = room }
+        if size.percent => p: { v = room * p }
+        if v > room and size != .fixed { v = room }
+        if horizontal { ch*.w = v } else { ch*.h = v }
+        k += 1;
+        c = flow_from(es, ch*.next);
+    }
+};
+
+place_grid := proc(this: *mut Ui, e: *mut Element, x0: f32, y0: f32) {
+    es := this*.elements.elems;
+    if e*.grid == NONE { return }
+    b := e*.box;
+    cols := grid_columns(e);
+    sizes := this*.grid_sizes.elems[usize.from(e*.grid)..];
+    with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
+        ch := es[usize.from(c)];
+        col := k % cols;
+        row := k / cols;
+        x := x0;
+        for j: in 0..col { x += sizes[j]* + b.gap }
+        y := y0;
+        for r: in 0..row { y += sizes[cols + r]* + b.gap }
+        ch*.x = x + offset_for(b.align_x, sizes[col]* - ch*.w);
+        ch*.y = y + offset_for(b.align_y, sizes[cols + row]* - ch*.h);
+        k += 1;
+        c = flow_from(es, ch*.next);
+    }
+};
+
+// ---------------------------------------------------------------- wrapping rows
+
+// The children of a wrapping row from `c` that fit in a line `inner` wide
+// (one at least): the one after the line, and the line's width.
+line_end := proc(es: *mut []Element, c: u32, inner: f32, gap: f32) -> (u32, f32) {
+    used: f32 = 0.0;
+    at := c;
+    count: u32 = 0;
+    while at != NONE {
+        ch := es[usize.from(at)];
+        w := ch*.w + (gap if count > 0 else 0.0);
+        if count > 0 and used + w > inner + 0.01 { break }
+        used += w;
+        count += 1;
+        at = flow_from(es, ch*.next);
+    }
+    return (at, used);
+};
+
+// Widths in a wrapping row: no child wider than the row; on each line, the
+// growing children share the room left. Heights: a growing child is as
+// high as its line.
+fit_wrapped := proc(this: *mut Ui, e: *mut Element, horizontal: bool, inner: f32) {
+    es := this*.elements.elems;
+    gap := e*.box.gap;
+    if horizontal {
+        with c := flow_from(es, e*.first) while c != NONE {
+            ch := es[usize.from(c)];
+            if ch*.box.width.percent => p: { ch*.w = inner * p }
+            if ch*.w > inner and ch*.box.width != .fixed { ch*.w = inner if inner > ch*.min_w else ch*.min_w }
+            c = flow_from(es, ch*.next);
+        }
+    }
+    with start := flow_from(es, e*.first) while start != NONE {
+        (end:, used:) = line_end(es, start, inner if horizontal else e*.w - e*.box.padding.left - e*.box.padding.right, gap);
+        if horizontal {
+            growing: u32 = 0;
+            with c := start while c != end {
+                ch := es[usize.from(c)];
+                if ch*.box.width == .grow { growing += 1 }
+                c = flow_from(es, ch*.next);
+            }
+            if growing > 0 and used < inner {
+                share := (inner - used) / f32.from(growing);
+                with c := start while c != end {
+                    ch := es[usize.from(c)];
+                    if ch*.box.width == .grow { ch*.w = clampf(ch*.w + share, ch*.min_w, ch*.box.max_width) }
+                    c = flow_from(es, ch*.next);
+                }
+            }
+        } else {
+            high: f32 = 0.0;
+            with c := start while c != end {
+                ch := es[usize.from(c)];
+                if ch*.h > high { high = ch*.h }
+                c = flow_from(es, ch*.next);
+            }
+            with c := start while c != end {
+                ch := es[usize.from(c)];
+                if ch*.box.height == .grow { ch*.h = clampf(high, ch*.min_h, ch*.box.max_height) }
+                c = flow_from(es, ch*.next);
+            }
+        }
+        start = end;
+    }
+};
+
+// A wrapping row's content height: its lines, each as high as its highest child.
+wrapped_height := proc(this: *mut Ui, e: *mut Element) -> f32 {
+    es := this*.elements.elems;
+    b := e*.box;
+    inner := e*.w - b.padding.left - b.padding.right;
+    total: f32 = 0.0;
+    lines: u32 = 0;
+    with start := flow_from(es, e*.first) while start != NONE {
+        (end:, _) = line_end(es, start, inner, b.gap);
+        high: f32 = 0.0;
+        with c := start while c != end {
+            ch := es[usize.from(c)];
+            if ch*.h > high { high = ch*.h }
+            c = flow_from(es, ch*.next);
+        }
+        total += high;
+        lines += 1;
+        start = end;
+    }
+    return total + b.gap * f32.from(lines - 1) if lines > 1 else total;
+};
+
+place_wrapped := proc(this: *mut Ui, e: *mut Element, x0: f32, y0: f32, inner: f32) {
+    es := this*.elements.elems;
+    b := e*.box;
+    y := y0;
+    with start := flow_from(es, e*.first) while start != NONE {
+        (end:, used:) = line_end(es, start, inner, b.gap);
+        high: f32 = 0.0;
+        with c := start while c != end {
+            ch := es[usize.from(c)];
+            if ch*.h > high { high = ch*.h }
+            c = flow_from(es, ch*.next);
+        }
+        x := x0 + offset_for(b.align_x, inner - used);
+        with c := start while c != end {
+            ch := es[usize.from(c)];
+            ch*.x = x;
+            ch*.y = y + offset_for(b.align_y, high - ch*.h);
+            x += ch*.w + b.gap;
+            c = flow_from(es, ch*.next);
+        }
+        y += high + b.gap;
+        start = end;
+    }
 };
 
 // Places the floating children of `e`, inside the window.
@@ -1485,7 +2125,7 @@ place_floats := proc(this: *mut Ui, e: *mut Element) {
             if x + ch*.w > this*.size[0] { x = this*.size[0] - ch*.w }
             if y + ch*.h > this*.size[1] { y = this*.size[1] - ch*.h }
             ch*.x = x if x > 0.0 else 0.0;
-            ch*.y = y if y > 0.0 else 0.0;
+            ch*.y = (y if y > 0.0 else 0.0) + ch*.lift;
         }
         c = ch*.next;
     }
@@ -1499,29 +2139,30 @@ place_floats := proc(this: *mut Ui, e: *mut Element) {
 Ui.cmd := proc(this: *mut Self, c: Cmd) {
     k := this*.scale;
     out := c;
-    if this*.fading {
+    f := this*.opacity * (DIM if this*.fading else 1.0);
+    if f < 1.0 {
         switch c {
             .rect => r: do {
                 rr := r;
-                rr.fill = r.fill.fade(DIM);
-                rr.border_color = r.border_color.fade(DIM);
-                if r.gradient? => g: { rr.gradient = .{ .to = g.to.fade(DIM), .across = g.across } }
+                rr.fill = r.fill.fade(f);
+                rr.border_color = r.border_color.fade(f);
+                if r.gradient? => g: { rr.gradient = .{ .to = g.to.fade(f), .across = g.across } }
                 out = .{ .rect = rr };
             }
             .text => t: do {
                 tt := t;
-                tt.color = t.color.fade(DIM);
+                tt.color = t.color.fade(f);
                 out = .{ .text = tt };
             }
             .image => im: do {
                 ii := im;
-                ii.tint = im.tint.fade(DIM);
+                ii.tint = im.tint.fade(f);
                 out = .{ .image = ii };
             }
             .path => pc: do {
                 pp := pc;
-                pp.fill = pc.fill.fade(DIM);
-                pp.stroke = pc.stroke.fade(DIM);
+                pp.fill = pc.fill.fade(f);
+                pp.stroke = pc.stroke.fade(f);
                 out = .{ .path = pp };
             }
             .clip do { }
@@ -1632,11 +2273,16 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     }
     if this*.memory&.get_ptr(e*.id)? => m: {
         m*.rect = rect;
-        if b.scroll { m*.content = e*.content_h }
+        if b.scroll or b.scroll_x {
+            m*.content = e*.content_h;
+            m*.content_w = e*.content_w;
+        }
     }
     if visible.w <= 0.0 or visible.h <= 0.0 { return }
     was_fading := this*.fading;
     if e*.dim { this*.fading = true }
+    was_opacity := this*.opacity;
+    this*.opacity *= e*.alpha;
     if b.shadow? => s: {
         if s.color.a > 0 {
             r := Rect{ .x = rect.x + s.x - s.spread, .y = rect.y + s.y - s.spread, .w = rect.w + 2.0 * s.spread, .h = rect.h + 2.0 * s.spread };
@@ -1646,7 +2292,7 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     if b.fill.a > 0 or b.gradient != null or (b.border > 0.0 and b.border_color.a > 0) {
         this.cmd(.{ .rect = .{ .rect = rect, .fill = b.fill, .radius = b.radius, .border = b.border, .border_color = b.border_color, .gradient = b.gradient } });
     }
-    clips := b.clip or b.scroll or e*.has_text and e*.text.dx != 0.0;
+    clips := b.clip or b.scroll or b.scroll_x or e*.has_text and e*.text.dx != 0.0;
     inner_clip := clip;
     if clips {
         inner_clip = rect.intersect(clip);
@@ -1655,28 +2301,38 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     draw_decos(this, index, false);     // cut by the box when it clips
     if e*.has_text { draw_text(this, e) }
     if e*.painted { draw_paints(this, index, false) }
-    with c := e*.first while c != NONE {
-        if this.element(c)*.box.float == null {
-            draw_element(this, c, inner_clip);
-        } else {
-            oom(this*.floating mut&.append(this*.a, c));
+    // the children; sticky ones last, over what scrolls under them
+    for sticky: in [false, true] {
+        with c := e*.first while c != NONE {
+            ce := this.element(c);
+            if ce*.box.float != null {
+                if !sticky { oom(this*.floating mut&.append(this*.a, c)) }
+            } else if ce*.box.sticky == sticky {
+                draw_element(this, c, inner_clip);
+            }
+            c = ce*.next;
         }
-        c = this.element(c)*.next;
     }
-    if b.scroll and e*.content_h > e*.h {
-        // the scroll bar
+    // the scroll bars, which take clicks (Ui.scroll_input)
+    for across: in [false, true] {
+        content := e*.content_w if across else e*.content_h;
+        view := e*.w if across else e*.h;
+        if !(b.scroll_x if across else b.scroll) or content <= view { continue }
         t := this*.theme;
-        track := e*.h - 4.0;
-        thumb := track * e*.h / e*.content_h;
-        if thumb < 20.0 { thumb = 20.0 }
-        at := (track - thumb) * e*.scroll_y / (e*.content_h - e*.h);
-        r := Rect{ .x = e*.x + e*.w - t.scrollbar - 2.0, .y = e*.y + 2.0 + at, .w = t.scrollbar, .h = thumb };
-        this.cmd(.{ .rect = .{ .rect = r, .fill = t.text_dim.fade(0.5), .radius = t.scrollbar / 2.0 } });
+        (track:, thumb:) = bar_rects(rect, content, e*.scroll_x if across else e*.scroll_y, t.scrollbar, across);
+        bar := hash_u64(e*.id, SCROLL_BAR_X if across else SCROLL_BAR);
+        hit := track.intersect(inner_clip);
+        if hit.w > 0.0 and hit.h > 0.0 {
+            oom(this*.hits mut&.append(this*.a, Hit{ .id = bar, .rect = hit, .interact = .click, .context = false, .on_float = this*.in_float, .popup = e*.popup, .cursor = .arrow }));
+        }
+        lit := this*.hovered == bar or this*.active == bar;
+        this.cmd(.{ .rect = .{ .rect = thumb, .fill = t.text_dim.fade(0.8 if lit else 0.5), .radius = t.scrollbar / 2.0 } });
     }
     draw_decos(this, index, true);
     if e*.painted { draw_paints(this, index, true) }
     if clips { this.cmd(.{ .clip = clip }) }
     this*.fading = was_fading;
+    this*.opacity = was_opacity;
 };
 
 // The element's paints (`Ui.paint`), placed against its box.

@@ -30,6 +30,7 @@ oom := proc(r: Result(AllocError)) {
 
 // The height of a row of a list, a table, a tree or a menu.
 Ui.row_height := proc(this: *Self) -> f32 {
+    if this*.theme.row_height? => h: { return h }
     return f32.from(math.ceil(f64.from(this*.fonts.regular.line_height + this*.theme.spacing)));
 };
 
@@ -193,11 +194,8 @@ rows_begin := proc(this: *mut Ui, id: u64, b: Box, count: usize, selected: *mut 
             }
         }
     }
-    // the wheel
-    if this*.hovered_scroll == id and this*.input.wheel[1] != 0.0 {
-        m.scroll -= this*.input.wheel[1] * row_h * 3.0;
-        this*.changed = true;
-    }
+    // the wheel, the scroll bar, the keys
+    this.scroll_input(id, m mut&, row_h * 3.0);
     whole := f32.from(count) * row_h;
     if m.scroll > whole - view_h { m.scroll = whole - view_h }
     if m.scroll < 0.0 { m.scroll = 0.0 }
@@ -392,11 +390,7 @@ Ui.tree := proc(this: *mut Self, f: Format, body: proc()) -> bool {
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .regular, t.text, false);
     this.close();
-    if m.open {
-        _ = this.open(this.id_next(), .{ .width = .grow, .padding = .{ .left = TREE_INDENT }, .direction = .column });
-        body();
-        this.close();
-    }
+    this.unfold(id, m.open, .{ .width = .grow, .padding = .{ .left = TREE_INDENT }, .direction = .column }, body);
     return p.clicked;
 };
 
@@ -508,7 +502,7 @@ popup_open_box := proc(this: *mut Ui, id: u64, place: types.Float, min_width: f3
     was := (this*.popup_depth, this*.popup);
     this*.popup_depth += 1;
     this*.popup = id;                   // (the box is in the pop-up too)
-    _ = this.open(this.id_next(), .{
+    box := this.open(this.id_next(), .{
         .float = place,
         .direction = .column,
         .min_width = min_width,
@@ -519,6 +513,7 @@ popup_open_box := proc(this: *mut Ui, id: u64, place: types.Float, min_width: f3
         .border_color = t.border,
         .shadow = t.shadow,
     });
+    this.appear(box, 4.0);
     return was;
 };
 
@@ -595,11 +590,14 @@ Ui.tabs := proc(this: *mut Self, name: *str, names: *[]*str, current: *mut usize
     t := this*.theme;
     id := this.id_of(name);
     changed := false;
-    bar := this.open(id, .{ .width = .grow, .direction = .row, .padding = .{ .left = 6.0 }, .gap = 2.0, .fill = t.panel });
+    ts := t.tabs;
+    bar := this.open(id, .{ .width = .grow, .direction = .row, .padding = .{ .left = 6.0 }, .gap = 2.0, .fill = ts.fill? orelse t.panel });
     this.deco(.{ .element = bar, .fy = 1.0, .fw = 1.0, .py = -1.0, .ph = 1.0, .fill = t.border });
     for n: in names, i: usize in 0.. {
-        ti := this.open(core.hash_u64(id, u64.from(i)), .{ .padding = Insets.xy(14.0, 7.0), .align_x = .center });
+        tid := core.hash_u64(id, u64.from(i));
+        ti := this.open(tid, .{ .padding = ts.padding, .align_x = .center });
         p := this.press(ti);
+        (hover:, _) = this.lit(tid, p.hover, false);
         if p.hover and this*.input.pressed[0] and current* != i {
             current* = i;
             changed = true;
@@ -607,12 +605,14 @@ Ui.tabs := proc(this: *mut Self, name: *str, names: *[]*str, current: *mut usize
         }
         on := current* == i;
         if on {
-            this.deco(.{ .element = ti, .fy = 1.0, .fw = 1.0, .py = -2.0, .ph = 2.0, .fill = t.accent, .over = true });
-        } else if p.hover {
-            this.element(ti)*.box.fill = t.hover;
+            this.deco(.{ .element = ti, .fy = 1.0, .fw = 1.0, .py = -2.0, .ph = 2.0, .fill = ts.line? orelse t.accent, .over = true });
+        } else {
+            this.element(ti)*.box.fill = (ts.hover? orelse t.hover).fade(hover);
         }
+        picked := ts.picked? orelse t.text;
+        dim := ts.text? orelse t.text_dim;
         (start:, len:) = this.keep_text(n*);
-        this.set_text(ti, start, len, .bold if on else .regular, t.text if on or p.hover else t.text_dim, false);
+        this.set_text(ti, start, len, .bold if on else .regular, picked if on else dim.mix(picked, hover), false);
         this.close();
     }
     this.close();

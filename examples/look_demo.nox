@@ -1,0 +1,198 @@
+// Layout and look: a grid, a row that wraps, boxes that keep their shape,
+// a box that scrolls both ways under a sticky header; themes, one of them
+// read from a theme file you can edit and apply; motion and touch
+// scrolling turned on and off. Shared by examples/look.nox (in a window)
+// and the page's "Layout" tab (examples/page.nox).
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+
+export {
+    Look,
+}
+
+THEMES := ["Dark"&, "Light"&, "Warm (from a file)"&];
+TAGS := ["grid"&, "wrap"&, "aspect"&, "scroll"&, "sticky"&, "fling"&, "ease"&, "unfold"&, "theme"&, "styles"&, "motion"&, "bars"&];
+ASPECTS: [3]f32 = [1.0, 1.5, 2.0];
+FRUIT := ["Apple"&, "Fig"&, "Kiwi"&, "Plum"&];
+
+// The theme file of the third choice, a line at a time: it starts from
+// the light theme.
+WARM := [
+    "// a warm theme: only what differs from the light one"&,
+    "base = light"&,
+    "accent = #c2410c"&,
+    "selection = #fed7aa"&,
+    "hover = #ffedd5"&,
+    "background = #fff7ed"&,
+    "panel = #fffbf5"&,
+    "border = #f1d3b5"&,
+    "radius = 10"&,
+    "button.fill = #fffbf5"&,
+    "button.border = #f1d3b5"&,
+    "button.radius = 10"&,
+    "primary.fill = #c2410c"&,
+    "primary.hover = #d9531a"&,
+    "primary.press = #9a3412"&,
+    "primary.border = #c2410c"&,
+    "primary.radius = 10"&,
+    "fields.radius = 10"&,
+    "marks.radius = 9"&,
+    "sliders.thickness = 6"&,
+    "sliders.knob_size = 18"&,
+    "tabs.line = #ea580c"&,
+];
+
+Look := struct {
+    theme: usize = 0,
+    motion: bool = true,
+    touch: bool = false,
+    ticked: bool = true,
+    level: f32 = 0.4,
+    size: usize = 0,
+    file: String = .{ },        // the theme file being edited
+    problem: String = .{ },     // why it didn't read
+    started: bool = false,
+};
+
+Look.drop := proc(this: *mut Self, a: std.mem.Allocator) {
+    this*.file mut&.drop(a);
+    this*.problem mut&.drop(a);
+};
+
+ROW := ui.Box{ .width = .grow, .direction = .row, .gap = 8.0, .align_y = .center };
+NAME := ui.Box{ .width = .{ .fixed = 80.0 } };
+
+Look.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    a := u*.a;
+    if !this*.started {
+        this*.started = true;
+        for line: in WARM {
+            _ = this*.file mut&.print(a, f"{line*}\n");
+        }
+    }
+    u.row(.{ .width = .grow, .height = .grow, .gap = 12.0 }, proc() {
+        u.panel(.{ .width = .{ .fixed = 300.0 }, .height = .grow, .gap = 10.0 }, proc() {
+            u.heading("Look");
+            u.row(ROW, proc() {
+                u.box(NAME, proc() { u.label("Theme") });
+                if u.dropdown("look theme"&, THEMES&, this*.theme mut&) { this.apply(u) }
+            });
+            u.row(ROW, proc() {
+                u.box(NAME, proc() { u.label("Motion") });
+                if u.toggle("Fades and slides", this*.motion mut&) { u*.motion = this*.motion }
+            });
+            u.row(ROW, proc() {
+                u.box(NAME, proc() { u.label("Touch") });
+                if u.toggle("Drag to scroll", this*.touch mut&) { u*.touch_scroll = this*.touch }
+            });
+            u.separator();
+            _ = u.checkbox("A checkbox", this*.ticked mut&);
+            u.row(ROW, proc() {
+                for name: in ["Small"&, "Large"&], i: usize in 0.. {
+                    _ = u.radio(f"{name*}", this*.size mut&, i);
+                }
+            });
+            _ = u.slider("look level"&, this*.level mut&, 0.0, 1.0);
+            u.row(ROW, proc() {
+                _ = u.button("Button");
+                _ = u.button_primary("Primary");
+            });
+            u.separator();
+            u.label("The theme file (Warm)");
+            _ = u.text_area("theme file"&, this*.file mut&, .{ .height = .grow, .min_height = 120.0 });
+            u.row(ROW, proc() {
+                if u.button("Apply") {
+                    this*.theme = 2;
+                    this.apply(u);
+                }
+                if u.button("Write current") {
+                    this*.file mut&.clear();
+                    _ = u*.theme&.write(a, this*.file mut&);
+                }
+            });
+            if this*.problem&.len() > 0 { u.label_colored(f"{this*.problem.text}", u*.theme.danger) }
+        });
+        u.column(.{ .width = .grow, .height = .grow, .gap = 12.0 }, proc() {
+            u.panel(.{ .width = .grow, .gap = 8.0 }, proc() {
+                u.heading("A grid");
+                u.box(.{ .direction = .grid, .columns = 3, .gap = 8.0, .width = .grow }, proc() {
+                    for f: in FRUIT, i: usize in 0.. {
+                        u.label(f"{f*}");
+                        u.caption(f"{(i + 1) * 3} kg");
+                        _ = u.button(f"Order {f*}");
+                    }
+                });
+            });
+            u.panel(.{ .width = .grow, .gap = 8.0 }, proc() {
+                u.heading("A row that wraps");
+                u.box(.{ .direction = .row, .wrap = true, .gap = 6.0, .width = .grow }, proc() {
+                    for t: in TAGS {
+                        u.box(.{ .padding = ui.Insets.xy(10.0, 4.0), .radius = 12.0, .fill = u*.theme.selection }, proc() {
+                            u.label(f"{t*}");
+                        });
+                    }
+                });
+            });
+            u.panel(.{ .width = .grow, .gap = 8.0 }, proc() {
+                u.heading("Boxes that keep their shape");
+                u.row(.{ .width = .grow, .gap = 8.0 }, proc() {
+                    for k: in ASPECTS {
+                        u.box(.{ .width = .{ .fixed = 120.0 }, .aspect = k, .fill = u*.theme.accent.fade(0.25), .radius = 8.0, .align_x = .center, .align_y = .center }, proc() {
+                            u.caption(f"{k} to 1");
+                        });
+                    }
+                });
+            });
+            u.panel(.{ .width = .grow, .height = .grow, .gap = 8.0 }, proc() {
+                u.heading("Scrolling both ways");
+                u.scroll("look table"&, .{ .width = .grow, .height = .grow, .scroll_x = true }, proc() {
+                    u.row(.{ .sticky = true, .fill = u*.theme.panel, .gap = 0.0 }, proc() {
+                        for c: in 0..12 {
+                            u.box(.{ .width = .{ .fixed = 90.0 }, .padding = ui.Insets.xy(8.0, 6.0) }, proc() {
+                                u.label_styled(f"Column {c + 1}", .bold, u*.theme.text);
+                            });
+                        }
+                    });
+                    for r: in 0..40 {
+                        u.row(.{ .gap = 0.0, .fill = u*.theme.hover if r % 2 == 1 else ui.rgb(0).fade(0.0) }, proc() {
+                            for c: in 0..12 {
+                                u.box(.{ .width = .{ .fixed = 90.0 }, .padding = ui.Insets.xy(8.0, 4.0) }, proc() {
+                                    u.label(f"{r + 1}.{c + 1}");
+                                });
+                            }
+                        });
+                    }
+                });
+                _ = u.collapsing("A section that unfolds", proc() {
+                    u.paragraph("Opening and closing slide; turn Motion off and they jump.");
+                });
+            });
+        });
+    });
+};
+
+// Puts the chosen theme on the Ui (the third one from the file).
+Look.apply := proc(this: *mut Self, u: *mut ui.Ui) {
+    this*.problem mut&.clear();
+    if this*.theme == 0 {
+        u*.theme = ui.Theme.dark();
+    } else if this*.theme == 1 {
+        u*.theme = ui.Theme.light();
+    } else {
+        switch ui.Theme.read(this*.file.text.bytes_unchecked()) {
+            .ok => t: do { u*.theme = t }
+            .err => e: do {
+                line: u32 = 0;
+                what := ""&;
+                switch e {
+                    .unknown_key => n: do { line = n; what = "no such key"& }
+                    .bad_value => n: do { line = n; what = "the value doesn't read"& }
+                    .bad_line => n: do { line = n; what = "no key = value"& }
+                    .bad_base => n: do { line = n; what = "base is dark or light"& }
+                }
+                _ = this*.problem mut&.print(u*.a, f"Line {line}: {what*}");
+            }
+        }
+    }
+};

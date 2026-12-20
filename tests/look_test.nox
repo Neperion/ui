@@ -1,0 +1,382 @@
+// Layout and look: grids, wrapping rows and aspect ratios; scrolling both
+// ways (the wheel, the bars dragged and clicked, page keys, sticky
+// headers, the keyboard kept in view, a touch fling); motion with a
+// made-up clock (eases, pop-ups that appear, sections that unfold, and
+// all of it off); theme files read and written.
+//
+//     nox run tests/look_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+W := 640;
+H := 480;
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+
+// The Ui's clock: the test moves it.
+static clock_now: f64 = 100.0;
+
+fake_clock := proc() -> f64 {
+    return clock_now;
+};
+
+State := struct {
+    scene: u32 = 0,
+    // layout
+    grid: u32 = 0,
+    cells: [5]u32 = [0, 0, 0, 0, 0],
+    wrap: u32 = 0,
+    words: [3]u32 = [0, 0, 0],
+    pic: u32 = 0,
+    // scrolling
+    pane: u64 = 0,
+    head: u32 = 0,
+    first_row: u32 = 0,
+    // motion
+    k: f32 = 0.0,
+    open: bool = false,
+    pop: u32 = 0,
+    fold: u32 = 0,
+};
+
+State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    if this*.scene == 0 {
+        // a grid of 3 columns: each column as wide as its widest cell
+        this*.grid = u.open(1, .{ .direction = .grid, .columns = 3, .gap = 4.0 });
+        widths := [30.0, 50.0, 20.0, 40.0, 10.0];
+        heights := [10.0, 12.0, 8.0, 20.0, 6.0];
+        for w: in widths&, i: usize in 0.. {
+            this*.cells[i] = u.leaf(u64.from(10 + i), .{ .width = .{ .fixed = w* }, .height = .{ .fixed = heights[i] } });
+        }
+        u.close();
+        // a row of 100 that wraps three 40s: two on the first line
+        this*.wrap = u.open(2, .{ .direction = .row, .wrap = true, .width = .{ .fixed = 100.0 }, .gap = 10.0 });
+        for i: in 0..3 {
+            this*.words[i] = u.leaf(u64.from(20 + i), .{ .width = .{ .fixed = 40.0 }, .height = .{ .fixed = 10.0 } });
+        }
+        u.close();
+        // a picture's box, twice as wide as tall
+        this*.pic = u.leaf(3, .{ .width = .{ .fixed = 160.0 }, .aspect = 2.0 });
+    } else if this*.scene == 1 {
+        // 200 x 100 of a 400-wide column of rows under a sticky header
+        this*.pane = u.id_of("pane"&);
+        u.scroll("pane"&, .{ .width = .{ .fixed = 200.0 }, .height = .{ .fixed = 100.0 }, .scroll_x = true }, proc() {
+            this*.head = u.leaf(5, .{ .width = .{ .fixed = 400.0 }, .height = .{ .fixed = 20.0 }, .sticky = true });
+            for r: in 0..12 {
+                i := u.leaf(u64.from(100 + r), .{ .width = .{ .fixed = 400.0 }, .height = .{ .fixed = 30.0 } });
+                if r == 0 { this*.first_row = i }
+            }
+        });
+    } else if this*.scene == 2 {
+        // buttons in a short box: Tab to one below it scrolls it into view
+        u.scroll("buttons"&, .{ .width = .{ .fixed = 200.0 }, .height = .{ .fixed = 80.0 } }, proc() {
+            for b: in 0..10 {
+                _ = u.button(f"Button {b}");
+            }
+        });
+    } else if this*.scene == 3 {
+        this*.k = u.ease(7, 1.0, 0.1, 0.0);
+        if this*.open {
+            this*.pop = u.open(8, .{ .float = .{ .window = true, .x = 50.0, .y = 50.0 }, .width = .{ .fixed = 50.0 }, .height = .{ .fixed = 50.0 } });
+            u.appear(this*.pop);
+            u.close();
+        }
+        this*.fold = u.open(11, .{ .direction = .column });
+        u.unfold(9, this*.open, .{ .direction = .column }, proc() {
+            _ = u.leaf(10, .{ .width = .{ .fixed = 50.0 }, .height = .{ .fixed = 100.0 } });
+        });
+        u.close();
+    }
+};
+
+Run := struct {
+    u: ui.Ui,
+    st: State,
+    failed: u32 = 0,
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    this*.u mut&.begin([W, H], events);
+    this*.st mut&.describe(this*.u mut&);
+    _ = this*.u mut&.end();
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+Run.move_to := proc(this: *mut Self, p: [2]f32) {
+    events := [media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } }];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.click_at := proc(this: *mut Self, p: [2]f32) {
+    events := [
+        media.Event{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } },
+        media.Event{ .button = .{ .button = .left, .down = true, .x = p[0], .y = p[1], .clicks = 1 } },
+        media.Event{ .button = .{ .button = .left, .down = false, .x = p[0], .y = p[1] } },
+    ];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+// Presses at `from`, moves to `to` in `steps` frames `dt` apart, lets go.
+Run.drag := proc(this: *mut Self, from: [2]f32, to: [2]f32, steps: u32, dt: f64) {
+    this.move_to(from);
+    down := [media.Event{ .button = .{ .button = .left, .down = true, .x = from[0], .y = from[1], .clicks = 1 } }];
+    this.frame(down&[..]);
+    for s: in 1..=steps {
+        clock_now += dt;
+        k := f32.from(s) / f32.from(steps);
+        x := from[0] + (to[0] - from[0]) * k;
+        y := from[1] + (to[1] - from[1]) * k;
+        moved := [media.Event{ .motion = .{ .x = x, .y = y, .dx = 0.0, .dy = 0.0 } }];
+        this.frame(moved&[..]);
+    }
+    up := [media.Event{ .button = .{ .button = .left, .down = false, .x = to[0], .y = to[1] } }];
+    this.frame(up&[..]);
+};
+
+Run.wheel := proc(this: *mut Self, dx: f32, dy: f32) {
+    events := [media.Event{ .wheel = .{ .dx = dx, .dy = dy } }];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.key := proc(this: *mut Self, k: media.Key) {
+    events := [media.Event{ .key = .{ .key = k, .down = true, .repeat = false, .mods = NO_MODS } }];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.rect := proc(this: *mut Self, i: u32) -> ui.Rect {
+    e := this*.u mut&.element(i);
+    return .{ .x = e*.x, .y = e*.y, .w = e*.w, .h = e*.h };
+};
+
+Run.scrolled := proc(this: *mut Self) -> [2]f32 {
+    m := this*.u mut&.recall(this*.st.pane);
+    return [m.scroll_x, m.scroll];
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: *str) {
+    if ok {
+        println(f"ok   {what*}");
+    } else {
+        println(f"FAIL {what*}");
+        this*.failed += 1;
+    }
+};
+
+Run.near := proc(this: *mut Self, got: f32, want: f32, what: *str) {
+    d := got - want;
+    if d < 0.01 and d > -0.01 {
+        println(f"ok   {what*} = {got}");
+    } else {
+        println(f"FAIL {what*} = {got}, want {want}");
+        this*.failed += 1;
+    }
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .st = .{ } };
+    defer run.u mut&.drop();
+    run.u.clock = fake_clock&;
+    r := run mut&;
+    layout(r);
+    scrolling(r);
+    keyboard(r);
+    motion(r);
+    themes(r, a);
+    if r*.failed > 0 {
+        println(f"{r*.failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};
+
+layout := proc(r: *mut Run) {
+    r*.st.scene = 0;
+    r.idle();
+    g := r.rect(r*.st.grid);
+    c := proc(i: usize) -> ui.Rect { return r.rect(r*.st.cells[i]) };
+    r.near(g.w, 40.0 + 4.0 + 50.0 + 4.0 + 20.0, "a grid as wide as its widest cells and the gaps"&);
+    r.near(c(1).x - g.x, 44.0, "the second column starts after the widest first cell"&);
+    r.near(c(2).x - g.x, 98.0, "the third after the second's widest"&);
+    r.near(c(3).x - g.x, 0.0, "the fourth cell starts the second row"&);
+    r.near(c(3).y - g.y, 16.0, "below the first row's tallest cell and the gap"&);
+    r.near(c(4).x - g.x, 44.0, "and the fifth lines up with the second"&);
+    r.near(g.h, 12.0 + 4.0 + 20.0, "as tall as its rows and the gap"&);
+    w := r.rect(r*.st.wrap);
+    r.near(r.rect(r*.st.words[1]).x - w.x, 50.0, "two 40s and a gap fit a line of 100"&);
+    r.near(r.rect(r*.st.words[2]).x - w.x, 0.0, "the third goes on to the next line"&);
+    r.near(r.rect(r*.st.words[2]).y - w.y, 20.0, "a line and the gap down"&);
+    r.near(w.h, 30.0, "the row as tall as its two lines"&);
+    r.near(r.rect(r*.st.pic).h, 80.0, "160 wide at 2 to 1 is 80 tall"&);
+};
+
+scrolling := proc(r: *mut Run) {
+    r*.st.scene = 1;
+    r.idle();
+    r.idle();
+    pane_at := [100.0, 60.0];      // inside it (it starts at 0, 0)
+    r.move_to(pane_at);
+    r.wheel(0.0, -1.0);
+    s := r.scrolled();
+    r.near(s[1], 48.0, "a wheel notch down scrolls a line"&);
+    r.near(r.rect(r*.st.first_row).y, 20.0 - 48.0, "the rows move up"&);
+    r.near(r.rect(r*.st.head).y, 0.0, "the sticky header stays at the top"&);
+    r.wheel(-1.0, 0.0);
+    r.near(r.scrolled()[0], 48.0, "a sideways notch scrolls across"&);
+    r.near(r.rect(r*.st.first_row).x, -48.0, "the rows move left"&);
+    r.wheel(5.0, 0.0);
+    r.near(r.scrolled()[0], 0.0, "no further left than the start"&);
+    r.wheel(0.0, -100.0);
+    most := 20.0 + 12.0 * 30.0 - 100.0;
+    r.near(r.scrolled()[1], most, "no further down than the end"&);
+    r.key(.home);
+    r.near(r.scrolled()[1], 0.0, "Home goes to the top"&);
+    r.key(.page_down);
+    r.near(r.scrolled()[1], 90.0, "Page Down a page (0.9 of the view)"&);
+    r.key(.page_up);
+    r.near(r.scrolled()[1], 0.0, "Page Up back"&);
+    // the bar on the right: its thumb, then the track under it
+    bar := r*.u.theme.scrollbar;
+    view := 100.0;
+    content := 20.0 + 12.0 * 30.0;
+    thumb := view * view / content;
+    x := 200.0 - bar / 2.0 - 1.0;
+    r.drag([x, thumb / 2.0], [x, thumb / 2.0 + 20.0], 4, 0.016);
+    got := r.scrolled()[1];
+    r.check(got > 20.0 and got < most, "dragging the thumb scrolls"&);
+    r.key(.home);
+    r.click_at([x, 90.0]);
+    r.near(r.scrolled()[1], 90.0, "a click on the track below the thumb pages down"&);
+    // a fling: a quick drag on the rows, then they glide and stop
+    r.key(.home);
+    r*.u.touch_scroll = true;
+    r.drag([100.0, 90.0], [100.0, 50.0], 4, 0.016);
+    let_go := r.scrolled()[1];
+    r.near(let_go, 40.0, "a drag on the rows moves them with the finger"&);
+    r.check(r*.u.wake_at > 0.0, "letting go asks for frames"&);
+    for _ in 0..200 {
+        clock_now += 0.016;
+        r.idle();
+    }
+    r.check(r.scrolled()[1] > let_go + 50.0, "the rows glide on"&);
+    r.check(r*.u.wake_at == 0.0, "and stop"&);
+    r*.u.touch_scroll = false;
+    r.key(.home);
+};
+
+keyboard := proc(r: *mut Run) {
+    r*.st.scene = 2;
+    r.idle();
+    r.idle();
+    for _ in 0..6 {
+        r.key(.tab);
+    }
+    id := r*.u.focus;
+    r.check(id != 0, "Tab gives a button the keyboard"&);
+    at := r*.u&.rect_of_text("Button 5"&)? orelse ui.Rect{ };
+    r.check(at.y >= 0.0 and at.y + at.h <= 80.0, "the box scrolled to show it"&);
+};
+
+motion := proc(r: *mut Run) {
+    r*.st.scene = 3;
+    r.idle();
+    r.near(r*.st.k, 0.0, "an ease starts where it is told"&);
+    clock_now += 0.05;
+    r.idle();
+    r.near(r*.st.k, 0.5, "half way after half its time"&);
+    r.check(r*.u.wake_at > 0.0, "and asks for frames while it moves"&);
+    clock_now += 0.05;
+    r.idle();
+    r.near(r*.st.k, 1.0, "there after its time"&);
+    r.idle();
+    r.check(r*.u.wake_at == 0.0, "and then asks for none"&);
+    // a pop-up fades in and drops into place; a section unfolds
+    r*.st.open = true;
+    r.idle();
+    p := r*.u mut&.element(r*.st.pop);
+    r.check(p*.alpha < 0.01, "a pop-up starts unseen"&);
+    r.near(r.rect(r*.st.pop).y, 44.0, "a little above its place"&);
+    clock_now += 0.03;
+    r.idle();
+    clock_now += 0.03;
+    r.idle();
+    half := r.rect(r*.st.fold).h;
+    println(f"     part open: {half}");
+    r.check(half > 0.0 and half < 100.0, "a section part open while it unfolds"&);
+    clock_now += 0.2;
+    r.idle();
+    r.idle();
+    r.near(r*.u mut&.element(r*.st.pop)*.alpha, 1.0, "the pop-up shows after a moment"&);
+    r.near(r.rect(r*.st.pop).y, 50.0, "in its place"&);
+    r.near(r.rect(r*.st.fold).h, 100.0, "the section open"&);
+    // no motion: all of it at once
+    r*.u.motion = false;
+    r*.st.open = false;
+    r.idle();
+    r.near(r.rect(r*.st.fold).h, 0.0, "with motion off a section closes at once"&);
+    r*.st.open = true;
+    r.idle();
+    r.near(r*.u mut&.element(r*.st.pop)*.alpha, 1.0, "and a pop-up shows at once"&);
+    r*.u.motion = true;
+};
+
+themes := proc(r: *mut Run, a: std.mem.Allocator) {
+    text := "// a test theme\nbase = light   // where it starts\naccent = #c2410c\nradius = 3\nbutton.fill = #fff7ed80\nfields.padding = 8 4\ntabs.line = #00ff00\nmarks.size = 20\nbutton.font = regular\nrow_height = 30\n\n";
+    if ui.Theme.read(text&).ok => t: {
+        light := ui.Theme.light();
+        r.check(t.background == light.background, "base = light starts from the light theme"&);
+        r.check(t.accent == ui.rgb(0xc2410c), "a colour"&);
+        r.near(t.radius, 3.0, "a number"&);
+        r.check(t.button.fill == ui.Color{ .r = 0xff, .g = 0xf7, .b = 0xed, .a = 0x80 }, "a style's colour, with its opacity"&);
+        r.near(t.fields.padding.left + t.fields.padding.top * 10.0, 48.0, "padding across and down"&);
+        r.check((t.tabs.line? orelse ui.rgb(0)) == ui.rgb(0x00ff00), "a colour left null set"&);
+        r.near(t.marks.size, 20.0, "a mark's size"&);
+        r.check(t.button.font == .regular, "a font"&);
+        r.near(t.row_height? orelse 0.0, 30.0, "an optional number"&);
+        // written and read back: the same theme
+        out := std.String{ };
+        defer out mut&.drop(a);
+        if t&.write(a, out mut&).ok {
+            if ui.Theme.read(out.text.bytes_unchecked()).ok => back: {
+                again := std.String{ };
+                defer again mut&.drop(a);
+                _ = back&.write(a, again mut&);
+                r.check(out.text.eq(again.text), "a theme written and read back is the same"&);
+            } else {
+                r.check(false, "a written theme reads"&);
+            }
+        }
+    } else {
+        r.check(false, "the test theme reads"&);
+    }
+    if ui.Theme.read("accent = #12345\n"&).err => e: {
+        r.check(e == ui.ThemeError{ .bad_value = 1 }, "a short colour is a bad value on line 1"&);
+    } else {
+        r.check(false, "a short colour is an error"&);
+    }
+    if ui.Theme.read("\nradius = 2\nbuton.fill = #000000\n"&).err => e: {
+        r.check(e == ui.ThemeError{ .unknown_key = 3 }, "a misspelt key is unknown on line 3"&);
+    } else {
+        r.check(false, "a misspelt key is an error"&);
+    }
+    if ui.Theme.read("radius 2\n"&).err => e: {
+        r.check(e == ui.ThemeError{ .bad_line = 1 }, "a line without = is an error"&);
+    } else {
+        r.check(false, "a line without = is an error"&);
+    }
+    if ui.Theme.read("tabs.line = none\nbase = sepia\n"&).err => e: {
+        r.check(e == ui.ThemeError{ .bad_base = 2 }, "an unknown base is an error"&);
+    } else {
+        r.check(false, "an unknown base is an error"&);
+    }
+};

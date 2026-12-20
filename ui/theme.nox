@@ -1,8 +1,13 @@
 // How widgets look: named colours and sizes, and a style per widget kind.
 // A program changes a copy (`theme.accent = ui.rgb(0x...)`) and gives it to
-// the Ui; nothing is looked up by name at run time.
+// the Ui, or reads one from a theme file (`Theme.read`, below). A colour a
+// style leaves null comes from the theme's named colours, so a theme that
+// only changes `accent` changes every widget that shows it.
 std := import("std.nox");
 using std.prelude;
+String := std.String;
+Allocator := std.mem.Allocator;
+AllocError := std.mem.AllocError;
 types := import("types.nox");
 Color := types.Color;
 rgb := types.rgb;
@@ -12,6 +17,11 @@ Font := types.Font;
 export {
     Theme,
     ButtonStyle,
+    FieldStyle,
+    MarkStyle,
+    SliderStyle,
+    TabStyle,
+    ThemeError,
 }
 
 // A clickable box with a label, in each of its states.
@@ -24,6 +34,44 @@ ButtonStyle := struct {
     radius: f32 = 6.0,
     padding: Insets = .{ .left = 14.0, .top = 7.0, .right = 14.0, .bottom = 7.0 },
     font: Font = .bold,
+};
+
+// Text fields, text areas, number fields and dropdowns.
+FieldStyle := struct {
+    fill: ?Color = null,        // null: the theme's `field`
+    border: ?Color = null,      // null: `border` (`accent` with the keyboard)
+    radius: ?f32 = null,        // null: the theme's `radius`
+    padding: Insets = .{ .left = 8.0, .top = 6.0, .right = 8.0, .bottom = 6.0 },
+};
+
+// Checkboxes, radio buttons and toggles: the mark beside the label.
+MarkStyle := struct {
+    size: f32 = 18.0,           // a checkbox's side (a toggle is twice as wide)
+    on: ?Color = null,          // null: `accent`
+    off: ?Color = null,         // null: `field`
+    border: ?Color = null,      // null: `border`
+    tick: ?Color = null,        // the tick, a toggle's knob when on; null: `on_accent`
+    radius: f32 = 4.0,          // a checkbox's corners
+    gap: f32 = 8.0,             // between the mark and the label
+};
+
+// Sliders.
+SliderStyle := struct {
+    track: ?Color = null,       // null: `border`
+    fill: ?Color = null,        // the part below the value; null: `accent`
+    knob: ?Color = null,        // null: `text`
+    thickness: f32 = 4.0,       // the track's
+    knob_size: f32 = 16.0,
+};
+
+// The tabs of `Ui.tabs`.
+TabStyle := struct {
+    fill: ?Color = null,        // the bar; null: `panel`
+    hover: ?Color = null,       // under the pointer; null: `hover`
+    text: ?Color = null,        // null: `text_dim`
+    picked: ?Color = null,      // the picked tab's text; null: `text`
+    line: ?Color = null,        // under the picked tab; null: `accent`
+    padding: Insets = .{ .left = 14.0, .top = 7.0, .right = 14.0, .bottom = 7.0 },
 };
 
 Theme := struct {
@@ -42,9 +90,14 @@ Theme := struct {
     shadow: types.Shadow = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 110 }, .y = 4.0, .blur = 16.0 },  // under pop-ups, dialogs, tips, toasts
     button: ButtonStyle,
     primary: ButtonStyle,   // the button that does the main thing
+    fields: FieldStyle = .{ },
+    marks: MarkStyle = .{ },
+    sliders: SliderStyle = .{ },
+    tabs: TabStyle = .{ },
     radius: f32 = 6.0,
     spacing: f32 = 8.0,     // the usual gap between widgets
     scrollbar: f32 = 6.0,   // its width
+    row_height: ?f32 = null,    // lists, tables, trees, menus; null: a line and `spacing`
 };
 
 Theme.dark := proc() -> Self {
@@ -108,4 +161,239 @@ Theme.light := proc() -> Self {
             .border = accent,
         },
     };
+};
+
+// ---------------------------------------------------------------- theme files
+
+// A theme as text, one setting a line, read when the program runs:
+//
+//     // my theme
+//     base = light                // dark or light: where the rest starts
+//     accent = #c2410c
+//     radius = 3
+//     button.fill = #fff7ed
+//     fields.padding = 8 4        // all; across and down; or left top right bottom
+//     shadow.blur = 24
+//     tabs.line = none            // none: back to what the theme's colours say
+//
+// A key names a member of `Theme` (a style's member after a dot); a colour
+// is `#rrggbb` or `#rrggbbaa`, a font `regular` or `bold`. `//` starts a
+// comment. `Theme.write` writes every member this way.
+
+// What is wrong in a theme file, and on which line (from 1).
+ThemeError := union {
+    unknown_key: u32,           // no member has that name
+    bad_value: u32,             // the value doesn't read as the member's type
+    bad_line: u32,              // no `key = value`
+    bad_base: u32,              // `base` is not dark or light
+};
+
+Theme.read := proc(text: *[]u8) -> Result(ThemeError, Self) {
+    // `base` first, wherever it is, so that the rest changes it
+    t := Self.dark();
+    with lines := text.split("\n"&), n: u32 = 0 while lines mut&.next()? => line: {
+        n += 1;
+        (key:, value:) = split_setting(line)? orelse continue;
+        if key.eq("base"&) {
+            if value.eq("dark"&) {
+                t = Self.dark();
+            } else if value.eq("light"&) {
+                t = Self.light();
+            } else {
+                return .{ .bad_base = n };
+            }
+        }
+    }
+    with lines := text.split("\n"&), n: u32 = 0 while lines mut&.next()? => line: {
+        n += 1;
+        if split_setting(line)? => kv: {
+            (key:, value:) = kv;
+            if key.eq("base"&) { continue }
+            r := set_key(Self, t mut&, key, value);
+            if r == .unknown { return .{ .unknown_key = n } }
+            if r == .bad { return .{ .bad_value = n } }
+        } else if !blank(line) {
+            return .{ .bad_line = n };
+        }
+    }
+    return t;
+};
+
+// Writes every member of the theme to `out`, as `Theme.read` reads them
+// (null colours as `none`).
+Theme.write := proc(this: *Self, a: Allocator, out: *mut String) -> Result(AllocError) {
+    try out.append(a, "// a ui theme: see Theme.read\n"&);
+    try write_keys(Self, this*, a, out, ""&);
+    return .ok;
+};
+
+Setting := union { ok:, unknown:, bad: };
+
+// The key and value of a `key = value` line, without the spaces and the
+// comment; null for a blank line or a comment, and for a line without `=`.
+split_setting := proc(line: *[]u8) -> ?(*[]u8, *[]u8) {
+    s := line;
+    if find2(s, '/', '/')? => at: { s = s[0..at] }
+    eq := find1(s, '=')? orelse return null;
+    key := trim(s[0..eq]);
+    value := trim(s[eq + 1..]);
+    if key.len == 0 or value.len == 0 { return null }
+    return (key, value);
+};
+
+blank := proc(line: *[]u8) -> bool {
+    s := line;
+    if find2(s, '/', '/')? => at: { s = s[0..at] }
+    return trim(s).len == 0;
+};
+
+find1 := proc(s: *[]u8, c: u8) -> ?usize {
+    for b: in s, i: usize in 0.. {
+        if b* == c { return i }
+    }
+    return null;
+};
+
+find2 := proc(s: *[]u8, c: u8, d: u8) -> ?usize {
+    for i: in 1..s.len {
+        if s[i - 1]* == c and s[i]* == d { return i - 1 }
+    }
+    return null;
+};
+
+trim := proc(s: *[]u8) -> *[]u8 {
+    lo: usize = 0;
+    hi := s.len;
+    while lo < hi and (s[lo]* == ' ' or s[lo]* == '\t' or s[lo]* == '\r') { lo += 1 }
+    while hi > lo and (s[hi - 1]* == ' ' or s[hi - 1]* == '\t' or s[hi - 1]* == '\r') { hi -= 1 }
+    return s[lo..hi];
+};
+
+// Sets the member of `x` that `key` names (`accent`, `button.fill`).
+set_key := proc(T: type, x: *mut T, key: *[]u8, value: *[]u8) -> Setting {
+    for f: in T.fields {
+        name: *[]u8 = f.name&;
+        if key.eq(name) {
+            v := read_value(f.value_type, value)? orelse return .bad;
+            f.set(x, v);
+            return .ok;
+        }
+        if f.value_type.kind == .struct and f.value_type != Color and f.value_type != Insets {
+            if key.len > name.len + 1 and key[name.len]* == '.' and key[0..name.len].eq(name) {
+                inner := f.get(x*);
+                r := set_key(f.value_type, inner mut&, key[name.len + 1..], value);
+                f.set(x, inner);
+                return r;
+            }
+        }
+    }
+    return .unknown;
+};
+
+read_value := proc(T: type, value: *[]u8) -> ?T {
+    if T == Color {
+        return read_color(value);
+    } else if T == Insets {
+        return read_insets(value);
+    } else if T == Font {
+        if value.eq("regular"&) { return Font{ .regular } }
+        if value.eq("bold"&) { return Font{ .bold } }
+        return null;
+    } else if T == bool {
+        if value.eq("true"&) { return true }
+        if value.eq("false"&) { return false }
+        return null;
+    } else if T.kind == .float {
+        f := f64.parse(value).ok orelse return null;
+        return T.from(f);
+    } else if T.kind == .int {
+        return T.parse(value).ok orelse return null;
+    } else if T.kind == .optional {
+        if value.eq("none"&) {
+            none: T = null;
+            return none;
+        }
+        v := read_value(T.child, value)? orelse return null;
+        some: T = v;
+        return some;
+    } else if T.kind == .struct {
+        return null;                // (a whole style: its members one by one)
+    }
+    return null;
+};
+
+read_color := proc(value: *[]u8) -> ?Color {
+    if value.len != 7 and value.len != 9 or value[0]* != '#' { return null }
+    n := u32.parse(value[1..], 16).ok orelse return null;
+    if value.len == 7 { return rgb(n) }
+    return Color{ .r = u8.truncate(n >> 24), .g = u8.truncate(n >> 16), .b = u8.truncate(n >> 8), .a = u8.truncate(n) };
+};
+
+read_insets := proc(value: *[]u8) -> ?Insets {
+    v: [4]f32 = [0.0, 0.0, 0.0, 0.0];
+    count: usize = 0;
+    with words := value.split(" "&) while words mut&.next()? => w: {
+        if w.len == 0 { continue }
+        if count == 4 { return null }
+        f := f64.parse(w).ok orelse return null;
+        v[count] = f32.from(f);
+        count += 1;
+    }
+    if count == 1 { return Insets.all(v[0]) }
+    if count == 2 { return Insets.xy(v[0], v[1]) }
+    if count == 4 { return .{ .left = v[0], .top = v[1], .right = v[2], .bottom = v[3] } }
+    return null;
+};
+
+write_keys := proc(T: type, x: T, a: Allocator, out: *mut String, prefix: *[]u8) -> Result(AllocError) {
+    for f: in T.fields {
+        if f.value_type.kind == .struct and f.value_type != Color and f.value_type != Insets {
+            try out.append(a, "\n"&);
+            // the key so far and this member's name: `button.`
+            name: *[]u8 = f.name&;
+            buf: [64]u8 = undefined;
+            n := prefix.len + name.len + 1;
+            if n > buf.len { panic("ui: a theme key longer than 64 bytes") }
+            std.mem.copy(buf[0..prefix.len] mut&, prefix);
+            std.mem.copy(buf[prefix.len..n - 1] mut&, name);
+            buf[n - 1] = '.';
+            try write_keys(f.value_type, f.get(x), a, out, buf[0..n]&);
+        } else {
+            try out.print(a, f"{prefix#s}{f.name} = ");
+            try write_value(f.value_type, f.get(x), a, out);
+            try out.append(a, "\n"&);
+        }
+    }
+    return .ok;
+};
+
+write_value := proc(T: type, v: T, a: Allocator, out: *mut String) -> Result(AllocError) {
+    if T == Color {
+        if v.a == 255 {
+            try out.print(a, f"#{v.r#02x}{v.g#02x}{v.b#02x}");
+        } else {
+            try out.print(a, f"#{v.r#02x}{v.g#02x}{v.b#02x}{v.a#02x}");
+        }
+    } else if T == Insets {
+        if v.left == v.right and v.top == v.bottom {
+            if v.left == v.top {
+                try out.print(a, f"{v.left}");
+            } else {
+                try out.print(a, f"{v.left} {v.top}");
+            }
+        } else {
+            try out.print(a, f"{v.left} {v.top} {v.right} {v.bottom}");
+        }
+    } else if T == Font {
+        if v == .bold { try out.append(a, "bold"&) } else { try out.append(a, "regular"&) }
+    } else if T.kind == .optional {
+        if v? => some: {
+            try write_value(T.child, some, a, out);
+        } else {
+            try out.append(a, "none"&);
+        }
+    } else {
+        try out.print(a, f"{v}");
+    }
+    return .ok;
 };

@@ -169,12 +169,9 @@ Ui.icon_button := proc(this: *mut Self, name: *str, icon: Icon) -> bool {
     });
     p := this.press(i);
     focused := this.focusable(i, p);
+    (hover:, held:) = this.lit(id, p.hover, p.held);
     e := this.element(i);
-    if p.held {
-        e*.box.fill = t.button.press;
-    } else if p.hover {
-        e*.box.fill = t.button.hover;
-    }
+    e*.box.fill = t.button.hover.fade(hover).mix(t.button.press, held);
     if focused { e*.box.border_color = t.accent }
     this.paint_icon(i, icon, [6.0, 6.0], 16.0, t.text);
     return p.clicked or focused and (this*.input&.key(.enter) or this*.input&.key(.space));

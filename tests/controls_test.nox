@@ -191,6 +191,7 @@ Run.wait := proc(this: *mut Self, seconds: f64) {
 main := proc() -> i32 {
     a := std.heap.allocator;
     run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .st = .{ } };
+    run.u.motion = false;      // what moves goes there at once (tests/look_test.nox checks motion)
     defer run.u mut&.drop();
     defer run.st.dialog_text mut&.drop(a);
     r := run mut&;
@@ -258,6 +259,7 @@ main := proc() -> i32 {
     r.check(st*.size == 1, "a click picks a radio button"&);
     r.click_at(r.at("Small"&));
     r.check(st*.size == 0, "and another the other"&);
+    r*.u.motion = true;
     r.click_at(r.at("Wi-Fi"&));
     r.check(st*.wifi and r*.u.wake_at > 0.0, "a toggle turns on, its knob sliding"&);
     r.wait(0.05);
@@ -268,6 +270,7 @@ main := proc() -> i32 {
     r.idle();
     r.idle();
     r.check(r*.u.wake_at == 0.0, "the slide ends"&);
+    r*.u.motion = false;
     r.keys([media.Key{ .space }]&);
     r.check(!st*.wifi, "Space turns it off"&);
 

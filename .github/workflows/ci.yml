@@ -55,6 +55,7 @@ jobs:
           nox run tests/tools_test.nox
           nox run tests/edit_test.nox
           nox run tests/controls_test.nox
+          nox run tests/look_test.nox
           nox run tests/fonts_test.nox
           nox run tests/draw_test.nox -- /tmp/ui-out
           nox run tests/render_test.nox -- /tmp/ui-out
@@ -68,6 +69,7 @@ jobs:
           nox build examples/text.nox --target x86_64-windows -o /tmp/text.exe
           nox build examples/controls.nox --target x86_64-windows -o /tmp/controls.exe
           nox build examples/drawing.nox --target x86_64-windows -o /tmp/drawing.exe
+          nox build examples/look.nox --target x86_64-windows -o /tmp/look.exe
           nox build --target wasm32-freestanding -O fast examples/page.nox -o /tmp/page.wasm
           nox build --target wasm32-freestanding -O fast examples/page_gpu.nox -o /tmp/page_gpu.wasm --js /tmp/page_gpu.js
           nox build --target wasm32-freestanding -O fast tests/render_gpu_test.nox -o /tmp/render_gpu_test.wasm --js /tmp/render_gpu_test.js

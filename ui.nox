@@ -22,6 +22,11 @@ export {
     Ui,
     Theme,
     ButtonStyle,
+    FieldStyle,
+    MarkStyle,
+    SliderStyle,
+    TabStyle,
+    ThemeError,
     Box,
     Size,
     Insets,
@@ -68,6 +73,11 @@ Ui := tools.Ui;
 TextMark := core.TextMark;
 Theme := theme.Theme;
 ButtonStyle := theme.ButtonStyle;
+FieldStyle := theme.FieldStyle;
+MarkStyle := theme.MarkStyle;
+SliderStyle := theme.SliderStyle;
+TabStyle := theme.TabStyle;
+ThemeError := theme.ThemeError;
 Box := types.Box;
 Size := types.Size;
 Insets := types.Insets;
