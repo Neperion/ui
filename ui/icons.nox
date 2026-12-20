@@ -1,0 +1,145 @@
+// The built-in icons, drawn as lines (no font or picture needed), and
+// `Ui.paint_icon`, which puts one in an element.
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+
+Ui := core.Ui;
+Rect := types.Rect;
+Color := types.Color;
+
+export {
+    Ui,
+    Icon,
+}
+
+// The built-in icons: lines on a grid of 16 by 16, drawn at any size in
+// any colour.
+Icon := union {
+    check:,
+    close:,
+    plus:,
+    minus:,
+    chevron_right:,
+    chevron_left:,
+    chevron_down:,
+    chevron_up:,
+    search:,
+    menu:,
+    folder:,
+    file:,
+    info:,
+    warning:,
+    trash:,
+    edit:,
+    play:,
+    pause:,
+};
+
+// Draws `icon` with element `i`, its top left corner at `at` (from the
+// element's), `size` pixels square.
+Ui.paint_icon := proc(this: *mut Self, i: u32, icon: Icon, at: [2]f32, size: f32, color: Color) {
+    k := size / 16.0;
+    p := Pen{ .u = this, .element = i, .x = at[0], .y = at[1], .k = k, .color = color, .width = 1.5 * k };
+    switch icon {
+        .check do { p.lines([[3.0, 8.5], [6.5, 12.0], [13.0, 4.5]]&) }
+        .close do {
+            p.lines([[4.0, 4.0], [12.0, 12.0]]&);
+            p.lines([[12.0, 4.0], [4.0, 12.0]]&);
+        }
+        .plus do {
+            p.lines([[8.0, 3.0], [8.0, 13.0]]&);
+            p.lines([[3.0, 8.0], [13.0, 8.0]]&);
+        }
+        .minus do { p.lines([[3.0, 8.0], [13.0, 8.0]]&) }
+        .chevron_right do { p.lines([[6.0, 3.5], [10.5, 8.0], [6.0, 12.5]]&) }
+        .chevron_left do { p.lines([[10.0, 3.5], [5.5, 8.0], [10.0, 12.5]]&) }
+        .chevron_down do { p.lines([[3.5, 6.0], [8.0, 10.5], [12.5, 6.0]]&) }
+        .chevron_up do { p.lines([[3.5, 10.0], [8.0, 5.5], [12.5, 10.0]]&) }
+        .search do {
+            p.ring([7.0, 7.0], 4.5);
+            p.lines([[10.3, 10.3], [13.5, 13.5]]&);
+        }
+        .menu do {
+            p.lines([[3.0, 4.0], [13.0, 4.0]]&);
+            p.lines([[3.0, 8.0], [13.0, 8.0]]&);
+            p.lines([[3.0, 12.0], [13.0, 12.0]]&);
+        }
+        .folder do { p.outline([[2.0, 3.5], [6.0, 3.5], [7.5, 5.0], [14.0, 5.0], [14.0, 13.0], [2.0, 13.0]]&) }
+        .file do {
+            p.outline([[3.5, 1.5], [9.5, 1.5], [12.5, 4.5], [12.5, 14.5], [3.5, 14.5]]&);
+            p.lines([[9.5, 1.5], [9.5, 4.5], [12.5, 4.5]]&);
+        }
+        .info do {
+            p.ring([8.0, 8.0], 6.5);
+            p.lines([[8.0, 7.0], [8.0, 11.5]]&);
+            p.dot([8.0, 4.8]);
+        }
+        .warning do {
+            p.outline([[8.0, 1.8], [14.5, 13.5], [1.5, 13.5]]&);
+            p.lines([[8.0, 6.0], [8.0, 9.3]]&);
+            p.dot([8.0, 11.5]);
+        }
+        .trash do {
+            p.lines([[2.5, 4.5], [13.5, 4.5]]&);
+            p.lines([[6.0, 4.5], [6.0, 2.0], [10.0, 2.0], [10.0, 4.5]]&);
+            p.lines([[4.0, 4.5], [4.8, 14.0], [11.2, 14.0], [12.0, 4.5]]&);
+        }
+        .edit do { p.outline([[2.5, 13.5], [3.0, 10.5], [10.5, 3.0], [13.0, 5.5], [5.5, 13.0]]&) }
+        .play do { p.solid([[4.5, 2.5], [13.0, 8.0], [4.5, 13.5]]&) }
+        .pause do {
+            p.solid([[4.0, 3.0], [6.5, 3.0], [6.5, 13.0], [4.0, 13.0]]&);
+            p.solid([[9.5, 3.0], [12.0, 3.0], [12.0, 13.0], [9.5, 13.0]]&);
+        }
+    }
+};
+
+// Draws an icon's lines: from the 16 by 16 grid, scaled by `k`, moved to `x`, `y`.
+Pen := struct {
+    u: *mut Ui,
+    element: u32,
+    x: f32,
+    y: f32,
+    k: f32,
+    color: Color,
+    width: f32,
+};
+
+MAX_PEN := 8;
+
+Pen.place := proc(self: Self, points: *[][2]f32, out: *mut [MAX_PEN][2]f32) -> usize {
+    for q: in points, j: in 0.. { out*[j] = [self.x + q*[0] * self.k, self.y + q*[1] * self.k] }
+    return points.len;
+};
+
+Pen.lines := proc(self: Self, points: *[][2]f32) {
+    buf: [MAX_PEN][2]f32 = undefined;
+    n := self.place(points, buf mut&);
+    self.u.paint_path(self.element, buf&[0..n], .{ .start = 0, .count = 0, .stroke = self.color, .width = self.width });
+};
+
+Pen.outline := proc(self: Self, points: *[][2]f32) {
+    buf: [MAX_PEN][2]f32 = undefined;
+    n := self.place(points, buf mut&);
+    self.u.paint_path(self.element, buf&[0..n], .{ .start = 0, .count = 0, .closed = true, .stroke = self.color, .width = self.width });
+};
+
+Pen.solid := proc(self: Self, points: *[][2]f32) {
+    buf: [MAX_PEN][2]f32 = undefined;
+    n := self.place(points, buf mut&);
+    self.u.paint_path(self.element, buf&[0..n], .{ .start = 0, .count = 0, .closed = true, .fill = self.color });
+};
+
+Pen.dot := proc(self: Self, at: [2]f32) {
+    buf: [MAX_PEN][2]f32 = undefined;
+    n := self.place([at]&, buf mut&);
+    self.u.paint_path(self.element, buf&[0..n], .{ .start = 0, .count = 0, .stroke = self.color, .width = self.width * 1.3 });
+};
+
+Pen.ring := proc(self: Self, center: [2]f32, radius: f32) {
+    r := radius * self.k;
+    c: [2]f32 = [self.x + center[0] * self.k, self.y + center[1] * self.k];
+    rect := Rect{ .x = c[0] - r, .y = c[1] - r, .w = r * 2.0, .h = r * 2.0 };
+    self.u.paint(self.element, .{ .rect = .{ .rect = rect, .fill = types.CLEAR, .radius = r, .border = self.width, .border_color = self.color } });
+};

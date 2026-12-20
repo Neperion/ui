@@ -11,6 +11,9 @@ Color := types.Color;
 Rect := types.Rect;
 RectCmd := types.RectCmd;
 TextCmd := types.TextCmd;
+ImageCmd := types.ImageCmd;
+PathCmd := types.PathCmd;
+Image := types.Image;
 DrawList := types.DrawList;
 Fonts := fonts_mod.Fonts;
 
@@ -55,6 +58,8 @@ render := proc(list: DrawList, fonts: *mut Fonts, pixels: *mut []u32, width: u32
             .clip => r: do { clip = Area.of(r).cut(screen) }
             .rect => r: do { fill_rect(t, clip, r) }
             .text => tc: do { draw_text(t, clip, fonts, list.text, tc) }
+            .image => ic: do { draw_image(t, clip, list.images, ic) }
+            .path => pc: do { draw_path(t, clip, list.points, pc) }
         }
     }
 };
@@ -86,8 +91,10 @@ clamp01 := proc(v: f32) -> f32 {
 };
 
 fill_rect := proc(t: Target, clip: Area, rc: RectCmd) {
+    blur := rc.blur if rc.blur > 1.0 else 0.0;
+    grow := i32.from(math.ceil(blur / 2.0));
     box := Area.of(rc.rect);
-    area := box.cut(clip);
+    area := Area{ .x0 = box.x0 - grow, .y0 = box.y0 - grow, .x1 = box.x1 + grow, .y1 = box.y1 + grow }.cut(clip);
     if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
     x0 := f32.from(box.x0);
     y0 := f32.from(box.y0);
@@ -98,9 +105,9 @@ fill_rect := proc(t: Target, clip: Area, rc: RectCmd) {
     r := rc.radius;
     if r > hx { r = hx }
     if r > hy { r = hy }
-    bw := rc.border if rc.border_color.a > 0 else 0.0;
+    bw := rc.border if rc.border_color.a > 0 and blur == 0.0 else 0.0;
     width := usize.from(t.width);
-    if r <= 0.0 and bw <= 0.0 {
+    if r <= 0.0 and bw <= 0.0 and blur == 0.0 and rc.gradient == null {
         for y: in area.y0..area.y1 {
             row := usize.from(y) * width;
             for x: in area.x0..area.x1 { blend(t.pixels[row + usize.from(x)], rc.fill, 1.0) }
@@ -119,15 +126,239 @@ fill_rect := proc(t: Target, clip: Area, rc: RectCmd) {
             } else {
                 d = (qx if qx > qy else qy) - r;
             }
-            outer := clamp01(0.5 - d);
+            outer := edge(d, blur);
             if outer <= 0.0 { continue }
+            fill := rc.fill;
+            if rc.gradient? => g: {
+                k := (f32.from(x) + 0.5 - x0) / (2.0 * hx) if g.across else (f32.from(y) + 0.5 - y0) / (2.0 * hy);
+                fill = rc.fill.mix(g.to, k);
+            }
             p := t.pixels[row + usize.from(x)];
             if bw > 0.0 {
                 inner := clamp01(0.5 - (d + bw));
-                if inner > 0.0 { blend(p, rc.fill, inner) }
+                if inner > 0.0 { blend(p, fill, inner) }
                 if outer - inner > 0.0 { blend(p, rc.border_color, outer - inner) }
             } else {
-                blend(p, rc.fill, outer);
+                blend(p, fill, outer);
+            }
+        }
+    }
+};
+
+// How much of a pixel at distance `d` from an edge (negative inside) is
+// covered: anti-aliased over a pixel, or faded over `blur` pixels.
+edge := proc(d: f32, blur: f32) -> f32 {
+    if blur <= 0.0 { return clamp01(0.5 - d) }
+    k := clamp01(0.5 - d / blur);
+    return k * k * (3.0 - 2.0 * k);
+};
+
+// ---------------------------------------------------------------- pictures
+
+clampf := proc(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v;
+};
+
+// Blends a premultiplied pixel (red in the low byte), `coverage` of it.
+blend_pm := proc(p: *mut u32, src: u32, coverage: f32) {
+    sa := f32.from(src >> 24) * coverage;
+    if sa <= 0.0 { return }
+    k := 1.0 - sa / 255.0;
+    d := p*;
+    r := f32.from(src & 0xff) * coverage + f32.from(d >> 16 & 0xff) * k;
+    g := f32.from(src >> 8 & 0xff) * coverage + f32.from(d >> 8 & 0xff) * k;
+    b := f32.from(src >> 16 & 0xff) * coverage + f32.from(d & 0xff) * k;
+    p* = byte(r) << 16 | byte(g) << 8 | byte(b);
+};
+
+byte := proc(v: f32) -> u32 {
+    if v <= 0.0 { return 0 }
+    if v >= 255.0 { return 255 }
+    return u32.from(v + 0.5);
+};
+
+// Image pixel `x`, `y` (kept inside the picture), its channels as floats.
+texel := proc(im: *Image, x: i32, y: i32) -> [4]f32 {
+    cx := x if x > 0 else 0;
+    cy := y if y > 0 else 0;
+    if cx >= i32.from(im*.width) { cx = i32.from(im*.width) - 1 }
+    if cy >= i32.from(im*.height) { cy = i32.from(im*.height) - 1 }
+    v := im*.pixels[usize.from(cy) * usize.from(im*.width) + usize.from(cx)]*;
+    return [f32.from(v & 0xff), f32.from(v >> 8 & 0xff), f32.from(v >> 16 & 0xff), f32.from(v >> 24)];
+};
+
+// The picture at `u`, `v` (in its pixels), between its four nearest pixels.
+sample := proc(im: *Image, u: f32, v: f32) -> [4]f32 {
+    fx := u - 0.5;
+    fy := v - 0.5;
+    x0 := i32.from(math.floor(f64.from(fx)));
+    y0 := i32.from(math.floor(f64.from(fy)));
+    ax := fx - f32.from(x0);
+    ay := fy - f32.from(y0);
+    a := texel(im, x0, y0);
+    b := texel(im, x0 + 1, y0);
+    c := texel(im, x0, y0 + 1);
+    d := texel(im, x0 + 1, y0 + 1);
+    out: [4]f32 = [0.0, 0.0, 0.0, 0.0];
+    for i: in 0..4 {
+        top := a[i] + (b[i] - a[i]) * ax;
+        bottom := c[i] + (d[i] - c[i]) * ax;
+        out[i] = top + (bottom - top) * ay;
+    }
+    return out;
+};
+
+draw_image := proc(t: Target, clip: Area, images: *[]Image, ic: ImageCmd) {
+    if ic.image == 0 or usize.from(ic.image) > images.len { return }
+    im := images[usize.from(ic.image) - 1];
+    if im*.width == 0 or im*.height == 0 or ic.rect.w <= 0.0 or ic.rect.h <= 0.0 { return }
+    box := Area.of(ic.rect);
+    area := box.cut(clip);
+    if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
+    // the tint, premultiplied, as factors
+    ta := f32.from(ic.tint.a) / 255.0;
+    tint: [4]f32 = [f32.from(ic.tint.r) / 255.0 * ta, f32.from(ic.tint.g) / 255.0 * ta, f32.from(ic.tint.b) / 255.0 * ta, ta];
+    sx := ic.source.w / ic.rect.w;
+    sy := ic.source.h / ic.rect.h;
+    hx := ic.rect.w / 2.0;
+    hy := ic.rect.h / 2.0;
+    cx := ic.rect.x + hx;
+    cy := ic.rect.y + hy;
+    r := ic.radius;
+    if r > hx { r = hx }
+    if r > hy { r = hy }
+    // samples stay half a pixel inside the part shown: a picture's
+    // neighbours in a sheet of them don't bleed in
+    u_lo := ic.source.x + 0.5;
+    u_hi := ic.source.x + ic.source.w - 0.5;
+    v_lo := ic.source.y + 0.5;
+    v_hi := ic.source.y + ic.source.h - 0.5;
+    if u_hi < u_lo { u_lo = ic.source.x + ic.source.w / 2.0; u_hi = u_lo }
+    if v_hi < v_lo { v_lo = ic.source.y + ic.source.h / 2.0; v_hi = v_lo }
+    width := usize.from(t.width);
+    for y: in area.y0..area.y1 {
+        row := usize.from(y) * width;
+        py := f32.from(y) + 0.5;
+        v := clampf(ic.source.y + (py - ic.rect.y) * sy, v_lo, v_hi);
+        for x: in area.x0..area.x1 {
+            px := f32.from(x) + 0.5;
+            coverage: f32 = 1.0;
+            if r > 0.0 {
+                qx := absf(px - cx) - hx + r;
+                qy := absf(py - cy) - hy + r;
+                d: f32 = 0.0;
+                if qx > 0.0 and qy > 0.0 {
+                    d = f32.from(math.sqrt(f64.from(qx * qx + qy * qy))) - r;
+                } else {
+                    d = (qx if qx > qy else qy) - r;
+                }
+                coverage = clamp01(0.5 - d);
+                if coverage <= 0.0 { continue }
+            }
+            s := sample(im, clampf(ic.source.x + (px - ic.rect.x) * sx, u_lo, u_hi), v);
+            src := byte(s[0] * tint[0]) | byte(s[1] * tint[1]) << 8 | byte(s[2] * tint[2]) << 16 | byte(s[3] * tint[3]) << 24;
+            blend_pm(t.pixels[row + usize.from(x)], src, coverage);
+        }
+    }
+};
+
+// ---------------------------------------------------------------- paths
+
+CHUNK := 16;        // segments a piece of a long line covers (a box each)
+
+// The distance from `p` to the segment `a`, `b`.
+segment_distance := proc(p: [2]f32, a: [2]f32, b: [2]f32) -> f32 {
+    dx := b[0] - a[0];
+    dy := b[1] - a[1];
+    px := p[0] - a[0];
+    py := p[1] - a[1];
+    len2 := dx * dx + dy * dy;
+    k: f32 = 0.0;
+    if len2 > 0.0 { k = clamp01((px * dx + py * dy) / len2) }
+    ex := px - dx * k;
+    ey := py - dy * k;
+    return f32.from(math.sqrt(f64.from(ex * ex + ey * ey)));
+};
+
+// Segment `i` of a path: from point `i` to the next (the last back to the first).
+segment := proc(pts: *[][2]f32, i: usize) -> ([2]f32, [2]f32) {
+    j := i + 1 if i + 1 < pts.len else 0;
+    return (pts[i]*, pts[j]*);
+};
+
+draw_path := proc(t: Target, clip: Area, points: *[][2]f32, pc: PathCmd) {
+    if pc.count == 0 { return }
+    pts := points[usize.from(pc.start)..usize.from(pc.start + pc.count)];
+    half := pc.width / 2.0 if pc.stroke.a > 0 else 0.0;
+    filled := pc.closed and pc.fill.a > 0 and pts.len >= 3;
+    segments := pts.len if pc.closed and pts.len > 2 else pts.len - 1;
+    if pts.len == 1 { segments = 1 }      // a dot
+    if filled {
+        path_piece(t, clip, pts, 0, segments, segments, half, pc, true);
+        return;
+    }
+    if half <= 0.0 { return }
+    with first: usize = 0 while first < segments {
+        n := segments - first if segments - first < CHUNK else CHUNK;
+        path_piece(t, clip, pts, first, n, segments, half, pc, false);
+        first += n;
+    }
+};
+
+// Segments `first` to `first + n` of a path: their stroke (and, `filled`,
+// the inside of all of them). A pixel nearer the segment before `first`
+// is that piece's.
+path_piece := proc(t: Target, clip: Area, pts: *[][2]f32, first: usize, n: usize, segments: usize, half: f32, pc: PathCmd, filled: bool) {
+    // the box around them
+    lo: [2]f32 = [1.0e30, 1.0e30];
+    hi: [2]f32 = [-1.0e30, -1.0e30];
+    for i: in first..first + n {
+        (a:, b:) = segment(pts, i);
+        for q: in [a, b] {
+            if q[0] < lo[0] { lo[0] = q[0] }
+            if q[1] < lo[1] { lo[1] = q[1] }
+            if q[0] > hi[0] { hi[0] = q[0] }
+            if q[1] > hi[1] { hi[1] = q[1] }
+        }
+    }
+    m := half + 1.0;
+    area := Area{
+        .x0 = i32.from(math.floor(f64.from(lo[0] - m))),
+        .y0 = i32.from(math.floor(f64.from(lo[1] - m))),
+        .x1 = i32.from(math.ceil(f64.from(hi[0] + m))),
+        .y1 = i32.from(math.ceil(f64.from(hi[1] + m))),
+    }.cut(clip);
+    if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
+    width := usize.from(t.width);
+    for y: in area.y0..area.y1 {
+        row := usize.from(y) * width;
+        for x: in area.x0..area.x1 {
+            p: [2]f32 = [f32.from(x) + 0.5, f32.from(y) + 0.5];
+            d: f32 = 1.0e30;
+            inside := false;
+            for i: in first..first + n {
+                (a:, b:) = segment(pts, i);
+                e := segment_distance(p, a, b);
+                if e < d { d = e }
+                if filled and (a[1] > p[1]) != (b[1] > p[1]) {
+                    cross := a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+                    if p[0] < cross { inside = !inside }
+                }
+            }
+            if first > 0 {
+                (a:, b:) = segment(pts, first - 1);
+                if segment_distance(p, a, b) <= d { continue }      // the piece before has it
+            }
+            px := t.pixels[row + usize.from(x)];
+            if filled {
+                cover := clamp01(0.5 + d if inside else 0.5 - d);
+                if cover > 0.0 { blend(px, pc.fill, cover) }
+            }
+            if half > 0.0 {
+                cover := clamp01(half + 0.5 - d);
+                if cover > 0.0 { blend(px, pc.stroke, cover) }
             }
         }
     }

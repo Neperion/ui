@@ -1,7 +1,10 @@
 // Draws a draw list with the GPU, through gpu: one pipeline, a quad a
-// rectangle or a glyph. Rounded boxes and borders are worked out per pixel
-// as render_cpu.nox does it; glyphs come from an atlas texture the renderer
-// fills as they are first drawn. Clips are scissor rectangles.
+// rectangle, a glyph, a piece of a line or shape, or a picture. Rounded
+// boxes, borders, blurs, gradients and paths are worked out per pixel as
+// render_cpu.nox does it; glyphs come from an atlas texture the renderer
+// fills as they are first drawn, path points from a storage buffer, and
+// each picture is a texture of its own, sent again when its version
+// changes. Clips are scissor rectangles.
 std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");
@@ -14,6 +17,10 @@ Color := types.Color;
 Rect := types.Rect;
 RectCmd := types.RectCmd;
 TextCmd := types.TextCmd;
+ImageCmd := types.ImageCmd;
+PathCmd := types.PathCmd;
+Image := types.Image;
+ImageId := types.ImageId;
 DrawList := types.DrawList;
 Fonts := fonts_mod.Fonts;
 
@@ -23,28 +30,57 @@ export {
 
 SHADER := builtin.read_file("render_gpu.wgsl");
 ATLAS: u32 = 1024;
+CHUNK: usize = 16;          // segments one quad of a long line covers
 
-// One rectangle or glyph, as the shader reads it (an instance).
+// Quad.kind: the low byte; flags above it
+BOX: u32 = 0;
+GLYPH: u32 = 1;
+PATH: u32 = 2;
+IMAGE: u32 = 3;
+GRADIENT: u32 = 0x100;
+ACROSS: u32 = 0x200;
+FILLED: u32 = 0x400;
+
+// One rectangle, glyph, piece of a path or picture, as the shader reads
+// it (an instance).
 Quad := struct.ordered {
     x: f32,
     y: f32,
     w: f32,
     h: f32,
-    u: f32,
-    v: f32,
-    radius: f32,
-    border: f32,
-    fill: u32,              // RGBA, a byte each
-    border_color: u32,
-    kind: u32,              // 0 a box, 1 a glyph
-    _pad: u32 = 0,
+    u: f32 = 0.0,           // a glyph: its top left texel; a picture: the part shown
+    v: f32 = 0.0,
+    su: f32 = 0.0,
+    sv: f32 = 0.0,
+    radius: f32 = 0.0,
+    border: f32 = 0.0,
+    blur: f32 = 0.0,
+    half: f32 = 0.0,        // a path: half its width
+    fill: u32 = 0,          // RGBA, a byte each
+    border_color: u32 = 0,  // a path: its stroke
+    fill2: u32 = 0,         // a gradient's other end; a picture: its tint
+    kind: u32 = BOX,
+    start: u32 = 0,         // a path: its first point, its points,
+    count: u32 = 0,         //   the first segment here and how many
+    first: u32 = 0,
+    n: u32 = 0,
+};
+
+// A picture as a texture: `version` is the Image's it was sent with.
+// Shown: a texture view the program gave (`Renderer.show`), not sent.
+Picture := struct {
+    texture: ?gpu.Texture = null,
+    view: ?gpu.TextureView = null,
+    group: ?gpu.BindGroup = null,
+    version: u32 = 0,
+    shown: bool = false,
 };
 
 // Where a glyph is in the atlas.
 Slot := struct { face: u64, code: u32, x: u32, y: u32 };
 
-// Quads drawn with one scissor rectangle.
-Span := struct { first: u32, count: u32, clip: Area };
+// Quads drawn with one scissor rectangle and one picture (0: any).
+Span := struct { first: u32, count: u32, clip: Area, image: ImageId = 0 };
 
 // A rectangle of whole pixels: x0, y0 in it, x1, y1 just past it.
 Area := struct { x0: i32, y0: i32, x1: i32, y1: i32 };
@@ -87,9 +123,18 @@ Renderer := struct {
     view: gpu.Buffer,                   // the target's size, for the shader
     atlas: gpu.Texture,
     atlas_view: gpu.TextureView,
-    group: gpu.BindGroup,
+    sampler: gpu.Sampler,
+    group: ?gpu.BindGroup = null,       // made again when `points` grows
+    group_layout: gpu.BindGroupLayout,
+    picture_layout: gpu.BindGroupLayout,
+    blank: gpu.Texture,                 // the picture of quads without one
+    blank_view: gpu.TextureView,
+    blank_group: gpu.BindGroup,
     instances: ?gpu.Buffer = null,
     capacity: usize = 0,                // quads `instances` holds
+    points: gpu.Buffer,
+    point_capacity: usize,              // points `points` holds
+    pictures: List(Picture) = .{ },     // by ImageId - 1
     quads: List(Quad) = .{ },
     spans: List(Span) = .{ },
     slots: HashMap(u64, Slot) = .{ },
@@ -108,11 +153,13 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
     defer module.drop();
     attributes := [
         gpu.VertexAttribute{ .format = .float32x4, .offset = 0, .location = 0 },
-        gpu.VertexAttribute{ .format = .float32x2, .offset = 16, .location = 1 },
-        gpu.VertexAttribute{ .format = .float32x2, .offset = 24, .location = 2 },
-        gpu.VertexAttribute{ .format = .unorm8x4, .offset = 32, .location = 3 },
-        gpu.VertexAttribute{ .format = .unorm8x4, .offset = 36, .location = 4 },
-        gpu.VertexAttribute{ .format = .uint32, .offset = 40, .location = 5 },
+        gpu.VertexAttribute{ .format = .float32x4, .offset = 16, .location = 1 },
+        gpu.VertexAttribute{ .format = .float32x4, .offset = 32, .location = 2 },
+        gpu.VertexAttribute{ .format = .unorm8x4, .offset = 48, .location = 3 },
+        gpu.VertexAttribute{ .format = .unorm8x4, .offset = 52, .location = 4 },
+        gpu.VertexAttribute{ .format = .unorm8x4, .offset = 56, .location = 5 },
+        gpu.VertexAttribute{ .format = .uint32, .offset = 60, .location = 6 },
+        gpu.VertexAttribute{ .format = .uint32x4, .offset = 64, .location = 7 },
     ];
     over := gpu.BlendComponent{ .src = .one, .dst = .one_minus_src_alpha };     // premultiplied
     pipeline := device.render_pipeline(.{
@@ -136,13 +183,12 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
         .usage = .{ .texture_binding = true, .copy_dst = true },
     });
     atlas_view := atlas.view();
-    layout := pipeline.bind_group_layout(0);
-    defer layout.drop();
-    group := device.bind_group("ui"&, layout, [
-        gpu.BindGroupEntry.buffer(0, view),
-        gpu.BindGroupEntry.view(1, atlas_view),
-    ]&);
-    return .{
+    picture_layout := pipeline.bind_group_layout(1);
+    blank := picture_texture(device, 1, 1);
+    blank_view := blank.view();
+    clear: [4]u8 = [0, 0, 0, 0];
+    device.queue.write_texture(.{ .texture = blank }, clear[..]&, .{ .bytes_per_row = 4 }, .{ .width = 1, .height = 1 });
+    this: Self = .{
         .a = a,
         .device = device,
         .format = format,
@@ -150,14 +196,137 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
         .view = view,
         .atlas = atlas,
         .atlas_view = atlas_view,
-        .group = group,
+        .sampler = device.sampler(.{ .label = "ui pictures"&, .mag = .linear, .min = .linear }),
+        .group_layout = pipeline.bind_group_layout(0),
+        .picture_layout = picture_layout,
+        .blank = blank,
+        .blank_view = blank_view,
+        .blank_group = device.bind_group("ui blank"&, picture_layout, [gpu.BindGroupEntry.view(0, blank_view)]&),
+        .points = points_buffer(device, 256),
+        .point_capacity = 256,
     };
+    return this;
+};
+
+picture_texture := proc(device: gpu.Device, width: u32, height: u32) -> gpu.Texture {
+    return device.texture(.{
+        .label = "ui picture"&,
+        .size = .{ .width = width, .height = height },
+        .format = .rgba8unorm,
+        .usage = .{ .texture_binding = true, .copy_dst = true },
+    });
+};
+
+points_buffer := proc(device: gpu.Device, capacity: usize) -> gpu.Buffer {
+    return device.buffer(.{
+        .label = "ui points"&,
+        .size = u64.from(capacity) * 8,
+        .usage = .{ .storage = true, .copy_dst = true },
+    });
+};
+
+// The bind group of the target's size, the glyphs and the points.
+Renderer.main_group := proc(this: *mut Self) -> gpu.BindGroup {
+    if this*.group? => g: { return g }
+    g := this*.device.bind_group("ui"&, this*.group_layout, [
+        gpu.BindGroupEntry.buffer(0, this*.view),
+        gpu.BindGroupEntry.view(1, this*.atlas_view),
+        gpu.BindGroupEntry.buffer(2, this*.points),
+        gpu.BindGroupEntry.sampler(3, this*.sampler),
+    ]&);
+    this*.group = g;
+    return g;
+};
+
+// Draws picture `id` with `view` from now on, in place of its pixels: a
+// texture the program draws itself (a game's view, a video). The view's
+// texture must be one a shader can read, of floats; the picture's size in
+// the Ui (`Ui.add_blank_image`) is the one it is laid out with. Null puts
+// its pixels back.
+Renderer.show := proc(this: *mut Self, id: ImageId, view: ?gpu.TextureView) {
+    if id == 0 { return }
+    this.release(id);
+    if view? => v: {
+        p := this.picture(id);
+        p* = .{
+            .view = v,
+            .group = this*.device.bind_group("ui shown"&, this*.picture_layout, [gpu.BindGroupEntry.view(0, v)]&),
+            .shown = true,
+        };
+    }
+};
+
+// The picture slot of `id`, made if it isn't there yet.
+Renderer.picture := proc(this: *mut Self, id: ImageId) -> *mut Picture {
+    while this*.pictures.elems.len < usize.from(id) { oom(this*.pictures mut&.append(this*.a, .{ })) }
+    return this*.pictures.elems[usize.from(id) - 1];
+};
+
+// Lets go of picture `id`'s texture.
+Renderer.release := proc(this: *mut Self, id: ImageId) {
+    if usize.from(id) > this*.pictures.elems.len { return }
+    p := this*.pictures.elems[usize.from(id) - 1];
+    if p*.group? => g: { g.drop() }
+    if !p*.shown {
+        if p*.view? => v: { v.drop() }
+        if p*.texture? => t: { t.destroy(); t.drop() }
+    }
+    p* = .{ };
+};
+
+// Picture `id`'s bind group, its pixels sent now if they changed. Null
+// when it has none.
+Renderer.picture_group := proc(this: *mut Self, images: *[]Image, id: ImageId) -> ?gpu.BindGroup {
+    if id == 0 { return null }
+    if usize.from(id) <= this*.pictures.elems.len {
+        p := this*.pictures.elems[usize.from(id) - 1];
+        if p*.shown { return p*.group }
+    }
+    if usize.from(id) > images.len { return null }
+    im := images[usize.from(id) - 1];
+    if im*.width == 0 or im*.height == 0 { return null }
+    p := this.picture(id);
+    if p*.group? => g: {
+        if p*.version == im*.version { return g }
+    }
+    if p*.texture? => t: {
+        if t.width() != im*.width or t.height() != im*.height { this.release(id) }
+    }
+    p = this.picture(id);
+    if p*.texture == null {
+        t := picture_texture(this*.device, im*.width, im*.height);
+        v := t.view();
+        p* = .{
+            .texture = t,
+            .view = v,
+            .group = this*.device.bind_group("ui picture"&, this*.picture_layout, [gpu.BindGroupEntry.view(0, v)]&),
+        };
+    }
+    this*.device.queue.write_texture(
+        .{ .texture = p*.texture? orelse panic("ui: no texture") },
+        std.mem.bytes_of(im*.pixels),
+        .{ .bytes_per_row = im*.width * 4 },
+        .{ .width = im*.width, .height = im*.height },
+    );
+    p*.version = im*.version;
+    return p*.group;
 };
 
 Renderer.drop := proc(this: *mut Self) {
     a := this*.a;
     if this*.instances? => b: { b.destroy(); b.drop() }
-    this*.group.drop();
+    for i: in 0..this*.pictures.elems.len { this.release(u32.from(i + 1)) }
+    this*.pictures mut&.drop(a);
+    if this*.group? => g: { g.drop() }
+    this*.group_layout.drop();
+    this*.blank_group.drop();
+    this*.picture_layout.drop();
+    this*.blank_view.drop();
+    this*.blank.destroy();
+    this*.blank.drop();
+    this*.sampler.drop();
+    this*.points.destroy();
+    this*.points.drop();
     this*.atlas_view.drop();
     this*.atlas.destroy();
     this*.atlas.drop();
@@ -204,6 +373,16 @@ Renderer.draw := proc(
     srgb := is_srgb(this*.format);
     view: [4]f32 = [f32.from(width), f32.from(height), 1.0 if srgb else 0.0, 0.0];
     q.write(this*.view, 0, view[..]&);
+    if list.points.len > this*.point_capacity {
+        this*.points.destroy();
+        this*.points.drop();
+        capacity := this*.point_capacity;
+        while capacity < list.points.len { capacity *= 2 }
+        this*.points = points_buffer(this*.device, capacity);
+        this*.point_capacity = capacity;
+        if this*.group? => g: { g.drop(); this*.group = null }
+    }
+    if list.points.len > 0 { q.write(this*.points, 0, list.points) }
     load: gpu.LoadOp = .load;
     background := gpu.Color{ };
     if clear? => c: {
@@ -218,11 +397,17 @@ Renderer.draw := proc(
         instances := this*.instances? orelse panic("ui: no instance buffer");
         q.write(instances, 0, this*.quads.elems);
         pass.set_pipeline(this*.pipeline);
-        pass.set_bind_group(0, this*.group);
+        pass.set_bind_group(0, this.main_group());
         pass.set_vertex_buffer(0, instances);
+        bound: ImageId = 0xffffffff;
         for s: in this*.spans.elems {
             c := s*.clip;
             if s*.count == 0 or c.empty() { continue }
+            if s*.image != bound {
+                group := this.picture_group(list.images, s*.image)? orelse this*.blank_group;
+                pass.set_bind_group(1, group);
+                bound = s*.image;
+            }
             pass.set_scissor(u32.from(c.x0), u32.from(c.y0), u32.from(c.x1 - c.x0), u32.from(c.y1 - c.y0));
             pass.draw(6, s*.count, 0, s*.first);
         }
@@ -251,12 +436,19 @@ Renderer.build := proc(this: *mut Self, list: DrawList, fonts: *mut Fonts, width
     this*.spans mut&.clear();
     this*.full = false;
     screen := Area{ .x0 = 0, .y0 = 0, .x1 = i32.from(width), .y1 = i32.from(height) };
+    // pictures the Ui changed or let go of are sent again when drawn
+    for p: in this*.pictures.elems, i: usize in 0.. {
+        if p*.shown or p*.group == null { continue }
+        if i >= list.images.len or list.images[i]*.version != p*.version { this.release(u32.from(i + 1)) }
+    }
     this.clip(screen);
     for c: in list.cmds {
         switch c* {
             .clip => r: do { this.clip(Area.of(r).cut(screen)) }
             .rect => r: do { this.rect(r) }
             .text => t: do { this.text(fonts, list.text, t) }
+            .image => ic: do { this.image(list.images, ic) }
+            .path => pc: do { this.path(list.points, pc) }
         }
     }
 };
@@ -275,24 +467,114 @@ Renderer.add := proc(this: *mut Self, quad: Quad) {
     this*.spans.elems[this*.spans.elems.len - 1]*.count += 1;
 };
 
+// The next quads show picture `id`: a span of their own when the last one
+// shows another.
+Renderer.use_image := proc(this: *mut Self, id: ImageId) {
+    last := this*.spans.elems[this*.spans.elems.len - 1];
+    if last*.image == id or last*.image == 0 or last*.count == 0 {
+        last*.image = id;
+        return;
+    }
+    clip := last*.clip;
+    oom(this*.spans mut&.append(this*.a, .{ .first = u32.truncate(this*.quads.elems.len), .count = 0, .clip = clip, .image = id }));
+};
+
 Renderer.rect := proc(this: *mut Self, rc: RectCmd) {
     box := Area.of(rc.rect);
     if box.empty() { return }
-    border := rc.border if rc.border_color.a > 0 else 0.0;
-    if rc.fill.a == 0 and border <= 0.0 { return }
+    blur := rc.blur if rc.blur > 1.0 else 0.0;
+    border := rc.border if rc.border_color.a > 0 and blur == 0.0 else 0.0;
+    kind := BOX;
+    fill2: u32 = 0;
+    if rc.gradient? => g: {
+        kind |= GRADIENT;
+        if g.across { kind |= ACROSS }
+        fill2 = pack(g.to);
+        if rc.fill.a == 0 and g.to.a == 0 and border <= 0.0 { return }
+    } else {
+        if rc.fill.a == 0 and border <= 0.0 { return }
+    }
+    grow := f32.from(math.ceil(blur / 2.0));
     this.add(.{
-        .x = f32.from(box.x0),
-        .y = f32.from(box.y0),
-        .w = f32.from(box.x1 - box.x0),
-        .h = f32.from(box.y1 - box.y0),
-        .u = 0.0,
-        .v = 0.0,
+        .x = f32.from(box.x0) - grow,
+        .y = f32.from(box.y0) - grow,
+        .w = f32.from(box.x1 - box.x0) + 2.0 * grow,
+        .h = f32.from(box.y1 - box.y0) + 2.0 * grow,
         .radius = rc.radius,
         .border = border,
+        .blur = blur,
         .fill = pack(rc.fill),
         .border_color = pack(rc.border_color),
-        .kind = 0,
+        .fill2 = fill2,
+        .kind = kind,
     });
+};
+
+Renderer.image := proc(this: *mut Self, images: *[]Image, ic: ImageCmd) {
+    if ic.image == 0 or ic.rect.w <= 0.0 or ic.rect.h <= 0.0 or ic.tint.a == 0 { return }
+    shown := usize.from(ic.image) <= this*.pictures.elems.len and this*.pictures.elems[usize.from(ic.image) - 1]*.shown;
+    if !shown {
+        if usize.from(ic.image) > images.len { return }
+        im := images[usize.from(ic.image) - 1];
+        if im*.width == 0 or im*.height == 0 { return }
+    }
+    if Area.of(ic.rect).empty() { return }
+    this.use_image(ic.image);
+    this.add(.{
+        .x = ic.rect.x,
+        .y = ic.rect.y,
+        .w = ic.rect.w,
+        .h = ic.rect.h,
+        .u = ic.source.x,
+        .v = ic.source.y,
+        .su = ic.source.w,
+        .sv = ic.source.h,
+        .radius = ic.radius,
+        .fill2 = pack(ic.tint),
+        .kind = IMAGE,
+    });
+};
+
+Renderer.path := proc(this: *mut Self, points: *[][2]f32, pc: PathCmd) {
+    if pc.count == 0 { return }
+    pts := points[usize.from(pc.start)..usize.from(pc.start + pc.count)];
+    half := pc.width / 2.0 if pc.stroke.a > 0 else 0.0;
+    filled := pc.closed and pc.fill.a > 0 and pts.len >= 3;
+    segments := pts.len if pc.closed and pts.len > 2 else pts.len - 1;
+    if pts.len == 1 { segments = 1 }      // a dot
+    if !filled and half <= 0.0 { return }
+    // a filled shape is one piece: its inside needs all its segments
+    step := segments if filled else CHUNK;
+    with first: usize = 0 while first < segments {
+        n := segments - first if segments - first < step else step;
+        lo: [2]f32 = [1.0e30, 1.0e30];
+        hi: [2]f32 = [-1.0e30, -1.0e30];
+        for i: in first..first + n + 1 {
+            q := pts[i if i < pts.len else 0]*;
+            if q[0] < lo[0] { lo[0] = q[0] }
+            if q[1] < lo[1] { lo[1] = q[1] }
+            if q[0] > hi[0] { hi[0] = q[0] }
+            if q[1] > hi[1] { hi[1] = q[1] }
+        }
+        m := half + 1.0;
+        x0 := math.floor(lo[0] - m);
+        y0 := math.floor(lo[1] - m);
+        this.add(.{
+            .x = x0,
+            .y = y0,
+            .w = math.ceil(hi[0] + m) - x0,
+            .h = math.ceil(hi[1] + m) - y0,
+            .half = half,
+            .fill = pack(pc.fill),
+            .border_color = pack(pc.stroke),
+            .kind = PATH | (FILLED if filled else 0),
+            .start = pc.start,
+            .count = pc.count,
+            .first = u32.truncate(first),
+            .n = u32.truncate(n),
+        });
+        first += n;
+    }
 };
 
 Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextCmd) {
@@ -322,11 +604,8 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
             .h = f32.from(g.h),
             .u = f32.from(slot.x),
             .v = f32.from(slot.y),
-            .radius = 0.0,
-            .border = 0.0,
             .fill = color,
-            .border_color = 0,
-            .kind = 1,
+            .kind = GLYPH,
         });
     }
 };

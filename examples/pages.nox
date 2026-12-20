@@ -1,0 +1,63 @@
+// The page's demos under five tabs: the tool UI, the settings demo, text
+// to edit, the everyday widgets and drawing. Shared by examples/page.nox
+// (drawn on the processor) and examples/page_gpu.nox (drawn by the GPU).
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+demo := import("demo.nox");
+tools := import("tools_demo.nox");
+text_demo := import("text_demo.nox");
+controls_demo := import("controls_demo.nox");
+drawing_demo := import("drawing_demo.nox");
+
+export {
+    Pages,
+}
+
+TABS := ["Tools"&, "Settings"&, "Text"&, "Controls"&, "Drawing"&];
+
+Pages := struct {
+    d: demo.Demo = .{ },
+    t: tools.Tools = .{ },
+    text: text_demo.Text = .{ },
+    controls: controls_demo.Controls = .{ },
+    drawing: drawing_demo.Drawing = .{ },
+    tab: usize = 0,
+    drawn_by: *str = "the processor"&,     // said on the tab bar
+};
+
+Pages.new := proc(a: std.mem.Allocator) -> Self {
+    p: Self = .{ };
+    _ = p.d.name mut&.append(a, "Otus"&);
+    return p;
+};
+
+Pages.drop := proc(this: *mut Self, a: std.mem.Allocator) {
+    this*.d mut&.drop(a);
+    this*.text mut&.drop(a);
+    this*.controls mut&.drop(a);
+};
+
+Pages.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.column(.{ .width = .grow, .height = .grow }, proc() {
+        u.row(.{ .width = .grow, .align_y = .center, .fill = u*.theme.panel }, proc() {
+            u.box(.{ .width = .grow }, proc() {
+                _ = u.tabs("pages"&, TABS&[..], this*.tab mut&);
+            });
+            u.box(.{ .padding = .{ .right = 12.0 } }, proc() {
+                u.label_colored(f"Drawn by {this*.drawn_by*}", u*.theme.text_dim);
+            });
+        });
+        if this*.tab == 0 {
+            this*.t mut&.describe(u);
+        } else if this*.tab == 1 {
+            this*.d mut&.describe(u);
+        } else if this*.tab == 2 {
+            this*.text mut&.describe(u);
+        } else if this*.tab == 3 {
+            this*.controls mut&.describe(u);
+        } else {
+            this*.drawing mut&.describe(u);
+        }
+    });
+};

@@ -1,0 +1,182 @@
+// Drawing beyond boxes and text: pictures, icons, and a box the program
+// draws in with lines, circles, shapes, pictures and text (`Ui.canvas`).
+// Methods of Ui, like the ones in widgets.nox.
+std := import("std.nox");
+using std.prelude;
+math := std.math;
+types := import("types.nox");
+widgets := import("widgets.nox");
+icons := import("icons.nox");
+
+Ui := widgets.Ui;
+Box := types.Box;
+Rect := types.Rect;
+Color := types.Color;
+ImageId := types.ImageId;
+Format := std.prelude.Format;
+
+export {
+    Ui,
+    Canvas,
+    Icon,
+}
+
+Icon := icons.Icon;
+
+// ---------------------------------------------------------------- pictures
+
+// A picture (`id` from `Ui.add_image`) in a box: its own size when the box
+// fits it; one side fixed and the other fitting, its shape kept; a box
+// sized otherwise holds it as large as fits, in the middle. `radius`
+// rounds its corners.
+Ui.image := proc(this: *mut Self, id: ImageId, b: Box = .{ }, radius: f32 = 0.0) {
+    size := this.image_size(id);
+    w := f32.from(size[0]);
+    h := f32.from(size[1]);
+    bb := b;
+    if w > 0.0 and h > 0.0 {
+        fit_w := bb.width == .fit;
+        fit_h := bb.height == .fit;
+        if bb.width.fixed => fw: { if fit_h { bb.height = .{ .fixed = fw * h / w } } }
+        if bb.height.fixed => fh: { if fit_w { bb.width = .{ .fixed = fh * w / h } } }
+        if fit_w and fit_h {
+            bb.width = .{ .fixed = w };
+            bb.height = .{ .fixed = h };
+        }
+    }
+    i := this.leaf(this.id_next(), bb);
+    this.paint_fit(i, .{ .image = .{ .rect = .{ }, .image = id, .source = .{ .w = w, .h = h }, .radius = radius } }, .contain);
+};
+
+// ---------------------------------------------------------------- canvas
+
+// A box the program draws in (`Ui.canvas`), in coordinates from its top
+// left corner. What is drawn is placed when the layout is done; `size` is
+// the box's size in the frame before (its fixed size at first), what a
+// drawing scaled to the box uses.
+Canvas := struct {
+    u: *mut Ui,
+    element: u32,
+    size: [2]f32,
+    pointer: ?[2]f32,       // where the pointer is over it, if it is
+    press: widgets.Press,   // what the pointer did to it
+};
+
+// A box sized by `b` to draw in: `c := u.canvas("chart"&, .{ .width = .grow,
+// .height = .{ .fixed = 120.0 } }); c.line([0.0, 0.0], c.size, 2.0, color);`.
+// It takes clicks (`c.press`, `c.pointer`).
+Ui.canvas := proc(this: *mut Self, name: *str, b: Box) -> Canvas {
+    id := this.id_of(name);
+    m := this.recall(id);
+    this.remember(id, m);
+    i := this.leaf(id, b);
+    size: [2]f32 = [m.rect.w, m.rect.h];
+    if m.seen == 0 {
+        if b.width.fixed => w: { size[0] = w }
+        if b.height.fixed => h: { size[1] = h }
+    }
+    p := this.press(i);
+    pointer: ?[2]f32 = null;
+    mouse := this*.input.mouse;
+    if p.hover or p.held { pointer = [mouse[0] - m.rect.x, mouse[1] - m.rect.y] }
+    return .{ .u = this, .element = i, .size = size, .pointer = pointer, .press = p };
+};
+
+// A line from `a` to `b`, `width` wide.
+Canvas.line := proc(self: Self, a: [2]f32, b: [2]f32, width: f32, color: Color) {
+    self.u.paint_path(self.element, [a, b]&, .{ .start = 0, .count = 0, .stroke = color, .width = width });
+};
+
+// Lines through `points`, `width` wide (a chart's line).
+Canvas.lines := proc(self: Self, points: *[][2]f32, width: f32, color: Color) {
+    self.u.paint_path(self.element, points, .{ .start = 0, .count = 0, .stroke = color, .width = width });
+};
+
+// A shape through `points` (back to the first), filled with `fill`, its
+// edge `width` wide in `stroke` (CLEAR: none). Its edges mustn't cross.
+Canvas.shape := proc(self: Self, points: *[][2]f32, fill: Color, stroke: Color = types.CLEAR, width: f32 = 1.0) {
+    self.u.paint_path(self.element, points, .{ .start = 0, .count = 0, .closed = true, .fill = fill, .stroke = stroke, .width = width });
+};
+
+// A circle around `center`, filled with `fill`, its edge `width` wide in
+// `stroke` (CLEAR: none).
+Canvas.circle := proc(self: Self, center: [2]f32, radius: f32, fill: Color, stroke: Color = types.CLEAR, width: f32 = 1.0) {
+    r := Rect{ .x = center[0] - radius, .y = center[1] - radius, .w = radius * 2.0, .h = radius * 2.0 };
+    self.u.paint(self.element, .{ .rect = .{ .rect = r, .fill = fill, .radius = radius, .border = width if stroke.a > 0 else 0.0, .border_color = stroke } });
+};
+
+// A rectangle, its corners rounded by `radius`.
+Canvas.rect := proc(self: Self, r: Rect, fill: Color, radius: f32 = 0.0) {
+    self.u.paint(self.element, .{ .rect = .{ .rect = r, .fill = fill, .radius = radius } });
+};
+
+MAX_ARC := 64;
+
+// Part of a circle around `center`, from angle `from` to `to` (radians,
+// clockwise from the right), `width` wide.
+Canvas.arc := proc(self: Self, center: [2]f32, radius: f32, from: f32, to: f32, width: f32, color: Color) {
+    sweep := to - from;
+    turn := sweep if sweep > 0.0 else -sweep;
+    // a segment every 6 degrees or so, more on a big circle
+    n := usize.from(math.ceil(f64.from(turn * (radius / 2.0 if radius > 8.0 else 4.0)))) + 2;
+    if n > MAX_ARC { n = MAX_ARC }
+    points: [MAX_ARC + 1][2]f32 = undefined;
+    for k: in 0..n + 1 {
+        a := f64.from(from + sweep * f32.from(k) / f32.from(n));
+        points[k] = [center[0] + radius * f32.from(math.cos(a)), center[1] + radius * f32.from(math.sin(a))];
+    }
+    self.u.paint_path(self.element, points&[0..n + 1], .{ .start = 0, .count = 0, .stroke = color, .width = width });
+};
+
+// Picture `id`, its part `source` (in its pixels; all of it when empty),
+// in `r`.
+Canvas.image := proc(self: Self, id: ImageId, r: Rect, tint: Color = types.WHITE, source: Rect = .{ }) {
+    s := source;
+    if s.w <= 0.0 or s.h <= 0.0 {
+        size := self.u.image_size(id);
+        s = .{ .w = f32.from(size[0]), .h = f32.from(size[1]) };
+    }
+    self.u.paint(self.element, .{ .image = .{ .rect = r, .image = id, .source = s, .tint = tint } });
+};
+
+// Text whose first line's top left corner is `at`.
+Canvas.text := proc(self: Self, at: [2]f32, f: Format, color: Color, font: types.Font = .regular) {
+    (start:, len:) = self.u.keep_format(f);
+    face := self.u*.fonts&.get(font);
+    self.u.paint(self.element, .{ .text = .{ .x = at[0], .baseline = at[1] + face*.ascent, .start = start, .len = len, .font = font, .color = color } });
+};
+
+// ---------------------------------------------------------------- icons
+
+// An icon, `size` pixels square, in `color` (the text's when CLEAR).
+Ui.icon := proc(this: *mut Self, icon: Icon, size: f32 = 16.0, color: Color = types.CLEAR) {
+    i := this.leaf(this.id_next(), .{ .width = .{ .fixed = size }, .height = .{ .fixed = size } });
+    this.paint_icon(i, icon, [0.0, 0.0], size, this*.theme.text if color.a == 0 else color);
+};
+
+// A button showing an icon; true when clicked (or Enter or Space with the
+// focus). `name` tells it from the others (and isn't shown: a tooltip
+// after it can say it).
+Ui.icon_button := proc(this: *mut Self, name: *str, icon: Icon) -> bool {
+    t := this*.theme;
+    id := this.id_of(name);
+    i := this.leaf(id, .{
+        .width = .{ .fixed = 28.0 },
+        .height = .{ .fixed = 28.0 },
+        .radius = t.radius,
+        .border = 1.0,
+        .border_color = types.CLEAR,
+    });
+    p := this.press(i);
+    focused := this.focusable(i, p);
+    e := this.element(i);
+    if p.held {
+        e*.box.fill = t.button.press;
+    } else if p.hover {
+        e*.box.fill = t.button.hover;
+    }
+    if focused { e*.box.border_color = t.accent }
+    this.paint_icon(i, icon, [6.0, 6.0], 16.0, t.text);
+    return p.clicked or focused and (this*.input&.key(.enter) or this*.input&.key(.space));
+};
+

@@ -97,6 +97,7 @@ Ui.tooltip := proc(this: *mut Self, f: Format) {
         .radius = th.radius,
         .border = 1.0,
         .border_color = th.border,
+        .shadow = th.shadow,
     });
     this.label(f);
     this.close();
@@ -201,16 +202,16 @@ dialog_begin := proc(this: *mut Ui, name: *str, open: *mut bool, title: Format) 
         .radius = th.radius + 2.0,
         .border = 1.0,
         .border_color = th.border,
+        .shadow = th.shadow,
     });
     // the title bar
     _ = this.open(this.id_next(), .{ .width = .grow, .direction = .row, .align_y = .center, .gap = th.spacing });
     this.heading(title);
     this.spacer();
-    x := this.leaf(this.id_next(), .{ .padding = Insets.xy(6.0, 2.0), .radius = 4.0 });
+    x := this.leaf(this.id_next(), .{ .width = .{ .fixed = 24.0 }, .height = .{ .fixed = 24.0 }, .radius = 4.0 });
     p := this.press(x);
     if p.hover { this.element(x)*.box.fill = th.hover }
-    (xs:, xl:) = this.keep_text("×"&);
-    this.set_text(x, xs, xl, .regular, th.text if p.hover else th.text_dim, false);
+    this.paint_icon(x, .close, [6.0, 6.0], 12.0, th.text if p.hover else th.text_dim);
     this.close();
     if p.clicked { d.closed = true }
     return d;
@@ -323,9 +324,8 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
     (ls:, ll:) = this.keep_text(items[current*]* if current* < n else ""&);
     this.set_text(label, ls, ll, .regular, th.text, false);
     this.spacer();
-    arrow := this.leaf(this.id_next(), .{ });
-    (as:, al:) = this.keep_text("▼"&);
-    this.set_text(arrow, as, al, .regular, th.text_dim, false);
+    arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .height = .{ .fixed = 12.0 } });
+    this.paint_icon(arrow, .chevron_down, [0.0, 0.0], 12.0, th.text_dim);
     // the list
     if open {
         w := m.rect.w if m.rect.w > 120.0 else 120.0;
@@ -356,11 +356,8 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
             rp := this.press(r);
             if rp.hover and input*.moved { m.cursor = j }
             if m.cursor == j { this.element(r)*.box.fill = th.selection }
-            mark := this.leaf(this.id_next(), .{ .width = .{ .fixed = 14.0 } });
-            if j == current* {
-                (ms:, ml:) = this.keep_text("✓"&);
-                this.set_text(mark, ms, ml, .regular, th.text, false);
-            }
+            mark := this.leaf(this.id_next(), .{ .width = .{ .fixed = 14.0 }, .height = .{ .fixed = 14.0 } });
+            if j == current* { this.paint_icon(mark, .check, [0.0, 0.0], 14.0, th.text) }
             t := this.leaf(this.id_next(), .{ });
             (ts:, tl:) = this.keep_text(item*);
             this.set_text(t, ts, tl, .regular, th.text, false);
@@ -774,9 +771,8 @@ Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool
     e := this.element(i);
     if p.hover { e*.box.fill = t.hover }
     e*.box.border_color = t.accent if focused else types.CLEAR;
-    arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .align_x = .center });
-    (as:, al:) = this.keep_text("▼"& if m.open else "▶"&);
-    this.set_text(arrow, as, al, .regular, t.text_dim, false);
+    arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .height = .{ .fixed = 12.0 } });
+    this.paint_icon(arrow, .chevron_down if m.open else .chevron_right, [0.0, 0.0], 12.0, t.text_dim);
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .bold, t.text, false);
     this.close();

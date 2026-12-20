@@ -12,6 +12,7 @@ types := import("ui/types.nox");
 tools := import("ui/tools.nox");
 edit := import("ui/edit.nox");
 controls := import("ui/controls.nox");
+paint := import("ui/paint.nox");
 theme := import("ui/theme.nox");
 render_cpu := import("ui/render_cpu.nox");
 font := import("ui/font.nox");
@@ -45,6 +46,19 @@ export {
     Host,
     Field,
     Number,
+    Canvas,
+    Icon,
+    Image,
+    ImageId,
+    Gradient,
+    Shadow,
+    PathCmd,
+    ImageCmd,
+    RectCmd,
+    TextCmd,
+    Fit,
+    CLEAR,
+    WHITE,
     render,
 }
 
@@ -77,4 +91,17 @@ Clipboard := clipboard.Clipboard;
 Host := clipboard.Host;
 Field := edit.Field;
 Number := controls.Number;
+Canvas := paint.Canvas;
+Icon := paint.Icon;
+Image := types.Image;
+ImageId := types.ImageId;
+Gradient := types.Gradient;
+Shadow := types.Shadow;
+PathCmd := types.PathCmd;
+ImageCmd := types.ImageCmd;
+RectCmd := types.RectCmd;
+TextCmd := types.TextCmd;
+Fit := core.Fit;
+CLEAR := types.CLEAR;
+WHITE := types.WHITE;
 render := render_cpu.render;

@@ -39,6 +39,7 @@ Theme := struct {
     field: Color,           // inside text fields, tracks
     danger: Color,
     scrim: Color = .{ .r = 0, .g = 0, .b = 0, .a = 120 },   // over the window, behind a dialog
+    shadow: types.Shadow = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 110 }, .y = 4.0, .blur = 16.0 },  // under pop-ups, dialogs, tips, toasts
     button: ButtonStyle,
     primary: ButtonStyle,   // the button that does the main thing
     radius: f32 = 6.0,
@@ -91,6 +92,7 @@ Theme.light := proc() -> Self {
         .border = rgb(0xd3d7df),
         .field = rgb(0xffffff),
         .danger = rgb(0xd1242f),
+        .shadow = .{ .color = .{ .r = 20, .g = 30, .b = 50, .a = 45 }, .y = 4.0, .blur = 16.0 },
         .button = .{
             .fill = rgb(0xffffff),
             .hover = rgb(0xeef0f4),

@@ -19,6 +19,13 @@ export {
     Cmd,
     RectCmd,
     TextCmd,
+    ImageCmd,
+    PathCmd,
+    Gradient,
+    Shadow,
+    Image,
+    ImageId,
+    WHITE,
     DrawList,
 }
 
@@ -41,6 +48,7 @@ rgba := proc(hex: u32) -> Color {
 };
 
 CLEAR := Color{ .r = 0, .g = 0, .b = 0, .a = 0 };
+WHITE := Color{ .r = 255, .g = 255, .b = 255, .a = 255 };
 
 // The same colour with its opacity multiplied by `k` (0 to 1).
 Color.fade := proc(self: Self, k: f32) -> Self {
@@ -169,6 +177,25 @@ Box := struct {
     clip: bool = false,             // children are cut at the box's edge
     scroll: bool = false,           // children scroll up and down (clips too)
     float: ?Float = null,           // out of the flow, above the rest
+    gradient: ?Gradient = null,     // its fill goes from `fill` to another colour
+    shadow: ?Shadow = null,         // a soft shadow under it
+};
+
+// A fill that goes from the box's `fill` at its top (its left, `across`)
+// to `to` at its bottom (its right).
+Gradient := struct {
+    to: Color,
+    across: bool = false,
+};
+
+// A soft shadow under a box: its shape moved by `x`, `y`, grown by
+// `spread`, blurred over `blur` pixels.
+Shadow := struct {
+    color: Color,
+    x: f32 = 0.0,
+    y: f32 = 2.0,
+    blur: f32 = 8.0,
+    spread: f32 = 0.0,
 };
 
 RectCmd := struct {
@@ -177,6 +204,43 @@ RectCmd := struct {
     radius: f32 = 0.0,
     border: f32 = 0.0,
     border_color: Color = CLEAR,
+    blur: f32 = 0.0,                // its edge fades over this many pixels (a shadow)
+    gradient: ?Gradient = null,
+};
+
+// A picture the Ui holds (`Ui.add_image`): `width` x `height` pixels,
+// premultiplied RGBA, red in the low byte, rows from the top. `version`
+// changes when its pixels do (a renderer that copied them copies again).
+Image := struct {
+    width: u32,
+    height: u32,
+    pixels: *mut []u32,
+    version: u32 = 0,
+};
+
+// Which picture: what `Ui.add_image` returns (0: none).
+ImageId := u32;
+
+// A picture drawn into `rect`: the part `source` of it (in its pixels),
+// its colours multiplied by `tint`, its corners rounded.
+ImageCmd := struct {
+    rect: Rect,
+    image: ImageId,
+    source: Rect,
+    tint: Color = WHITE,
+    radius: f32 = 0.0,
+};
+
+// Lines through the points `start` to `start + count` of the draw list's
+// `points`, `width` wide in `stroke`; when `closed`, back to the first,
+// and the inside filled with `fill` (any shape whose edges don't cross).
+PathCmd := struct {
+    start: u32,
+    count: u32,
+    closed: bool = false,
+    fill: Color = CLEAR,
+    stroke: Color = CLEAR,
+    width: f32 = 1.0,
 };
 
 // One line of text: `start`, `len` are bytes of the draw list's text.
@@ -194,9 +258,16 @@ Cmd := union {
     rect: RectCmd,
     text: TextCmd,
     clip: Rect,             // what follows is cut to this rectangle
+    image: ImageCmd,
+    path: PathCmd,
 };
 
 DrawList := struct {
     cmds: *[]Cmd,
     text: *[]u8,
+    points: *[][2]f32 = mem_empty_points(),     // the paths'
+    images: *[]Image = mem_empty_images(),      // the pictures, image `i` at `i - 1`
 };
+
+mem_empty_points := proc() -> *[][2]f32 { return std.mem.empty([2]f32); };
+mem_empty_images := proc() -> *[]Image { return std.mem.empty(Image); };

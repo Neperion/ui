@@ -5,6 +5,7 @@ using std.prelude;
 types := import("types.nox");
 core := import("core.nox");
 theme_mod := import("theme.nox");
+icons := import("icons.nox");
 
 Ui := core.Ui;
 Box := types.Box;
@@ -252,7 +253,7 @@ Ui.checkbox := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
         .border_color = t.accent if on or focused else t.text_dim if p.hover else t.border,
     });
     if on {
-        this.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -4.0, .py = -4.0, .pw = 8.0, .ph = 8.0, .fill = t.on_accent, .radius = 2.0 });
+        this.paint_icon(mark, .check, [2.0, 2.0], 14.0, t.on_accent);
     }
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .regular, t.text, false);
