@@ -9,6 +9,7 @@ math := std.math;
 unicode := std.unicode;
 types := import("types.nox");
 core := import("core.nox");
+access := import("access.nox");
 widgets := import("widgets.nox");
 tools := import("tools.nox");
 fonts_mod := import("font.nox");
@@ -681,6 +682,7 @@ text_field_of := proc(this: *mut Ui, name: *str, s: *mut String, field: Field) -
     e mut&.fit();
     entered := false;
     if focused { e mut&.own_history() }
+    if this.asked_text(id)? => said: { e mut&.replace(0, s.len(), (*str).from_unchecked(said), 0) }
     if p.hover and this*.input.pressed[0] or p.held {
         x := this*.input.mouse[0] - m.rect.x - pad.left + m.text_scroll;
         e mut&.mouse(p.hover and this*.input.pressed[0], p.held, e mut&.at_x(0, x));
@@ -729,6 +731,7 @@ text_field_of := proc(this: *mut Ui, name: *str, s: *mut String, field: Field) -
     empty := e.disp.elems.len == 0;
     (start:, len:) = this.keep_text(field.hint if empty else e.disp.elems);
     this.set_text(i, start, len, field.font, t.text_dim if empty else t.text, false);
+    describe_field(this, i, name, s, field, m, false);
     el := this.element(i);
     el*.text.dx = m.text_scroll + 0.0001;     // never 0: the text is cut at the field's edge
     if focused {
@@ -806,6 +809,7 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     if !known { this*.changed = true }      // draw again once the size is known
     e mut&.fit();
     if focused { e mut&.own_history() }
+    if this.asked_text(id)? => said: { e mut&.replace(0, s.len(), (*str).from_unchecked(said), 0) }
     if p.hover and this*.input.pressed[0] or p.held {
         y := this*.input.mouse[1] - lm.rect.y - pad.top + lm.scroll;
         n := e mut&.lines().len;
@@ -836,6 +840,7 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     if lm.scroll < 0.0 { lm.scroll = 0.0 }
     this.remember(id, m);
     this.remember(lid, lm);
+    describe_field(this, i, name, s, field, m, true);
     // the lines in view, between two spacers as tall as the lines not shown
     li := this.open(lid, .{ .width = .grow, .height = .grow, .scroll = true, .direction = .column, .padding = pad });
     this.element(li)*.interact = .scroll;
@@ -892,4 +897,17 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     }
     this.close();
     return e.changed;
+};
+
+// Tells screen readers what a text field or text area holds.
+describe_field := proc(this: *mut Ui, i: u32, name: *str, s: *String, field: Field, m: Memory, multi: bool) {
+    if !this*.describing { return }
+    this.describe(i, .{
+        .role = .text_input, .name = name,
+        .value = null if field.password else s*.text,
+        .description = field.hint if field.hint.len > 0 else null,
+        .read_only = field.read_only, .protected = field.password, .multiline = multi,
+        .selection = null if field.password else [u32.truncate(m.anchor), u32.truncate(m.cursor)],
+        .actions = .{ .set_value = !field.read_only },
+    });
 };

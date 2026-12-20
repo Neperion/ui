@@ -9,6 +9,9 @@ std := import("std.nox");
 using std.prelude;
 media := import("media");
 core := import("core.nox");
+builtin := import("builtin");
+page_reader := import("access_web.nox");
+readers := import("access_win.nox" if builtin.target.os == .windows else ("access_atspi.nox" if builtin.target.os == .linux else "access_none.nox"));
 
 Clipboard := core.Clipboard;
 Host := core.Host;
@@ -23,10 +26,22 @@ export {
 // The window's clipboard, pointer and input methods: the pointer takes the
 // shape of what it is over (an I-beam over text), and the input method
 // shows its choices by the caret of the text widget with the keyboard (and
-// is off while none has it).
+// is off while none has it). Screen readers see the Ui through it too
+// (ui/access.nox), where ui has an adapter for the system.
 Ui.use_window := proc(this: *mut Self, win: *mut media.Window) {
     this*.clipboard = Clipboard.window(win);
     this*.host = Host.window(win);
+    if this*.reader == null { this*.reader = readers.attach(this*.a, win) }
+    if this*.follow_look { this.use_look(win.appearance()) }
+};
+
+// In a page: lets the browser's screen readers read the UI, through
+// ui's js/ui-access.js (the page gives the program its imports:
+// `{ ...media.imports(), ...access.imports() }`). Outside a page,
+// `use_window` already does it; here it does nothing.
+Ui.use_page_reader := proc(this: *mut Self, win: *mut media.Window) {
+    if builtin.target.arch != .wasm32 { return }
+    if this*.reader == null { this*.reader = page_reader.attach(this*.a, win) }
 };
 
 Clipboard.window := proc(win: *mut media.Window) -> Clipboard {

@@ -44,7 +44,7 @@ jobs:
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libxcb1-dev libwayland-dev libasound2-dev gcc-mingw-w64-x86-64 clang lld
+          sudo apt-get install -y mesa-vulkan-drivers libxcb1-dev libwayland-dev libasound2-dev gcc-mingw-w64-x86-64 clang lld xvfb dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0
           # compiler-rt for wasm32 of the clang that `clang` runs (the runner's may be newer than Ubuntu's)
           v=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -1)
           sudo apt-get install -y libclang-rt-$v-dev-wasm32
@@ -63,10 +63,16 @@ jobs:
           nox run tests/reach_test.nox
           nox run tests/fonts_test.nox
           nox run tests/rich_test.nox
+          nox run tests/access_test.nox
           nox run tests/draw_test.nox -- /tmp/ui-out
           nox run tests/render_test.nox -- /tmp/ui-out
           nox run tests/render_gpu_test.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
             --cflag -L/tmp/wgpu/lib --cflag -Wl,-rpath,/tmp/wgpu/lib
+      - name: Screen readers on Linux (AT-SPI)
+        working-directory: ui
+        env:
+          PYTHON: /usr/bin/python3
+        run: sh tests/access/atspi.sh /tmp/ui-out
       - name: Build the examples (Windows, page)
         working-directory: ui
         run: |
@@ -76,12 +82,19 @@ jobs:
           nox build examples/controls.nox --target x86_64-windows -o /tmp/controls.exe
           nox build examples/drawing.nox --target x86_64-windows -o /tmp/drawing.exe
           nox build examples/look.nox --target x86_64-windows -o /tmp/look.exe
+          nox build examples/access.nox --target x86_64-windows -o /tmp/access.exe
           nox build --target wasm32-freestanding -O fast examples/page.nox -o /tmp/page.wasm
           nox build --target wasm32-freestanding -O fast examples/page_gpu.nox -o /tmp/page_gpu.wasm --js /tmp/page_gpu.js
           nox build --target wasm32-freestanding -O fast tests/render_gpu_test.nox -o /tmp/render_gpu_test.wasm --js /tmp/render_gpu_test.js
+          nox build --target wasm32-freestanding -O fast examples/access.nox -o /tmp/access.wasm
       - name: The GPU test in Chrome (WebGPU)
         working-directory: ui
         run: |
           (cd /tmp && npm install --no-save --silent playwright-core)
           PLAYWRIGHT=/tmp/node_modules/playwright-core/index.mjs CHROME=$(command -v google-chrome) \
             node tests/page/render_gpu.mjs ../nox/lib/js/nox.js /tmp/render_gpu_test.wasm
+      - name: Screen readers in a page (Chrome's accessibility tree)
+        working-directory: ui
+        run: |
+          PLAYWRIGHT=/tmp/node_modules/playwright-core/index.mjs CHROME=$(command -v google-chrome) \
+            node tests/page/access.mjs ../nox/lib/js/nox.js /tmp/access.wasm

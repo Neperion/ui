@@ -1,0 +1,12 @@
+// Where ui has no screen reader adapter yet: none.
+std := import("std.nox");
+access := import("access.nox");
+media_lib := import("media");
+
+export { attach }
+
+attach := proc(a: std.mem.Allocator, win: *mut media_lib.Window) -> ?access.Reader {
+    _ = a;
+    _ = win;
+    return null;
+};

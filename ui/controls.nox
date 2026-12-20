@@ -10,6 +10,7 @@ builtin := import("builtin");
 fmt := builtin.format;
 types := import("types.nox");
 core := import("core.nox");
+access := import("access.nox");
 widgets := import("widgets.nox");
 tools := import("tools.nox");
 edit := import("edit.nox");
@@ -56,6 +57,10 @@ Ui.tooltip := proc(this: *mut Self, f: Format) {
     id := this.element(target)*.id;
     m := this.recall(id);
     this.remember(id, m);           // (so that its box is noted)
+    if this*.describing and this.about_of(target) != null {
+        (ds:, dl:) = this.keep_format(f);
+        this.description_range(target, ds, dl);
+    }
     tid := core.hash_u64(id, TIP_ID);
     tm := this.recall(tid);
     input := this*.input&;
@@ -100,6 +105,7 @@ Ui.tooltip := proc(this: *mut Self, f: Format) {
         .shadow = th.shadow,
     });
     this.appear(tip, 0.0);
+    this.describe(tip, .{ .role = .tooltip });
     this.label(f);
     this.close();
     this*.disabled = was;
@@ -205,7 +211,7 @@ dialog_begin := proc(this: *mut Ui, name: *str, open: *mut bool, title: Format) 
         .align_y = .center,
     });
     this.appear(scrim, 0.0);       // (the panel in it fades in with it)
-    _ = this.open(this.id_next(), .{
+    panel := this.open(this.id_next(), .{
         .direction = .column,
         .min_width = 300.0,
         .max_width = this*.size[0] - 48.0,
@@ -220,9 +226,14 @@ dialog_begin := proc(this: *mut Ui, name: *str, open: *mut bool, title: Format) 
     // the title bar
     _ = this.open(this.id_next(), .{ .width = .grow, .direction = .row, .align_y = .center, .gap = th.spacing });
     this.heading(title);
+    if this*.describing {
+        this.describe(panel, .{ .role = .dialog, .modal = true });
+        this.labelled_by(panel, this.element(this.top())*.last);
+    }
     this.spacer();
     x := this.leaf(this.id_next(), .{ .width = .{ .fixed = 24.0 }, .height = .{ .fixed = 24.0 }, .radius = 4.0 });
     p := this.press(x);
+    this.describe(x, .{ .role = .button, .name = this*.words.close, .actions = .{ .click = true } });
     if p.hover { this.element(x)*.box.fill = th.hover }
     this.paint_icon(x, .close, [6.0, 6.0], 12.0, th.text if p.hover else th.text_dim);
     this.close();
@@ -298,6 +309,17 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
         open = true;
         m.cursor = current*;
     }
+    if this.asked_for(id, .click) {
+        // a reader opens and closes it
+        if open {
+            this.close_popups(depth);
+            open = false;
+        } else {
+            this.open_popup(depth, id);
+            open = true;
+            m.cursor = current*;
+        }
+    }
     moved := false;             // the list's choice moved by keys
     if focused and n > 0 {
         if !open {
@@ -338,6 +360,8 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
     label := this.leaf(this.id_next(), .{ });
     (ls:, ll:) = this.keep_text(items[current*]* if current* < n else ""&);
     this.set_text(label, ls, ll, .regular, th.text, false);
+    this.describe(i, .{ .role = .combo_box, .name = name, .expanded = open, .actions = .{ .click = true, .expand = !open, .collapse = open } });
+    this.value_range(i, ls, ll);
     this.spacer();
     arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .height = .{ .fixed = 12.0 } });
     this.paint_icon(arrow, .chevron_down, [0.0, 0.0], 12.0, th.text_dim);
@@ -361,8 +385,10 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
         this.remember(sid, sm);
         s := this.open(sid, .{ .width = .grow, .height = .{ .fixed = f32.from(shown) * rh }, .direction = .column, .scroll = true });
         this.element(s)*.interact = .scroll;
+        this.describe(s, .{ .role = .list_box, .name = name });
         for item: in items, j: usize in 0.. {
             r := this.open(core.hash_u64(id, u64.from(j) + 1), tools.menu_row(this));
+            this.describe(r, .{ .role = .list_item, .selected = j == current*, .index = u32.truncate(j + 1), .count = u32.truncate(n), .actions = .{ .click = true } });
             this.element(r)*.box.gap = 6.0;
             this.element(r)*.box.padding = Insets.xy(6.0, 0.0);
             rp := this.press(r);
@@ -463,6 +489,7 @@ Ui.radio := proc(this: *mut Self, f: Format, value: *mut usize, choice: usize) -
         this*.changed = true;
     }
     on := value* == choice;
+    this.describe(row, .{ .role = .radio_button, .toggle = .on if on else .off, .selected = on, .actions = .{ .click = true } });
     (hover:, _) = this.lit(id, p.hover, false);
     accent := ms.on? orelse t.accent;
     mark := this.leaf(this.id_next(), .{
@@ -497,6 +524,7 @@ Ui.toggle := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
     focused := this.focusable(row, p);
     flipped := p.clicked or focused and this.pressed_key(false);
     if flipped { value* = !value* }
+    this.describe(row, .{ .role = .toggle_switch, .toggle = .on if value* else .off, .actions = .{ .click = true } });
     (hover:, _) = this.lit(id, p.hover, false);
     k := this.ease(core.hash_u64(id, 0x746f67), 1.0 if value* else 0.0, TOGGLE_SECONDS);
     accent := ms.on? orelse t.accent;
@@ -613,12 +641,21 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
         if input.key(.page_up) { value* = snap(value* + big, n.step) }
         if input.key(.page_down) { value* = snap(value* - big, n.step) }
     }
+    if this.asked_number(id, value*, n.lo, n.hi, n.step)? => v: { value* = snap(v, n.step) }
     if value* < n.lo { value* = n.lo }
     if value* > n.hi { value* = n.hi }
     this.remember(id, m);
     (s:, l:) = write_number(this, value*, n.digits);
     (_, sl:) = this.keep_text(n.suffix);
     this.set_text(i, s, l + sl, .regular, th.text, false);
+    if this*.describing {
+        this.describe(i, .{
+            .role = .spin_button, .name = name,
+            .number = .{ .value = value*, .min = n.lo, .max = n.hi, .step = n.step },
+            .actions = .{ .set_value = true, .increment = true, .decrement = true },
+        });
+        this.value_range(i, s, l + sl);
+    }
     if focused {
         this.element(i)*.box.border_color = th.accent;
     } else if p.hover or p.held {
@@ -692,6 +729,16 @@ write_number := proc(this: *mut Ui, v: f64, digits: u8) -> (u32, u32) {
 Ui.progress := proc(this: *mut Self, fraction: f32) {
     t := this*.theme;
     i := this.leaf(this.id_next(), .{ .width = .grow, .min_width = 80.0, .height = .{ .fixed = 6.0 }, .radius = 3.0, .fill = t.field, .clip = true });
+    if this*.describing {
+        if fraction >= 0.0 {
+            k := clamp01(fraction);
+            said := access.said_number(f64.from(k) * 100.0, 0);
+            said mut&.append("%"&);
+            this.describe(i, .{ .role = .progress_bar, .number = .{ .value = f64.from(k) }, .value = said&.bytes(), .read_only = true });
+        } else {
+            this.describe(i, .{ .role = .progress_bar, .read_only = true });
+        }
+    }
     if fraction >= 0.0 {
         k := clamp01(fraction);
         if k > 0.0 { this.deco(.{ .element = i, .fw = k, .fh = 1.0, .fill = t.accent, .radius = 3.0 }) }
@@ -707,6 +754,7 @@ Ui.progress := proc(this: *mut Self, fraction: f32) {
 Ui.spinner := proc(this: *mut Self) {
     t := this*.theme;
     i := this.leaf(this.id_next(), .{ .width = .{ .fixed = 18.0 }, .height = .{ .fixed = 18.0 } });
+    this.describe(i, .{ .role = .progress_bar, .read_only = true });
     turn := this*.now / 0.9;
     at := (turn - math.floor(turn)) * 8.0;     // the dot it is at, and how far past it
     for j: in 0..8 {
@@ -735,6 +783,7 @@ Ui.link := proc(this: *mut Self, f: Format) -> bool {
     focused := this.focusable(i, p);
     color := t.accent.mix(t.text, 0.35) if p.hover else t.accent;
     this.set_text(i, start, len, .regular, color, false);
+    this.describe(i, .{ .role = .link, .actions = .{ .click = true } });
     if p.hover or focused {
         under := this*.fonts.regular.ascent + 2.0;
         this.deco(.{ .element = i, .py = under, .fw = 1.0, .ph = 1.0, .fill = color });
@@ -775,6 +824,7 @@ Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool
     }
     m.keep = m.open;            // its children's memory while they hide
     this.remember(id, m);
+    this.describe(i, .{ .role = .button, .expanded = m.open, .actions = .{ .click = true, .expand = !m.open, .collapse = m.open } });
     e := this.element(i);
     if p.hover { e*.box.fill = t.hover }
     e*.box.border_color = t.accent if focused else types.CLEAR;

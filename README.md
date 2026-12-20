@@ -43,6 +43,8 @@ The look comes from a typed theme struct.
 | Rich text: stretches in fonts, sizes and colours of their own, underlined, struck through, highlighted, links that take clicks, wrapped together (`Ui.rich_open`, `Ui.span`, `Ui.rich_close`); faux italics for families without one (`Fonts.slanted`) | works |
 | Markdown (`Ui.markdown`): headings, emphasis, code, code blocks, links (inline, references, `<autolinks>`, bare ones), lists inside lists, tasks, quotes, tables, rules | works |
 | ui's own words (a text field's menu, `Ui.confirm`) from a table the program replaces, in code or from a file (`Words.read`) | works |
+| Screen readers: every widget says its role, name, value and states, and takes what a reader asks (press, toggle, set a value or a text, pick, open, focus); UI Automation on Windows (Narrator, NVDA, JAWS), AT-SPI on Linux (Orca), ARIA in a page | works (Windows: checked with UI Automation's client on a PC; Linux: a real AT-SPI registry and Orca's speech log; page: Chrome's accessibility tree); macOS: once media has a macOS window |
+| The system's look settings: text size, high contrast, less motion (`Ui.use_look`, followed by itself after `use_window`) | works |
 
 Design choices: an immediate API with the layout solved late, a flexbox
 subset, and a typed theme.
@@ -287,6 +289,44 @@ A program without a `media.Window` can give its own `ui.Clipboard`
 into a one-line field turns line breaks and tabs into spaces. In a page,
 `paste` gives the text of the last paste on the canvas (the media library's
 rule), which is there when Ctrl+V arrives.
+
+### Screen readers
+
+`use_window` also puts the UI where the system's screen readers find it:
+UI Automation on Windows (Narrator, NVDA, JAWS, and test tools that drive
+a program by its controls), AT-SPI on Linux (Orca, Accerciser, dogtail).
+Each widget says what it is: a role, a name (a button's text, the label
+before a field), a value, its states (checked, open, selected, disabled),
+its place in a list, a tooltip as its description, a menu item's keys.
+What a reader asks (press this, tick that, set the slider to 0.8, type
+"Ada" in the field, pick the second tab, open the menu, focus the list)
+comes at the next frame as a click or a key would, so the widgets' own
+code needs nothing for it. The tree is only made while a reader listens.
+
+Widgets of a program's own describe themselves the same way:
+
+```nox
+u.describe(i, .{ .role = .button, .name = "Play"&, .actions = .{ .click = true } });   // element i
+if u.asked_for(id, .click) { ... }      // a reader pressed it (`Ui.press` already counts it)
+u.name_window("Notes"&);                // the window's name, as readers say it
+```
+
+`Ui.access_on = true` makes the tree without a reader, and `Ui.access_tree`
+is the last one (`Tree.find_named(.button, "Save"&)`): a test can find a
+widget by its role and name and `Ui.request` what a reader would.
+`NOX_UI_ACCESS=0` keeps the readers out.
+
+In a page, the program calls `u.use_page_reader(win)` and the page gives it
+ui's `js/ui-access.js` (`{ ...media.imports(), ...access.imports() }` with
+`access = new UiAccess(media)`): the tree becomes elements with ARIA roles
+inside the canvas (readers read a canvas's children; they aren't drawn),
+and the canvas, which keeps the keys, names the one with the focus
+(`aria-activedescendant`).
+
+The system's settings follow too: its text size (`Fonts.set_text_scale`),
+high contrast (`Theme.high_contrast()` in place of the program's theme)
+and less motion (`Ui.motion = false`), as `Ui.use_look(look)` sets them,
+from `media.Appearance`; `Ui.follow_look = false` keeps the program's.
 
 ### Drawing on the GPU
 
@@ -583,6 +623,7 @@ against an element's final box: a knob, a cursor).
 - `ui/icons.nox`: the built-in icons, drawn as lines.
 - `ui/rich.nox`: rich text (`Ui.rich_open`, `Ui.span`, `Ui.rich_close`, `Ui.rich`).
 - `ui/markdown.nox`: `Ui.markdown`.
+- `ui/access.nox`: what screen readers are told (`Ui.describe`, `Tree`) and what they ask (`Ui.request`); `ui/access_win.nox` (UI Automation), `ui/access_atspi.nox` (AT-SPI, over the media library's D-Bus client), `ui/access_web.nox` with `js/ui-access.js` (a page's ARIA), `ui/access_none.nox`.
 - `ui/controls.nox`: tooltips, dialogs, message boxes, dropdowns, radio buttons, toggles, number fields, progress bars, spinners, links, sections.
 - `ui/theme.nox`: `Theme`, the widget styles, the dark and light themes, theme files; `Words`.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
@@ -598,6 +639,7 @@ against an element's final box: a knob, a cursor).
 - `examples/drawing_demo.nox`, `examples/drawing.nox`: pictures, icons, a canvas, shadows and gradients, in a window.
 - `examples/look_demo.nox`, `examples/look.nox`: a grid, a wrapping row, boxes that keep their shape, a table that scrolls both ways, themes and a theme file to edit, in a window.
 - `examples/rich_demo.nox`, `examples/rich.nox`: markdown, a rich paragraph, ui's words in English or French, in a window.
+- `examples/access_demo.nox`, `examples/access.nox`: a widget of each kind, and a line that says what was done to them, for trying a screen reader (in a window or a page).
 - `examples/pages.nox`: the seven demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 - `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari, and the variable Noto Sans the Text tab's sliders move (made by `tools/make_page_fonts.py`; OFL).
 
@@ -614,6 +656,7 @@ nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toast
 nox run tests/reach_test.nox      # the arrows, a gamepad (made-up events), menus' keys and shortcuts
 nox run tests/look_test.nox       # grids, wrapping, aspect, scrolling both ways, motion with a made-up clock, theme files
 nox run tests/rich_test.nox       # rich text, markdown, links clicked, ui's words in a field's menu and a confirmation
+nox run tests/access_test.nox     # what screen readers are told and what they ask, the system's text size, contrast and motion
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
 nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (gpu next to it too)
@@ -621,12 +664,18 @@ nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the
 
 In a page: `nox build --target wasm32-freestanding -O fast examples/page.nox -o examples/web/page.wasm` and
 `nox build --target wasm32-freestanding -O fast examples/page_gpu.nox -o examples/web/page_gpu.wasm --js examples/web/page_gpu.js`,
-then serve `examples/web/` with the media library's `js/media.js` and `js/media-sound.js`, gpu's `js/gpu.js` and the compiler's `lib/js/nox.js` beside it.
+then serve `examples/web/` with the media library's `js/media.js` and `js/media-sound.js`, gpu's `js/gpu.js`, ui's `js/ui-access.js` and the compiler's `lib/js/nox.js` beside it.
 
 `tests/render_gpu_test.nox` runs in a browser too (WebGPU against the
 processor, without the TrueType fonts): build it for `wasm32-freestanding`
 with `--js` and run it in headless Chrome with `tests/page/render_gpu.mjs`
 (Playwright).
+
+Screen readers on Linux: `sh tests/access/atspi.sh` builds `examples/access.nox`, starts a display,
+an accessibility bus and its registry, and drives the program through AT-SPI as Orca would
+(`tests/access/atspi_check.py`; needs xvfb, dbus-x11, at-spi2-core and python3-gi with gir1.2-atspi-2.0).
+In a page: build `examples/access.nox` for `wasm32-freestanding` and run `tests/page/access.mjs`
+(Chrome's accessibility tree, through Playwright).
 
 WGPU_FLAGS are wgpu-native's, as in gpu's README. Without a GPU, Mesa's
 lavapipe (`VK_ICD_FILENAMES=.../lvp_icd.json`) runs them on the processor.

@@ -11,6 +11,7 @@ math := std.math;
 types := import("types.nox");
 fonts_mod := import("font.nox");
 theme_mod := import("theme.nox");
+access := import("access.nox");
 media := import("media/platform/types.nox");
 media_lib := import("media");
 
@@ -155,6 +156,8 @@ Element := struct {
     popup: u64 = 0,             // the pop-up it is in (0: none)
     cursor: media.Cursor = .arrow,  // the pointer's shape over it (when it takes clicks)
     dim: bool = false,          // disabled (`Ui.enabled`): drawn faded, takes no input
+    takes_focus: bool = false,  // focusable (`Ui.focusable`)
+    info: u32 = NONE,           // what it is, for screen readers (`Ui.describe`): Ui.infos's
     // the layout's results
     min_w: f32 = 0.0,
     min_h: f32 = 0.0,
@@ -398,6 +401,23 @@ Ui := struct {
     alt_alone: bool = false,            // Alt is down and nothing else happened since
     tabs_claimed: bool = false,         // a `tabs` took this frame's tab_step
     menus: Menu = .{ },                 // the menus' keyboard
+    // accessibility (ui/access.nox)
+    reader: ?access.Reader = null,      // the platform's adapter (`Ui.use_window` sets one)
+    access_on: bool = false,            // build the tree each frame even with no reader (tests)
+    describing: bool = false,           // a tree is built this frame: widgets describe themselves
+    infos: List(access.Info) = .{ },    // the elements' descriptions
+    access_tree: access.Tree = .{ },    // the last frame's (when built)
+    window_name: List(u8) = .{ },       // the window's name (`Ui.name_window`)
+    requests: List(access.Asked) = .{ },    // a reader's, for the next frame
+    request_text: List(u8) = .{ },
+    asked: List(access.Asked) = .{ },   // this frame's
+    asked_bytes: List(u8) = .{ },
+    tree_level: u16 = 0,                // trees (`Ui.tree`) around what is being described
+    // the system's look (`follow_look`)
+    follow_look: bool = true,           // `.appearance` events change the text size, the motion and the contrast
+    look: media.Appearance = .{ },      // the last one followed
+    own_theme: ?Theme = null,           // the program's theme, while high contrast stands in for it
+    window_active: bool = true,         // the window has the keyboard (its `.focus` events)
 };
 
 PAD_DELAY: f64 = 0.4;       // a held D-pad or stick repeats after this
@@ -521,6 +541,15 @@ Ui.drop := proc(this: *mut Self) {
     for s: in this*.history.redo.elems { s*.text mut&.drop(a) }
     this*.history.undo mut&.drop(a);
     this*.history.redo mut&.drop(a);
+    if this*.reader? => r: { r.drop*(r.ctx) }
+    this*.reader = null;
+    this*.infos mut&.drop(a);
+    this*.access_tree mut&.drop(a);
+    this*.window_name mut&.drop(a);
+    this*.requests mut&.drop(a);
+    this*.request_text mut&.drop(a);
+    this*.asked mut&.drop(a);
+    this*.asked_bytes mut&.drop(a);
     this*.fonts mut&.drop();
 };
 
@@ -622,6 +651,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.cmds mut&.clear();
     this*.focusables mut&.clear();
     this*.focus_elems mut&.clear();
+    this*.infos mut&.clear();
+    this.take_requests();               // (a reader that asks now makes this frame's tree)
+    this*.describing = this.wants_tree();
     this*.arrows_kept = [false, false];
     this*.tabs_claimed = false;
     this*.focus_seen = false;
@@ -752,7 +784,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
             }
             .focus => on: do {
                 if !on { input*.down = [false, false, false] }
+                this*.window_active = on;
             }
+            .appearance => look: do { if this*.follow_look { this.use_look(look) } }
             .scale => v: do {
                 if v > 0.0 { k = v }
                 this*.scale = k;
@@ -868,6 +902,10 @@ Ui.end := proc(this: *mut Self) -> DrawList {
     // section's content, cut to nothing, tells its height so)
     for e: in this*.elements.elems {
         if this*.memory&.get_ptr(e*.id)? => m: { m*.rect = rect_of(e) }
+    }
+    if this*.describing {
+        access.build(this);
+        if this*.reader? => r: { r.update*(r.ctx, this*.access_tree&) }
     }
     this.draw();
     // where text is typed, for input methods: the caret, in device pixels
@@ -1201,6 +1239,7 @@ show_toasts := proc(this: *mut Ui) {
         });
         e := this.element(i);
         e*.interact = .click;
+        this.describe(i, .{ .role = .status });
         if this*.hovered == t*.id and this*.input.pressed[0] and left > TOAST_FADE {
             t*.until = now + TOAST_FADE;     // clicked: it goes
             this*.changed = true;
@@ -1278,7 +1317,26 @@ end_popups := proc(this: *mut Ui) {
 // Ui wants another frame (it holds events for it, a tooltip is due): when
 // false, a program that only redraws on input can wait for the next event.
 Ui.busy := proc(this: *Self) -> bool {
-    return this*.changed or this*.active != 0 or this*.queue.elems.len > 0 or this*.wake_at > 0.0 and this*.clock*() >= this*.wake_at;
+    return this*.changed or this*.active != 0 or this*.queue.elems.len > 0 or this*.requests.elems.len > 0 or this*.wake_at > 0.0 and this*.clock*() >= this*.wake_at;
+};
+
+// Follows the system's accessibility settings in `look` (`.appearance`
+// events do, while `follow_look`; `Ui.use_window` reads them at the
+// start): the text size, less motion, and high contrast (the theme is
+// `Theme.high_contrast` while it stands; the program's comes back after).
+Ui.use_look := proc(this: *mut Self, look: media.Appearance) {
+    was := this*.look;
+    this*.look = look;
+    if look.text_scale != was.text_scale and look.text_scale > 0.0 { this*.fonts mut&.set_text_scale(look.text_scale) }
+    if look.reduce_motion != was.reduce_motion { this*.motion = !look.reduce_motion }
+    if look.high_contrast and this*.own_theme == null {
+        this*.own_theme = this*.theme;
+        this*.theme = theme_mod.Theme.high_contrast();
+    } else if !look.high_contrast {
+        if this*.own_theme? => t: { this*.theme = t }
+        this*.own_theme = null;
+    }
+    this*.changed = true;
 };
 
 // Asks for a frame at time `at` (Ui.now's clock), when nothing else happens

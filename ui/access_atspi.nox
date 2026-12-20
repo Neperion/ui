@@ -1,0 +1,1708 @@
+// Linux: the accessibility tree through AT-SPI, for Orca and the other
+// screen readers (and for tools that drive a program by its controls:
+// Accerciser, dogtail, pyatspi scripts).
+//
+// AT-SPI is D-Bus: the accessibility bus (its address from the session
+// bus's org.a11y.Bus, or AT_SPI_BUS_ADDRESS) carries readers' calls to
+// the program's objects and the program's events to the readers. The
+// program says it is there with the registry's Socket.Embed; its root
+// object, the application, has the window as its one child, and every
+// node of the Ui's tree is an object at /org/a11y/atspi/accessible/<id>
+// (the id in hex, so it stays from frame to frame).
+//
+// Calls are read at each frame's start (`take`; media wakes a waiting
+// window when the bus has something) and answered from the last frame's
+// tree. A call that comes while no tree is being made waits for the end
+// of that frame, which makes one. What a reader asks for (DoAction,
+// GrabFocus, a value, a text) is a request for the next frame. Events
+// (focus, names, states, values, text, children, notices) are only sent
+// while some reader listens for them, as the registry tells.
+//
+// Interfaces: Accessible, Application, Component, Action, Value, Text,
+// EditableText and Selection. No cache (GetItems): readers ask.
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+access := import("access.nox");
+media_lib := import("media");
+dbus := import("media/platform/dbus.nox");
+clock := import("media/platform/clock.nox");
+
+export {
+    attach,
+}
+
+Ui := core.Ui;
+Tree := access.Tree;
+Node := access.Node;
+Role := access.Role;
+Rect := types.Rect;
+Allocator := std.mem.Allocator;
+NO_NODE := access.NO_NODE;
+Writer := dbus.Writer;
+Reader := dbus.Reader;
+Message := dbus.Message;
+
+ROOT_PATH := "/org/a11y/atspi/accessible/root"&;
+NODE_PATH := "/org/a11y/atspi/accessible/"&;
+NULL_PATH := "/org/a11y/atspi/null"&;
+CACHE_PATH := "/org/a11y/atspi/cache"&;
+REGISTRY := "org.a11y.atspi.Registry"&;
+PROPERTIES := "org.freedesktop.DBus.Properties"&;
+I_ACCESSIBLE := "org.a11y.atspi.Accessible"&;
+I_APPLICATION := "org.a11y.atspi.Application"&;
+I_COMPONENT := "org.a11y.atspi.Component"&;
+I_ACTION := "org.a11y.atspi.Action"&;
+I_VALUE := "org.a11y.atspi.Value"&;
+I_TEXT := "org.a11y.atspi.Text"&;
+I_EDITABLE := "org.a11y.atspi.EditableText"&;
+I_SELECTION := "org.a11y.atspi.Selection"&;
+E_OBJECT := "org.a11y.atspi.Event.Object"&;
+E_WINDOW := "org.a11y.atspi.Event.Window"&;
+E_FOCUS := "org.a11y.atspi.Event.Focus"&;
+UNKNOWN_METHOD := "org.freedesktop.DBus.Error.UnknownMethod"&;
+UNKNOWN_OBJECT := "org.freedesktop.DBus.Error.UnknownObject"&;
+
+MAX_HELD: usize = 64;           // calls kept for the end of a frame, at most
+
+// AT-SPI's states (bits of two u32s)
+S_ACTIVE: u32 = 1;
+S_CHECKED: u32 = 4;
+S_COLLAPSED: u32 = 5;
+S_EDITABLE: u32 = 7;
+S_ENABLED: u32 = 8;
+S_EXPANDABLE: u32 = 9;
+S_EXPANDED: u32 = 10;
+S_FOCUSABLE: u32 = 11;
+S_FOCUSED: u32 = 12;
+S_MODAL: u32 = 16;
+S_MULTI_LINE: u32 = 17;
+S_PRESSED: u32 = 20;
+S_RESIZABLE: u32 = 21;
+S_SELECTABLE: u32 = 22;
+S_SELECTED: u32 = 23;
+S_SENSITIVE: u32 = 24;
+S_SHOWING: u32 = 25;
+S_SINGLE_LINE: u32 = 26;
+S_VISIBLE: u32 = 30;
+S_INDETERMINATE: u32 = 32;
+S_SELECTABLE_TEXT: u32 = 38;
+S_CHECKABLE: u32 = 41;
+S_HAS_POPUP: u32 = 42;
+S_READ_ONLY: u32 = 43;
+
+// what a path names
+GONE: u8 = 0;
+APP: u8 = 1;
+NODE: u8 = 2;
+CACHE: u8 = 3;
+
+Target := struct {
+    kind: u8,
+    i: u32 = 0,         // the node (NODE)
+};
+
+// ---------------------------------------------------------------- the adapter
+
+Adapter := struct {
+    a: Allocator,
+    window: *mut media_lib.Window,
+    bus: dbus.Bus,
+    desktop_name: [64]u8 = undefined,   // the registry's desktop, the application's parent
+    desktop_name_len: usize = 0,
+    desktop_path: [128]u8 = undefined,
+    desktop_path_len: usize = 0,
+    app_id: i32 = 0,                    // the registry gives it
+    listeners: i32 = 0,                 // events readers listen for
+    asked_at: f64 = -100.0,             // when a reader last called (seconds)
+    tree: Tree = .{ },                  // the last frame's, as calls are answered
+    before: Tree = .{ },                // the one before (what changed is told)
+    told: bool = false,                 // `tree` holds one
+    held: List(Message) = .{ },         // calls that wait for the frame's tree
+    queue: List(access.Asked) = .{ },
+    texts: List(u8) = .{ },
+    screen_at: [2]i32 = [0, 0],         // the drawable area on the screen
+    origin_frame: u64 = 0xffff_ffff_ffff_ffff,
+};
+
+// Attaches screen readers to window `win`, through AT-SPI; null when
+// there is no accessibility bus.
+attach := proc(a: Allocator, win: *mut media_lib.Window) -> ?access.Reader {
+    if std.os.getenv("NOX_UI_ACCESS"&)? => v: {
+        if v.eq("0"&) { return null }       // turned off
+    }
+    address := find_bus(a)? orelse return null;
+    bus := dbus.Bus.connect(address);
+    a.free(address);
+    connected := bus? orelse return null;
+    ad := a.create(Adapter).ok orelse panic("ui: out of memory");
+    ad* = .{ .a = a, .window = win, .bus = connected };
+    // the registry's news: readers starting and stopping to listen
+    ad.add_match("type='signal',interface='org.a11y.atspi.Registry',sender='org.a11y.atspi.Registry'"&);
+    // here we are: the registry puts the application on the desktop
+    body := Writer{ };
+    defer body mut&.drop();
+    body mut&.align(8);
+    body mut&.text(ad*.bus&.unique_name());
+    body mut&.text(ROOT_PATH);
+    embedded := false;
+    if ad*.bus mut&.call_wait(REGISTRY, ROOT_PATH, "org.a11y.atspi.Socket"&, "Embed"&, "(so)"&, body.bytes.elems, 2000)? => m: {
+        r := m&.reader();
+        r mut&.align(8);
+        name := r mut&.text();
+        path := r mut&.text();
+        if r.ok and name.len <= ad*.desktop_name.len and path.len <= ad*.desktop_path.len {
+            std.mem.copy(ad*.desktop_name mut&[0..name.len], name);
+            ad*.desktop_name_len = name.len;
+            std.mem.copy(ad*.desktop_path mut&[0..path.len], path);
+            ad*.desktop_path_len = path.len;
+            embedded = true;
+        }
+        copy := m;
+        copy mut&.free();
+    }
+    if !embedded {
+        ad*.bus mut&.close();
+        a.destroy(ad);
+        return null;
+    }
+    // what readers listen for already
+    if ad*.bus mut&.call_wait(REGISTRY, "/org/a11y/atspi/registry"&, REGISTRY, "GetRegisteredEvents"&, ""&, ""&, 1000)? => m: {
+        r := m&.reader();
+        with_properties := m.signature.eq("a(ssas)"&);
+        length := usize.from(r mut&.u32());
+        r mut&.align(8);
+        end := r.at + length;
+        while r.at < end and r.ok {
+            r mut&.align(8);
+            _ = r mut&.text();
+            _ = r mut&.text();
+            if with_properties { r mut&.skip("as"&) }
+            if r.ok { ad*.listeners += 1 }
+        }
+        copy := m;
+        copy mut&.free();
+    }
+    _ = win.watch_fd(i32.from(ad*.bus.fd), true);
+    return .{
+        .ctx = usize.from(ad),
+        .listening = listening&,
+        .update = update&,
+        .take = take&,
+        .drop = drop&,
+    };
+};
+
+// The accessibility bus's address (allocated): AT_SPI_BUS_ADDRESS, else
+// what the session bus's org.a11y.Bus says (starting it if need be).
+find_bus := proc(a: Allocator) -> ?*mut []u8 {
+    if std.os.getenv("AT_SPI_BUS_ADDRESS"&)? => given: { return copy_bytes(a, given) }
+    session: ?dbus.Bus = null;
+    if std.os.getenv("DBUS_SESSION_BUS_ADDRESS"&)? => address: {
+        session = dbus.Bus.connect(address);
+    } else if std.os.getenv("XDG_RUNTIME_DIR"&)? => dir: {
+        address := f"unix:path={dir#s}/bus".allocate(a).ok orelse return null;
+        session = dbus.Bus.connect(address);
+        a.free(address);
+    }
+    bus := session? orelse return null;
+    defer bus mut&.close();
+    m := bus mut&.call_wait("org.a11y.Bus"&, "/org/a11y/bus"&, "org.a11y.Bus"&, "GetAddress"&, ""&, ""&, 2000)? orelse return null;
+    defer m mut&.free();
+    r := m&.reader();
+    address := r mut&.text();
+    if !r.ok or address.len == 0 { return null }
+    return copy_bytes(a, address);
+};
+
+copy_bytes := proc(a: Allocator, from: *[]u8) -> ?*mut []u8 {
+    out := a.alloc(u8, from.len).ok orelse return null;
+    std.mem.copy(out, from);
+    return out;
+};
+
+Adapter.add_match := proc(this: *mut Self, rule: *[]u8) {
+    w := Writer{ };
+    defer w mut&.drop();
+    w mut&.text(rule);
+    _ = this*.bus mut&.call("org.freedesktop.DBus"&, "/org/freedesktop/DBus"&, "org.freedesktop.DBus"&, "AddMatch"&, "s"&, w.bytes.elems);
+};
+
+listening := proc(ctx: usize) -> bool {
+    ad := (*mut Adapter).from(ctx);
+    if ad*.bus.fd < 0 { return false }
+    return ad*.listeners > 0 or clock.seconds() - ad*.asked_at < 10.0;
+};
+
+take := proc(ctx: usize, u: *mut Ui) {
+    ad := (*mut Adapter).from(ctx);
+    // the tree calls are answered from: the last frame's (else they wait for this one's)
+    fresh := ad*.told and ad*.tree.frame + 1 == u*.frame;
+    while ad*.bus.fd >= 0 {
+        got := ad*.bus mut&.next();
+        m := got? orelse break;
+        if m.kind == dbus.CALL {
+            ad*.asked_at = clock.seconds();
+            if fresh or ad*.held.elems.len >= MAX_HELD {
+                ad.answer(m&);
+                m mut&.free();
+            } else {
+                oom(ad*.held mut&.append(ad*.a, m));
+            }
+        } else {
+            if m.kind == dbus.SIGNAL { ad.heard(m&) }
+            m mut&.free();
+        }
+    }
+    for q: in ad*.queue.elems {
+        r := q*.request;
+        if q*.has_text { r.text = ad*.texts.elems[usize.from(q*.text[0])..usize.from(q*.text[0] + q*.text[1])] }
+        u.request(r);
+    }
+    ad*.queue mut&.clear();
+    ad*.texts mut&.clear();
+};
+
+drop := proc(ctx: usize) {
+    ad := (*mut Adapter).from(ctx);
+    if ad*.bus.fd >= 0 { _ = ad*.window.watch_fd(i32.from(ad*.bus.fd), false) }
+    ad*.bus mut&.close();
+    for m: in ad*.held.elems { m.free() }
+    ad*.held mut&.drop(ad*.a);
+    ad*.tree mut&.drop(ad*.a);
+    ad*.before mut&.drop(ad*.a);
+    ad*.queue mut&.drop(ad*.a);
+    ad*.texts mut&.drop(ad*.a);
+    ad*.a.destroy(ad);
+};
+
+// A signal from the registry: readers listening for more or fewer events.
+Adapter.heard := proc(this: *mut Self, m: *Message) {
+    if !m*.interface.eq(REGISTRY) { return }
+    if m*.member.eq("EventListenerRegistered"&) { this*.listeners += 1 }
+    if m*.member.eq("EventListenerDeregistered"&) and this*.listeners > 0 { this*.listeners -= 1 }
+};
+
+// A request for the next frame; the window is woken for it.
+Adapter.ask := proc(this: *mut Self, r: access.Request) {
+    q := access.Asked{ .request = r };
+    q.request.text = null;
+    if r.text? => t: {
+        q.text = [u32.truncate(this*.texts.elems.len), u32.truncate(t.len)];
+        q.has_text = true;
+        oom(this*.texts mut&.extend(this*.a, t));
+    }
+    oom(this*.queue mut&.append(this*.a, q));
+    this*.window.wake();
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+// ---------------------------------------------------------------- paths
+
+// What `path` names in the last frame's tree.
+Adapter.target := proc(this: *Self, path: *[]u8) -> Target {
+    if path.eq(ROOT_PATH) { return .{ .kind = APP } }
+    if path.eq(CACHE_PATH) { return .{ .kind = CACHE } }
+    if !path.starts_with(NODE_PATH) or path.len == NODE_PATH.len { return .{ .kind = GONE } }
+    id: u64 = 0;
+    for ch: in path[NODE_PATH.len..] {
+        d := hex_digit(ch*)? orelse return .{ .kind = GONE };
+        id = id << 4 | u64.from(d);
+    }
+    if this*.tree&.find(id)? => i: { return .{ .kind = NODE, .i = i } }
+    return .{ .kind = GONE };
+};
+
+hex_digit := proc(ch: u8) -> ?u8 {
+    if ch >= '0' and ch <= '9' { return ch - '0' }
+    if ch >= 'a' and ch <= 'f' { return ch - 'a' + 10 }
+    return null;
+};
+
+// Node `i`'s path (NO_NODE: the application's) in `out`; its length.
+Adapter.path_of := proc(this: *Self, i: u32, out: *mut [64]u8) -> usize {
+    if i == NO_NODE {
+        std.mem.copy(out[0..ROOT_PATH.len], ROOT_PATH);
+        return ROOT_PATH.len;
+    }
+    std.mem.copy(out[0..NODE_PATH.len], NODE_PATH);
+    n := NODE_PATH.len;
+    id := this*.tree&.node(i)*.id;
+    digits := "0123456789abcdef"&;
+    for k: in 0..16 {
+        out[n + k]* = digits[usize.from(id >> u64.from(60 - 4 * k) & 15)]*;
+    }
+    return n + 16;
+};
+
+// A reference, (so): our name and node `i`'s path.
+Adapter.put_ref := proc(this: *Self, w: *mut Writer, i: u32) {
+    path: [64]u8 = undefined;
+    n := this.path_of(i, path mut&);
+    w.align(8);
+    w.text(this*.bus&.unique_name());
+    w.text(path&[0..n]);
+};
+
+put_null_ref := proc(w: *mut Writer) {
+    w.align(8);
+    w.text(""&);
+    w.text(NULL_PATH);
+};
+
+Adapter.put_desktop := proc(this: *Self, w: *mut Writer) {
+    w.align(8);
+    w.text(this*.desktop_name&[0..this*.desktop_name_len]);
+    w.text(this*.desktop_path&[0..this*.desktop_path_len]);
+};
+
+// ---------------------------------------------------------------- calls
+
+// Answers a reader's call.
+Adapter.answer := proc(this: *mut Self, m: *Message) {
+    t := this.target(m*.path);
+    iface := m*.interface;
+    member := m*.member;
+    if iface.eq("org.freedesktop.DBus.Peer"&) {
+        _ = this*.bus mut&.reply(m, ""&, ""&);
+        return;
+    }
+    if t.kind == GONE {
+        _ = this*.bus mut&.reply_error(m, UNKNOWN_OBJECT, "no such object"&);
+        return;
+    }
+    w := Writer{ };
+    defer w mut&.drop();
+    r := m.reader();
+    sig: ?*[]u8 = null;
+    if t.kind == CACHE {
+        // no cache: readers ask for what they want
+        if member.eq("GetItems"&) {
+            start := dbus.begin_array(w mut&, 8);
+            dbus.end_array(w mut&, start);
+            sig = "a((so)(so)(so)iiassusau)"&;
+        }
+    } else if iface.eq(PROPERTIES) {
+        sig = this.properties(w mut&, r mut&, t, member);
+    } else if t.kind == APP {
+        sig = this.app_call(w mut&, r mut&, iface, member);
+    } else if iface.eq(I_ACCESSIBLE) or iface.len == 0 and accessible_member(member) {
+        sig = this.accessible_call(w mut&, r mut&, t.i, member);
+    } else if iface.eq(I_COMPONENT) {
+        sig = this.component_call(w mut&, r mut&, t.i, member);
+    } else if iface.eq(I_ACTION) {
+        sig = this.action_call(w mut&, r mut&, t.i, member);
+    } else if iface.eq(I_TEXT) {
+        sig = this.text_call(w mut&, r mut&, t.i, member);
+    } else if iface.eq(I_EDITABLE) {
+        sig = this.editable_call(w mut&, r mut&, t.i, member);
+    } else if iface.eq(I_SELECTION) {
+        sig = this.selection_call(w mut&, r mut&, t.i, member);
+    }
+    if sig? => s: {
+        _ = this*.bus mut&.reply(m, s, w.bytes.elems);
+    } else {
+        _ = this*.bus mut&.reply_error(m, UNKNOWN_METHOD, member);
+    }
+};
+
+accessible_member := proc(member: *[]u8) -> bool {
+    return member.starts_with("Get"&);
+};
+
+// org.freedesktop.DBus.Properties: Get, GetAll and Set.
+Adapter.properties := proc(this: *mut Self, w: *mut Writer, r: *mut Reader, t: Target, member: *[]u8) -> ?*[]u8 {
+    iface := r.text();
+    if member.eq("Get"&) {
+        name := r.text();
+        if !this.property(w, t, iface, name) { return null }
+        return "v"&;
+    }
+    if member.eq("GetAll"&) {
+        start := dbus.begin_array(w, 8);
+        for name: in property_names(iface) {
+            mark := w*.bytes.elems.len;
+            w.align(8);
+            w.text(name*);
+            if !this.property(w, t, iface, name*) { w*.bytes.elems = w*.bytes.elems[0..mark] }
+        }
+        dbus.end_array(w, start);
+        return "a{sv}"&;
+    }
+    if member.eq("Set"&) {
+        name := r.text();
+        kind := r.signature();
+        if t.kind == APP and iface.eq(I_APPLICATION) and name.eq("Id"&) and kind.eq("i"&) {
+            this*.app_id = r.i32();
+            return ""&;
+        }
+        if t.kind == NODE and iface.eq(I_VALUE) and name.eq("CurrentValue"&) and kind.eq("d"&) {
+            v := r.f64();
+            n := this*.tree&.node(t.i);
+            if n*.number != null and n*.actions.set_value {
+                this.ask(.{ .id = n*.id, .action = .set_value, .number = v });
+                return ""&;
+            }
+        }
+        return null;
+    }
+    return null;
+};
+
+property_names := proc(iface: *[]u8) -> *[]*[]u8 {
+    if iface.eq(I_ACCESSIBLE) { return ACCESSIBLE_PROPERTIES&[0..] }
+    if iface.eq(I_APPLICATION) { return APPLICATION_PROPERTIES&[0..] }
+    if iface.eq(I_ACTION) { return ACTION_PROPERTIES&[0..] }
+    if iface.eq(I_VALUE) { return VALUE_PROPERTIES&[0..] }
+    if iface.eq(I_TEXT) { return TEXT_PROPERTIES&[0..] }
+    if iface.eq(I_SELECTION) { return SELECTION_PROPERTIES&[0..] }
+    return NO_PROPERTIES&[0..];
+};
+
+ACCESSIBLE_PROPERTIES := ["Name"&, "Description"&, "Parent"&, "ChildCount"&, "Locale"&, "AccessibleId"&, "HelpText"&];
+APPLICATION_PROPERTIES := ["ToolkitName"&, "Version"&, "ToolkitVersion"&, "AtspiVersion"&, "InterfaceVersion"&, "Id"&];
+ACTION_PROPERTIES := ["NActions"&];
+VALUE_PROPERTIES := ["MinimumValue"&, "MaximumValue"&, "MinimumIncrement"&, "CurrentValue"&, "Text"&];
+TEXT_PROPERTIES := ["CharacterCount"&, "CaretOffset"&];
+SELECTION_PROPERTIES := ["NSelectedChildren"&];
+NO_PROPERTIES := ["version"&];
+
+// One property, as a variant; false: there is no such one.
+Adapter.property := proc(this: *mut Self, w: *mut Writer, t: Target, iface: *[]u8, name: *[]u8) -> bool {
+    tree := this*.tree&;
+    if name.eq("version"&) {
+        variant_u32(w, 1);
+        return true;
+    }
+    if t.kind == APP {
+        if iface.eq(I_ACCESSIBLE) {
+            if name.eq("Name"&) {
+                variant_text(w, tree.name(0) if tree.len() > 0 else ""&);
+            } else if name.eq("Parent"&) {
+                w.signature("(so)"&);
+                this.put_desktop(w);
+            } else if name.eq("ChildCount"&) {
+                variant_i32(w, 1 if tree.len() > 0 else 0);
+            } else if name.eq("Description"&) or name.eq("Locale"&) or name.eq("AccessibleId"&) or name.eq("HelpText"&) {
+                variant_text(w, ""&);
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if iface.eq(I_APPLICATION) {
+            if name.eq("ToolkitName"&) {
+                variant_text(w, "ui"&);
+            } else if name.eq("Version"&) or name.eq("ToolkitVersion"&) {
+                variant_text(w, "0.1"&);
+            } else if name.eq("AtspiVersion"&) {
+                variant_text(w, "2.1"&);
+            } else if name.eq("InterfaceVersion"&) {
+                variant_u32(w, 1);
+            } else if name.eq("Id"&) {
+                variant_i32(w, this*.app_id);
+            } else {
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+    i := t.i;
+    n := tree.node(i);
+    if iface.eq(I_ACCESSIBLE) {
+        if name.eq("Name"&) {
+            variant_text(w, tree.name(i));
+        } else if name.eq("Description"&) or name.eq("HelpText"&) {
+            variant_text(w, tree.description(i));
+        } else if name.eq("Parent"&) {
+            w.signature("(so)"&);
+            this.put_ref(w, n*.parent);         // node 0's: the application
+        } else if name.eq("ChildCount"&) {
+            variant_i32(w, i32.from(n*.nkids));
+        } else if name.eq("Locale"&) or name.eq("AccessibleId"&) {
+            variant_text(w, ""&);
+        } else {
+            return false;
+        }
+        return true;
+    }
+    if iface.eq(I_ACTION) and name.eq("NActions"&) {
+        list := actions_of(n);
+        variant_i32(w, i32.from(list.count));
+        return true;
+    }
+    if iface.eq(I_VALUE) {
+        v := n*.number? orelse access.Range{ .value = 0.0 };
+        if name.eq("MinimumValue"&) {
+            variant_f64(w, v.min);
+        } else if name.eq("MaximumValue"&) {
+            variant_f64(w, v.max);
+        } else if name.eq("MinimumIncrement"&) {
+            variant_f64(w, v.step);
+        } else if name.eq("CurrentValue"&) {
+            variant_f64(w, v.value);
+        } else if name.eq("Text"&) {
+            variant_text(w, tree.value(i)? orelse ""&);
+        } else {
+            return false;
+        }
+        return true;
+    }
+    if iface.eq(I_TEXT) {
+        text := text_of(tree, i);
+        if name.eq("CharacterCount"&) {
+            variant_i32(w, i32.from(chars(text)));
+        } else if name.eq("CaretOffset"&) {
+            variant_i32(w, caret_of(tree, i));
+        } else {
+            return false;
+        }
+        return true;
+    }
+    if iface.eq(I_SELECTION) and name.eq("NSelectedChildren"&) {
+        variant_i32(w, i32.from(selected_count(tree, i)));
+        return true;
+    }
+    return false;
+};
+
+variant_text := proc(w: *mut Writer, v: *[]u8) {
+    w.signature("s"&);
+    w.text(v);
+};
+
+variant_i32 := proc(w: *mut Writer, v: i32) {
+    w.signature("i"&);
+    w.i32(v);
+};
+
+variant_u32 := proc(w: *mut Writer, v: u32) {
+    w.signature("u"&);
+    w.u32(v);
+};
+
+variant_f64 := proc(w: *mut Writer, v: f64) {
+    w.signature("d"&);
+    w.f64(v);
+};
+
+// The application's own calls (Accessible and Application).
+Adapter.app_call := proc(this: *mut Self, w: *mut Writer, r: *mut Reader, iface: *[]u8, member: *[]u8) -> ?*[]u8 {
+    tree := this*.tree&;
+    if iface.eq(I_APPLICATION) {
+        if member.eq("GetLocale"&) {
+            w.text(""&);
+            return "s"&;
+        }
+        return null;                    // GetApplicationBusAddress: none, this bus it is
+    }
+    if !iface.eq(I_ACCESSIBLE) and iface.len > 0 { return null }
+    if member.eq("GetChildAtIndex"&) {
+        k := r.i32();
+        if k == 0 and tree.len() > 0 { this.put_ref(w, 0) } else { put_null_ref(w) }
+        return "(so)"&;
+    }
+    if member.eq("GetChildren"&) {
+        start := dbus.begin_array(w, 8);
+        if tree.len() > 0 { this.put_ref(w, 0) }
+        dbus.end_array(w, start);
+        return "a(so)"&;
+    }
+    if member.eq("GetIndexInParent"&) {
+        w.i32(-1);
+        return "i"&;
+    }
+    if member.eq("GetRelationSet"&) {
+        start := dbus.begin_array(w, 8);
+        dbus.end_array(w, start);
+        return "a(ua(so))"&;
+    }
+    if member.eq("GetRole"&) {
+        w.u32(75);                      // application
+        return "u"&;
+    }
+    if member.eq("GetRoleName"&) or member.eq("GetLocalizedRoleName"&) {
+        w.text("application"&);
+        return "s"&;
+    }
+    if member.eq("GetState"&) {
+        start := dbus.begin_array(w, 4);
+        w.u32(0);
+        w.u32(0);
+        dbus.end_array(w, start);
+        return "au"&;
+    }
+    if member.eq("GetAttributes"&) {
+        start := dbus.begin_array(w, 8);
+        put_pair(w, "toolkit"&, "ui"&);
+        dbus.end_array(w, start);
+        return "a{ss}"&;
+    }
+    if member.eq("GetApplication"&) {
+        put_null_ref(w);
+        return "(so)"&;
+    }
+    if member.eq("GetInterfaces"&) {
+        start := dbus.begin_array(w, 4);
+        w.text(I_ACCESSIBLE);
+        w.text(I_APPLICATION);
+        dbus.end_array(w, start);
+        return "as"&;
+    }
+    return null;
+};
+
+put_pair := proc(w: *mut Writer, key: *[]u8, value: *[]u8) {
+    w.align(8);
+    w.text(key);
+    w.text(value);
+};
+
+// org.a11y.atspi.Accessible on node `i`.
+Adapter.accessible_call := proc(this: *mut Self, w: *mut Writer, r: *mut Reader, i: u32, member: *[]u8) -> ?*[]u8 {
+    tree := this*.tree&;
+    n := tree.node(i);
+    if member.eq("GetChildAtIndex"&) {
+        k := r.i32();
+        kids := tree.children(i);
+        if k >= 0 and usize.from(k) < kids.len { this.put_ref(w, kids[usize.from(k)]*) } else { put_null_ref(w) }
+        return "(so)"&;
+    }
+    if member.eq("GetChildren"&) {
+        start := dbus.begin_array(w, 8);
+        for k: in tree.children(i) { this.put_ref(w, k*) }
+        dbus.end_array(w, start);
+        return "a(so)"&;
+    }
+    if member.eq("GetIndexInParent"&) {
+        w.i32(i32.from(tree.place(i)));
+        return "i"&;
+    }
+    if member.eq("GetRelationSet"&) {
+        start := dbus.begin_array(w, 8);
+        dbus.end_array(w, start);
+        return "a(ua(so))"&;
+    }
+    if member.eq("GetRole"&) {
+        w.u32(role_of(n));
+        return "u"&;
+    }
+    if member.eq("GetRoleName"&) or member.eq("GetLocalizedRoleName"&) {
+        w.text(role_name(role_of(n)));
+        return "s"&;
+    }
+    if member.eq("GetState"&) {
+        states := this.states_of(i);
+        start := dbus.begin_array(w, 4);
+        w.u32(u32.truncate(states));
+        w.u32(u32.truncate(states >> 32));
+        dbus.end_array(w, start);
+        return "au"&;
+    }
+    if member.eq("GetAttributes"&) {
+        start := dbus.begin_array(w, 8);
+        put_pair(w, "toolkit"&, "ui"&);
+        if n*.level > 0 {
+            digits: [12]u8 = undefined;
+            put_pair(w, "level"&, decimal(u32.from(n*.level), digits mut&));
+        }
+        if n*.index > 0 and n*.count > 0 {
+            a: [12]u8 = undefined;
+            b: [12]u8 = undefined;
+            put_pair(w, "posinset"&, decimal(n*.index, a mut&));
+            put_pair(w, "setsize"&, decimal(n*.count, b mut&));
+        }
+        if n*.role == .status {
+            put_pair(w, "live"&, "polite"&);
+            put_pair(w, "container-live"&, "polite"&);
+        }
+        if n*.role == .alert {
+            put_pair(w, "live"&, "assertive"&);
+            put_pair(w, "container-live"&, "assertive"&);
+        }
+        if n*.shortcut[1] > 0 { put_pair(w, "keyshortcuts"&, tree.shortcut(i)) }
+        dbus.end_array(w, start);
+        return "a{ss}"&;
+    }
+    if member.eq("GetApplication"&) {
+        this.put_ref(w, NO_NODE);
+        return "(so)"&;
+    }
+    if member.eq("GetInterfaces"&) {
+        start := dbus.begin_array(w, 4);
+        w.text(I_ACCESSIBLE);
+        w.text(I_COMPONENT);
+        if actions_of(n).count > 0 { w.text(I_ACTION) }
+        if n*.number != null { w.text(I_VALUE) }
+        if has_text(n) { w.text(I_TEXT) }
+        if editable(n) { w.text(I_EDITABLE) }
+        if selects(n) { w.text(I_SELECTION) }
+        dbus.end_array(w, start);
+        return "as"&;
+    }
+    return null;
+};
+
+decimal := proc(v: u32, out: *mut [12]u8) -> *[]u8 {
+    first := out*.len;
+    left := v;
+    while true {
+        first -= 1;
+        out[first]* = u8.truncate(left % 10) + '0';
+        left /= 10;
+        if left == 0 or first == 0 { break }
+    }
+    return out[first..];
+};
+
+// Node `i`'s states, AT-SPI's bits.
+Adapter.states_of := proc(this: *Self, i: u32) -> u64 {
+    tree := this*.tree&;
+    n := tree.node(i);
+    s: u64 = 0;
+    bit := proc(s: *mut u64, k: u32) { s* |= u64.from(1) << u64.from(k) };
+    bit(s mut&, S_VISIBLE);
+    if !n*.offscreen { bit(s mut&, S_SHOWING) }
+    if !n*.disabled {
+        bit(s mut&, S_ENABLED);
+        bit(s mut&, S_SENSITIVE);
+    }
+    if i == 0 {
+        bit(s mut&, S_RESIZABLE);
+        if tree*.active { bit(s mut&, S_ACTIVE) }
+    }
+    if n*.focusable { bit(s mut&, S_FOCUSABLE) }
+    if tree*.focus == i and tree*.active { bit(s mut&, S_FOCUSED) }
+    switch n*.toggle {
+        .on do {
+            bit(s mut&, S_CHECKABLE);
+            bit(s mut&, S_CHECKED);
+            if role_of(n) == 62 { bit(s mut&, S_PRESSED) }     // a toggle button: pressed, as readers say it
+        }
+        .off do { bit(s mut&, S_CHECKABLE) }
+        .mixed do {
+            bit(s mut&, S_CHECKABLE);
+            bit(s mut&, S_INDETERMINATE);
+        }
+        else { }
+    }
+    if n*.role == .radio_button and n*.selected == true { bit(s mut&, S_CHECKED) }
+    if n*.expanded? => open: {
+        bit(s mut&, S_EXPANDABLE);
+        bit(s mut&, S_EXPANDED if open else S_COLLAPSED);
+        if n*.role == .combo_box or n*.role == .menu_item { bit(s mut&, S_HAS_POPUP) }
+    }
+    if n*.selected? => on: {
+        if n*.role != .radio_button {
+            bit(s mut&, S_SELECTABLE);
+            if on { bit(s mut&, S_SELECTED) }
+        }
+    }
+    if n*.role == .text_input {
+        if n*.read_only { bit(s mut&, S_READ_ONLY) } else { bit(s mut&, S_EDITABLE) }
+        bit(s mut&, S_MULTI_LINE if n*.multiline else S_SINGLE_LINE);
+        bit(s mut&, S_SELECTABLE_TEXT);
+    }
+    if n*.modal { bit(s mut&, S_MODAL) }
+    return s;
+};
+
+// AT-SPI's role for a node.
+role_of := proc(n: *Node) -> u32 {
+    switch n*.role {
+        .window do { return 23 }                // frame
+        .group do { return 39 }                 // panel
+        .label do { return 29 }
+        .heading do { return 83 }
+        .button do { return 62 if n*.toggle != .none else 43 }     // toggle button, push button
+        .check_box do { return 7 }
+        .radio_button do { return 44 }
+        .toggle_switch do { return 62 }         // toggle button
+        .slider do { return 51 }
+        .spin_button do { return 52 }
+        .text_input do {
+            if n*.protected { return 40 }       // password text
+            return 61 if n*.multiline else 79;  // text, entry
+        }
+        .combo_box do { return 11 }
+        .list_box do { return 98 }
+        .list_item do { return 32 }
+        .table do { return 55 }
+        .row do { return 90 }                   // table row
+        .cell do { return 56 }                  // table cell
+        .column_header do { return 57 }         // table column header
+        .tree do { return 65 }
+        .tree_item do { return 91 }
+        .menu_bar do { return 34 }
+        .menu do { return 41 }                  // popup menu
+        .menu_item do {
+            if n*.expanded != null { return 33 }        // menu (opens one)
+            if n*.toggle != .none { return 8 }          // check menu item
+            return 35;
+        }
+        .tab_list do { return 38 }              // page tab list
+        .tab do { return 37 }                   // page tab
+        .tab_panel do { return 39 }             // panel
+        .scroll_view do { return 49 }           // scroll pane
+        .dialog do { return 16 }
+        .tooltip do { return 64 }
+        .progress_bar do { return 42 }
+        .image do { return 27 }
+        .link do { return 88 }
+        .separator do { return 50 }
+        .status do { return 101 }               // notification
+        .canvas do { return 6 }
+        .splitter do { return 50 }              // separator
+        .paragraph do { return 73 }
+        .list do { return 31 }
+        .alert do { return 2 }
+        else { return 39 }
+    }
+};
+
+role_name := proc(role: u32) -> *[]u8 {
+    switch role {
+        2 do { return "alert"& }
+        6 do { return "canvas"& }
+        7 do { return "check box"& }
+        8 do { return "check menu item"& }
+        11 do { return "combo box"& }
+        16 do { return "dialog"& }
+        23 do { return "frame"& }
+        27 do { return "image"& }
+        29 do { return "label"& }
+        31 do { return "list"& }
+        32 do { return "list item"& }
+        33 do { return "menu"& }
+        34 do { return "menu bar"& }
+        35 do { return "menu item"& }
+        37 do { return "page tab"& }
+        38 do { return "page tab list"& }
+        39 do { return "panel"& }
+        40 do { return "password text"& }
+        41 do { return "popup menu"& }
+        42 do { return "progress bar"& }
+        43 do { return "push button"& }
+        44 do { return "radio button"& }
+        49 do { return "scroll pane"& }
+        50 do { return "separator"& }
+        51 do { return "slider"& }
+        52 do { return "spin button"& }
+        55 do { return "table"& }
+        56 do { return "table cell"& }
+        57 do { return "table column header"& }
+        61 do { return "text"& }
+        62 do { return "toggle button"& }
+        64 do { return "tool tip"& }
+        65 do { return "tree"& }
+        73 do { return "paragraph"& }
+        79 do { return "entry"& }
+        83 do { return "heading"& }
+        88 do { return "link"& }
+        90 do { return "table row"& }
+        91 do { return "tree item"& }
+        98 do { return "list box"& }
+        101 do { return "notification"& }
+        else { return "unknown"& }
+    }
+};
+
+has_text := proc(n: *Node) -> bool {
+    switch n*.role {
+        .text_input, .label, .heading, .paragraph, .link, .status, .alert do { return true }
+        else { return false }
+    }
+};
+
+editable := proc(n: *Node) -> bool {
+    return n*.role == .text_input and !n*.read_only and n*.actions.set_value;
+};
+
+selects := proc(n: *Node) -> bool {
+    switch n*.role {
+        .list_box, .tab_list, .tree, .table do { return true }
+        else { return false }
+    }
+};
+
+// ---------------------------------------------------------------- Component
+
+// A node's rect in the coordinates asked for (0 the screen, 1 the window,
+// 2 its parent).
+Adapter.rect_in := proc(this: *mut Self, i: u32, coords: u32) -> [4]i32 {
+    tree := this*.tree&;
+    box := tree.node(i)*.rect;
+    x := i32.from(box.x);
+    y := i32.from(box.y);
+    if coords == 0 {
+        o := this.origin();
+        x += o[0];
+        y += o[1];
+    } else if coords == 2 {
+        p := tree.node(i)*.parent;
+        if p != NO_NODE {
+            x -= i32.from(tree.node(p)*.rect.x);
+            y -= i32.from(tree.node(p)*.rect.y);
+        }
+    }
+    return [x, y, i32.from(box.w), i32.from(box.h)];
+};
+
+// The drawable area's top left on the screen (asked once a frame).
+Adapter.origin := proc(this: *mut Self) -> [2]i32 {
+    if this*.origin_frame != this*.tree.frame {
+        this*.screen_at = this*.window.position();
+        this*.origin_frame = this*.tree.frame;
+    }
+    return this*.screen_at;
+};
+
+// A point in those coordinates, in the window's.
+Adapter.to_window := proc(this: *mut Self, i: u32, x: i32, y: i32, coords: u32) -> [2]f32 {
+    if coords == 0 {
+        o := this.origin();
+        return [f32.from(x - o[0]), f32.from(y - o[1])];
+    }
+    if coords == 2 {
+        p := this*.tree&.node(i)*.parent;
+        if p != NO_NODE {
+            at := this*.tree&.node(p)*.rect;
+            return [f32.from(x) + at.x, f32.from(y) + at.y];
+        }
+    }
+    return [f32.from(x), f32.from(y)];
+};
+
+inside := proc(r: Rect, p: [2]f32) -> bool {
+    return p[0] >= r.x and p[1] >= r.y and p[0] < r.x + r.w and p[1] < r.y + r.h;
+};
+
+// The deepest node under node `i` at `p` (the last child first: it is drawn on top).
+deepest := proc(tree: *Tree, i: u32, p: [2]f32) -> u32 {
+    kids := tree.children(i);
+    k := kids.len;
+    while k > 0 {
+        k -= 1;
+        c := kids[k]*;
+        n := tree.node(c);
+        if !n*.offscreen and inside(n*.rect, p) { return deepest(tree, c, p) }
+    }
+    return i;
+};
+
+Adapter.component_call := proc(this: *mut Self, w: *mut Writer, r: *mut Reader, i: u32, member: *[]u8) -> ?*[]u8 {
+    tree := this*.tree&;
+    if member.eq("GetExtents"&) {
+        e := this.rect_in(i, r.u32());
+        w.align(8);
+        for v: in e { w.i32(v) }
+        return "(iiii)"&;
+    }
+    if member.eq("GetPosition"&) {
+        e := this.rect_in(i, r.u32());
+        w.i32(e[0]);
+        w.i32(e[1]);
+        return "ii"&;
+    }
+    if member.eq("GetSize"&) {
+        e := this.rect_in(i, 1);
+        w.i32(e[2]);
+        w.i32(e[3]);
+        return "ii"&;
+    }
+    if member.eq("Contains"&) {
+        x := r.i32();
+        y := r.i32();
+        p := this.to_window(i, x, y, r.u32());
+        w.boolean(inside(tree.node(i)*.rect, p));
+        return "b"&;
+    }
+    if member.eq("GetAccessibleAtPoint"&) {
+        x := r.i32();
+        y := r.i32();
+        p := this.to_window(i, x, y, r.u32());
+        if inside(tree.node(i)*.rect, p) {
+            found := deepest(tree, i, p);
+            if found != i or i != 0 { this.put_ref(w, found) } else { this.put_ref(w, i) }
+        } else {
+            put_null_ref(w);
+        }
+        return "(so)"&;
+    }
+    if member.eq("GetLayer"&) {
+        n := tree.node(i);
+        layer: u32 = 3;                                 // widget
+        if i == 0 { layer = 7 }                         // window
+        if n*.role == .menu or n*.role == .tooltip { layer = 5 }    // popup
+        w.u32(layer);
+        return "u"&;
+    }
+    if member.eq("GetMDIZOrder"&) {
+        w.align(2);
+        w.byte(0);
+        w.byte(0);
+        return "n"&;
+    }
+    if member.eq("GrabFocus"&) {
+        n := tree.node(i);
+        if n*.focusable and !n*.disabled { this.ask(.{ .id = n*.id, .action = .focus }) }
+        w.boolean(n*.focusable and !n*.disabled);
+        return "b"&;
+    }
+    if member.eq("GetAlpha"&) {
+        w.f64(1.0);
+        return "d"&;
+    }
+    if member.eq("SetExtents"&) or member.eq("SetPosition"&) or member.eq("SetSize"&) or member.eq("ScrollTo"&) or member.eq("ScrollToPoint"&) {
+        w.boolean(false);
+        return "b"&;
+    }
+    return null;
+};
+
+// ---------------------------------------------------------------- Action
+
+ActionList := struct {
+    acts: [4]access.Action = undefined,
+    count: usize = 0,
+};
+
+// A node's actions, the main one first.
+actions_of := proc(n: *Node) -> ActionList {
+    list := ActionList{ };
+    add := proc(l: *mut ActionList, a: access.Action) {
+        l*.acts[l*.count] = a;
+        l*.count += 1;
+    };
+    if n*.disabled { return list }
+    if n*.actions.click { add(list mut&, .click) }
+    if n*.expanded? => open: {
+        if open and n*.actions.collapse { add(list mut&, .collapse) }
+        if !open and n*.actions.expand { add(list mut&, .expand) }
+    }
+    if n*.actions.show_menu { add(list mut&, .show_menu) }
+    return list;
+};
+
+action_name := proc(n: *Node, a: access.Action) -> *[]u8 {
+    switch a {
+        .click do {
+            if n*.toggle != .none or n*.role == .check_box or n*.role == .toggle_switch { return "toggle"& }
+            if n*.role == .tab or n*.role == .list_item or n*.role == .row or n*.role == .radio_button { return "select"& }
+            return "click"&;
+        }
+        .expand do { return "expand"& }
+        .collapse do { return "collapse"& }
+        .show_menu do { return "menu"& }
+        else { return ""& }
+    }
+};
+
+Adapter.action_call := proc(this: *mut Self, w: *mut Writer, r: *mut Reader, i: u32, member: *[]u8) -> ?*[]u8 {
+    tree := this*.tree&;
+    n := tree.node(i);
+    list := actions_of(n);
+    if member.eq("GetActions"&) {
+        start := dbus.begin_array(w, 8);
+        for a: in list.acts&[0..list.count], k: in 0.. {
+            w.align(8);
+            w.text(action_name(n, a*));
+            w.text(action_name(n, a*));
+            if k == 0 { this.key_binding(w, i) } else { w.text(""&) }
+        }
+        dbus.end_array(w, start);
+        return "a(sss)"&;
+    }
+    k := r.i32();
+    known := k >= 0 and usize.from(k) < list.count;
+    if member.eq("GetName"&) or member.eq("GetLocalizedName"&) or member.eq("GetDescription"&) {
+        w.text(action_name(n, list.acts[usize.from(k)]) if known else ""&);
+        return "s"&;
+    }
+    if member.eq("GetKeyBinding"&) {
+        if known and k == 0 { this.key_binding(w, i) } else { w.text(""&) }
+        return "s"&;
+    }
+    if member.eq("DoAction"&) {
+        if known { this.ask(.{ .id = n*.id, .action = list.acts[usize.from(k)] }) }
+        w.boolean(known);
+        return "b"&;
+    }
+    return null;
+};
+
+// A menu item's keys as ATK writes them: ";;<Control>o" for "Ctrl+O".
+Adapter.key_binding := proc(this: *Self, w: *mut Writer, i: u32) {
+    keys := this*.tree&.shortcut(i);
+    out: [96]u8 = undefined;
+    n: usize = 0;
+    put := proc(out: *mut [96]u8, n: *mut usize, text: *[]u8) {
+        if n* + text.len > out*.len { return }
+        std.mem.copy(out[n*..n* + text.len], text);
+        n* += text.len;
+    };
+    if keys.len > 0 { put(out mut&, n mut&, ";;"&) }
+    at: usize = 0;
+    while at < keys.len {
+        end := at;
+        while end < keys.len and keys[end]* != '+' { end += 1 }
+        if end == at and end < keys.len { end += 1 }        // "Ctrl++": the key is "+"
+        part := keys[at..end];
+        at = end + 1;
+        if at <= keys.len {
+            // a modifier (a "+" follows)
+            if part.eq("Ctrl"&) { put(out mut&, n mut&, "<Control>"&); continue }
+            if part.eq("Shift"&) { put(out mut&, n mut&, "<Shift>"&); continue }
+            if part.eq("Alt"&) { put(out mut&, n mut&, "<Alt>"&); continue }
+            if part.eq("Super"&) or part.eq("Cmd"&) { put(out mut&, n mut&, "<Super>"&); continue }
+        }
+        // the key: one letter in lower case, else as written
+        if part.len == 1 and part[0]* >= 'A' and part[0]* <= 'Z' {
+            letter := [part[0]* + 32];
+            put(out mut&, n mut&, letter&[0..]);
+        } else {
+            put(out mut&, n mut&, part);
+        }
+    }
+    w.text(out&[0..n]);
+};
+
+// ---------------------------------------------------------------- Text
+
+// A node's text: a field's value, else its name.
+text_of := proc(tree: *Tree, i: u32) -> *[]u8 {
+    n := tree.node(i);
+    if n*.role == .text_input { return tree.value(i)? orelse ""& }
+    return tree.name(i);
+};
+
+// How many characters (code points) are in `text`.
+chars := proc(text: *[]u8) -> usize {
+    n: usize = 0;
+    for b: in text {
+        if b* & 0xc0 != 0x80 { n += 1 }
+    }
+    return n;
+};
+
+// Where character `k` starts (the end past the last).
+byte_of := proc(text: *[]u8, k: i32) -> usize {
+    if k <= 0 { return 0 }
+    n: i32 = 0;
+    for b: in text, at: in 0.. {
+        if b* & 0xc0 != 0x80 {
+            if n == k { return at }
+            n += 1;
+        }
+    }
+    return text.len;
+};
+
+// Which character byte `at` is in.
+char_of := proc(text: *[]u8, at: usize) -> i32 {
+    return i32.from(chars(text[0..std.math.min(at, text.len)]));
+};
+
+caret_of := proc(tree: *Tree, i: u32) -> i32 {
+    n := tree.node(i);
+    if n*.selection? => s: { return char_of(text_of(tree, i), usize.from(s[1])) }
+    return 0;
+};
+
+// The piece of `text` around character `k`, in characters: one
+// character (unit 0), a word and the spaces after it (1), a line and its
+// line break (2), all of it (3).
+piece := proc(text: *[]u8, k: i32, unit: u32) -> [2]i32 {
+    count := i32.from(chars(text));
+    if unit == 3 { return [0, count] }
+    if k < 0 or k >= count { return [count, count] }
+    if unit == 0 { return [k, k + 1] }
+    at := byte_of(text, k);
+    start := at;
+    end := at;
+    if unit == 2 {
+        while start > 0 and text[start - 1]* != '\n' { start -= 1 }
+        while end < text.len and text[end]* != '\n' { end += 1 }
+        if end < text.len { end += 1 }
+    } else {
+        space := proc(b: u8) -> bool { return b == ' ' or b == '\n' or b == '\t' };
+        if space(text[at]*) {
+            // in the spaces: they go with the word before them
+            while start > 0 and space(text[start - 1]*) { start -= 1 }
+        }
+        while start > 0 and !space(text[start - 1]*) { start -= 1 }
+        while end < text.len and !space(text[end]*) { end += 1 }
+        while end < text.len and space(text[end]*) { end += 1 }
+    }
+    return [char_of(text, start), char_of(text, end)];
+};
+
+// AT-SPI's boundary types as units: character, word start, word end,
+// sentence start and end, line start and end.
+boundary_unit := proc(boundary: u32) -> u32 {
+    if boundary == 0 { return 0 }
+    if boundary <= 2 { return 1 }
+    return 2;
+};
+
+Adapter.put_piece := proc(this: *Self, w: *mut Writer, text: *[]u8, p: [2]i32) {
+    w.text(text[byte_of(text, p[0])..byte_of(text, p[1])]);
+    w.i32(p[0]);
+    w.i32(p[1]);
+};
+
+Adapter.text_call := proc(this: *mut Self, w: *mut Writer, r: *mut Reader, i: u32, member: *[]u8) -> ?*[]u8 {
+    tree := this*.tree&;
+    n := tree.node(i);
+    text := text_of(tree, i);
+    count := i32.from(chars(text));
+    if member.eq("GetText"&) {
+        from := std.math.max(r.i32(), 0);
+        to := r.i32();
+        if to < 0 or to > count { to = count }
+        if from > to { from = to }
+        w.text(text[byte_of(text, from)..byte_of(text, to)]);
+        return "s"&;
+    }
+    if member.eq("GetTextAtOffset"&) or member.eq("GetStringAtOffset"&) {
+        k := r.i32();
+        kind := r.u32();
+        unit := boundary_unit(kind) if member.eq("GetTextAtOffset"&) else std.math.min(kind, 3);
+        this.put_piece(w, text, piece(text, k, unit));
+        return "sii"&;
+    }
+    if member.eq("GetTextBeforeOffset"&) {
+        k := r.i32();
+        unit := boundary_unit(r.u32());
+        at := piece(text, k, unit);
+        p := [at[0], at[0]];
+        if at[0] > 0 { p = piece(text, at[0] - 1, unit) }
+        this.put_piece(w, text, p);
+        return "sii"&;
+    }
+    if member.eq("GetTextAfterOffset"&) {
+        k := r.i32();
+        unit := boundary_unit(r.u32());
+        at := piece(text, k, unit);
+        this.put_piece(w, text, piece(text, at[1], unit));
+        return "sii"&;
+    }
+    if member.eq("GetCharacterAtOffset"&) {
+        k := r.i32();
+        code: i32 = 0;
+        if k >= 0 and k < count {
+            at := byte_of(text, k);
+            end := byte_of(text, k + 1);
+            code = i32.from(decode(text[at..end]));
+        }
+        w.i32(code);
+        return "i"&;
+    }
+    if member.eq("GetNSelections"&) {
+        s := n*.selection? orelse [0, 0];
+        w.i32(1 if s[0] != s[1] else 0);
+        return "i"&;
+    }
+    if member.eq("GetSelection"&) {
+        s := n*.selection? orelse [0, 0];
+        a := char_of(text, usize.from(std.math.min(s[0], s[1])));
+        b := char_of(text, usize.from(std.math.max(s[0], s[1])));
+        w.i32(a);
+        w.i32(b);
+        return "ii"&;
+    }
+    if member.eq("GetAttributeValue"&) {
+        w.text(""&);
+        return "s"&;
+    }
+    if member.eq("GetAttributes"&) or member.eq("GetAttributeRun"&) {
+        start := dbus.begin_array(w, 8);
+        dbus.end_array(w, start);
+        w.i32(0);
+        w.i32(count);
+        return "a{ss}ii"&;
+    }
+    if member.eq("GetDefaultAttributes"&) or member.eq("GetDefaultAttributeSet"&) {
+        start := dbus.begin_array(w, 8);
+        dbus.end_array(w, start);
+        return "a{ss}"&;
+    }
+    if member.eq("GetCharacterExtents"&) {
+        _ = r.i32();
+        e := this.rect_in(i, r.u32());
+        for v: in e { w.i32(v) }
+        return "iiii"&;
+    }
+    if member.eq("GetRangeExtents"&) {
+        _ = r.i32();
+        _ = r.i32();
+        e := this.rect_in(i, r.u32());
+        for v: in e { w.i32(v) }
+        return "iiii"&;
+    }
+    if member.eq("GetOffsetAtPoint"&) {
+        w.i32(-1);
+        return "i"&;
+    }
+    if member.eq("GetBoundedRanges"&) {
+        start := dbus.begin_array(w, 8);
+        dbus.end_array(w, start);
+        return "a(iisv)"&;
+    }
+    if member.eq("SetCaretOffset"&) or member.eq("AddSelection"&) or member.eq("RemoveSelection"&) or member.eq("SetSelection"&) or member.eq("ScrollSubstringTo"&) or member.eq("ScrollSubstringToPoint"&) {
+        w.boolean(false);
+        return "b"&;
+    }
+    return null;
+};
+
+// The code point of one UTF-8 character.
+decode := proc(b: *[]u8) -> u32 {
+    if b.len == 0 { return 0 }
+    first := u32.from(b[0]*);
+    if b.len == 1 { return first }
+    v := first & (0x1f if b.len == 2 else (0x0f if b.len == 3 else 0x07));
+    for x: in b[1..] { v = v << 6 | u32.from(x* & 0x3f) }
+    return v;
+};
+
+// ---------------------------------------------------------------- EditableText
+
+Adapter.editable_call := proc(this: *mut Self, w: *mut Writer, r: *mut Reader, i: u32, member: *[]u8) -> ?*[]u8 {
+    tree := this*.tree&;
+    n := tree.node(i);
+    can := editable(n) and !n*.disabled;
+    text := text_of(tree, i);
+    if member.eq("SetTextContents"&) {
+        given := r.text();
+        if can { this.ask(.{ .id = n*.id, .action = .set_value, .text = given }) }
+        w.boolean(can);
+        return "b"&;
+    }
+    if member.eq("InsertText"&) {
+        k := r.i32();
+        given := r.text();
+        _ = r.i32();
+        if can {
+            at := byte_of(text, k);
+            changed := List(u8){ };
+            defer changed mut&.drop(this*.a);
+            oom(changed mut&.extend(this*.a, text[0..at]));
+            oom(changed mut&.extend(this*.a, given));
+            oom(changed mut&.extend(this*.a, text[at..]));
+            this.ask(.{ .id = n*.id, .action = .set_value, .text = changed.elems });
+        }
+        w.boolean(can);
+        return "b"&;
+    }
+    if member.eq("DeleteText"&) or member.eq("CutText"&) {
+        from := byte_of(text, r.i32());
+        to := byte_of(text, r.i32());
+        if can and member.eq("DeleteText"&) and from < to {
+            changed := List(u8){ };
+            defer changed mut&.drop(this*.a);
+            oom(changed mut&.extend(this*.a, text[0..from]));
+            oom(changed mut&.extend(this*.a, text[to..]));
+            this.ask(.{ .id = n*.id, .action = .set_value, .text = changed.elems });
+        }
+        w.boolean(can and member.eq("DeleteText"&));
+        return "b"&;
+    }
+    if member.eq("CopyText"&) {
+        return ""&;
+    }
+    if member.eq("PasteText"&) {
+        w.boolean(false);
+        return "b"&;
+    }
+    return null;
+};
+
+// ---------------------------------------------------------------- Selection
+
+selected_count := proc(tree: *Tree, i: u32) -> usize {
+    n: usize = 0;
+    for k: in tree.children(i) {
+        if tree.node(k*)*.selected == true { n += 1 }
+    }
+    return n;
+};
+
+Adapter.selection_call := proc(this: *mut Self, w: *mut Writer, r: *mut Reader, i: u32, member: *[]u8) -> ?*[]u8 {
+    tree := this*.tree&;
+    kids := tree.children(i);
+    if member.eq("GetSelectedChild"&) {
+        want := r.i32();
+        seen: i32 = 0;
+        for k: in kids {
+            if tree.node(k*)*.selected == true {
+                if seen == want {
+                    this.put_ref(w, k*);
+                    return "(so)"&;
+                }
+                seen += 1;
+            }
+        }
+        put_null_ref(w);
+        return "(so)"&;
+    }
+    if member.eq("SelectChild"&) or member.eq("IsChildSelected"&) {
+        k := r.i32();
+        if k < 0 or usize.from(k) >= kids.len {
+            w.boolean(false);
+            return "b"&;
+        }
+        c := tree.node(kids[usize.from(k)]*);
+        if member.eq("IsChildSelected"&) {
+            w.boolean(c*.selected == true);
+            return "b"&;
+        }
+        can := c*.selected != null and c*.actions.click and !c*.disabled;
+        if can and c*.selected != true { this.ask(.{ .id = c*.id, .action = .click }) }
+        w.boolean(can);
+        return "b"&;
+    }
+    if member.eq("DeselectSelectedChild"&) or member.eq("DeselectChild"&) or member.eq("SelectAll"&) or member.eq("ClearSelection"&) {
+        w.boolean(false);
+        return "b"&;
+    }
+    return null;
+};
+
+// ---------------------------------------------------------------- what changed
+
+update := proc(ctx: usize, tree: *Tree) {
+    ad := (*mut Adapter).from(ctx);
+    (ad*.before, ad*.tree) = (ad*.tree, ad*.before);
+    ad*.tree mut&.copy(ad*.a, tree);
+    first := !ad*.told;
+    ad*.told = true;
+    // the calls that waited for this tree
+    for m: in ad*.held.elems {
+        ad.answer(m);
+        m.free();
+    }
+    ad*.held mut&.clear();
+    if ad*.bus.fd >= 0 and ad*.listeners > 0 {
+        if first {
+            if ad*.tree.active { ad.window_event("Activate"&) }
+        } else {
+            ad.tell_changes();
+        }
+    }
+    if ad*.queue.elems.len > 0 { ad*.window.wake() }
+};
+
+// Events from node `i` (NO_NODE: the application): `klass`'s `member`,
+// its minor name, two numbers and a value.
+Adapter.event_int := proc(this: *mut Self, i: u32, klass: *[]u8, member: *[]u8, minor: *[]u8, d1: i32, d2: i32) {
+    w := Writer{ };
+    defer w mut&.drop();
+    w mut&.text(minor);
+    w mut&.i32(d1);
+    w mut&.i32(d2);
+    variant_i32(w mut&, 0);
+    this.send_event(i, klass, member, w mut&);
+};
+
+Adapter.event_text := proc(this: *mut Self, i: u32, klass: *[]u8, member: *[]u8, minor: *[]u8, d1: i32, d2: i32, text: *[]u8) {
+    w := Writer{ };
+    defer w mut&.drop();
+    w mut&.text(minor);
+    w mut&.i32(d1);
+    w mut&.i32(d2);
+    variant_text(w mut&, text);
+    this.send_event(i, klass, member, w mut&);
+};
+
+Adapter.event_ref := proc(this: *mut Self, i: u32, klass: *[]u8, member: *[]u8, minor: *[]u8, d1: i32, d2: i32, child: u32, tree: *Tree) {
+    w := Writer{ };
+    defer w mut&.drop();
+    w mut&.text(minor);
+    w mut&.i32(d1);
+    w mut&.i32(d2);
+    w mut&.signature("(so)"&);
+    // the child's path, by its id in `tree` (a removed child is in the tree before)
+    path: [64]u8 = undefined;
+    std.mem.copy(path mut&[0..NODE_PATH.len], NODE_PATH);
+    id := tree.node(child)*.id;
+    digits := "0123456789abcdef"&;
+    for k: in 0..16 { path[NODE_PATH.len + k] = digits[usize.from(id >> u64.from(60 - 4 * k) & 15)]* }
+    w mut&.align(8);
+    w mut&.text(this*.bus&.unique_name());
+    w mut&.text(path&[0..NODE_PATH.len + 16]);
+    this.send_event(i, klass, member, w mut&);
+};
+
+// Ends an event's body (its properties: none) and sends it.
+Adapter.send_event := proc(this: *mut Self, i: u32, klass: *[]u8, member: *[]u8, w: *mut Writer) {
+    start := dbus.begin_array(w, 8);
+    dbus.end_array(w, start);
+    path: [64]u8 = undefined;
+    n := this.path_of(i, path mut&);
+    _ = this*.bus mut&.emit(path&[0..n], klass, member, "siiva{sv}"&, w*.bytes.elems);
+};
+
+Adapter.window_event := proc(this: *mut Self, member: *[]u8) {
+    if this*.tree.nodes.elems.len == 0 { return }
+    this.event_text(0, E_WINDOW, member, ""&, 0, 0, this*.tree&.name(0));
+};
+
+Adapter.state := proc(this: *mut Self, i: u32, name: *[]u8, on: bool) {
+    this.event_int(i, E_OBJECT, "StateChanged"&, name, 1 if on else 0, 0);
+};
+
+Adapter.tell_changes := proc(this: *mut Self) {
+    t := this*.tree&;
+    b := this*.before&;
+    for n: in t*.nodes.elems, i: u32 in 0.. {
+        found := b.find(n*.id);
+        if found == null {
+            if n*.role == .status or n*.role == .alert {
+                this.event_text(i, E_OBJECT, "Announcement"&, ""&, 1 if n*.role == .status else 2, 0, t.name(i));
+            }
+            continue;
+        }
+        was := found? orelse 0;
+        o := b.node(was);
+        if !same(t.name(i), b.name(was)) { this.event_text(i, E_OBJECT, "PropertyChange"&, "accessible-name"&, 0, 0, t.name(i)) }
+        if !same(t.description(i), b.description(was)) { this.event_text(i, E_OBJECT, "PropertyChange"&, "accessible-description"&, 0, 0, t.description(i)) }
+        if role_of(n) != role_of(o) { this.event_int(i, E_OBJECT, "PropertyChange"&, "accessible-role"&, 0, 0) }
+        if n*.toggle != o*.toggle {
+            if n*.toggle == .mixed or o*.toggle == .mixed { this.state(i, "indeterminate"&, n*.toggle == .mixed) }
+            this.state(i, "checked"&, n*.toggle == .on);
+            if role_of(n) == 62 { this.state(i, "pressed"&, n*.toggle == .on) }
+        }
+        if n*.role == .radio_button and n*.selected != o*.selected { this.state(i, "checked"&, n*.selected == true) }
+        if n*.expanded != o*.expanded {
+            this.state(i, "expanded"&, n*.expanded == true);
+            this.state(i, "collapsed"&, n*.expanded == false);
+        }
+        if n*.role != .radio_button and n*.selected != o*.selected { this.state(i, "selected"&, n*.selected == true) }
+        if n*.disabled != o*.disabled {
+            this.state(i, "enabled"&, !n*.disabled);
+            this.state(i, "sensitive"&, !n*.disabled);
+        }
+        if n*.offscreen != o*.offscreen { this.state(i, "showing"&, !n*.offscreen) }
+        if n*.number? => v: {
+            if o*.number? => u: {
+                if v.value != u.value { this.event_int(i, E_OBJECT, "PropertyChange"&, "accessible-value"&, 0, 0) }
+            }
+        }
+        if has_text(n) and has_text(o) { this.text_changes(i, was) }
+        this.children_changes(i, was);
+    }
+    // the focus, and the window's
+    f := t*.focus;
+    g := b*.focus;
+    same_focus := f != NO_NODE and g != NO_NODE and t.node(f)*.id == b.node(g)*.id;
+    if t*.active != b*.active { this.window_event("Activate"& if t*.active else "Deactivate"&) }
+    if t*.active and (!same_focus or !b*.active) {
+        if g != NO_NODE and !same_focus {
+            if t.find(b.node(g)*.id)? => k: { this.state(k, "focused"&, false) }
+        }
+        if f != NO_NODE {
+            this.state(f, "focused"&, true);
+            this.event_int(f, E_FOCUS, "Focus"&, ""&, 0, 0);
+        }
+    }
+};
+
+// A text's changes: what was cut out, what was put in, the caret.
+Adapter.text_changes := proc(this: *mut Self, i: u32, was: u32) {
+    t := this*.tree&;
+    b := this*.before&;
+    new := text_of(t, i);
+    old := text_of(b, was);
+    if !same(new, old) {
+        // the same start and the same end; the middle changed
+        front: usize = 0;
+        while front < new.len and front < old.len and new[front]* == old[front]* { front += 1 }
+        while front > 0 and front < new.len and new[front]* & 0xc0 == 0x80 { front -= 1 }
+        while front > 0 and front < old.len and old[front]* & 0xc0 == 0x80 { front -= 1 }
+        back: usize = 0;
+        while back < new.len - front and back < old.len - front and new[new.len - 1 - back]* == old[old.len - 1 - back]* { back += 1 }
+        while back > 0 and new[new.len - back]* & 0xc0 == 0x80 { back -= 1 }
+        at := char_of(new, front);
+        gone := old[front..old.len - back];
+        came := new[front..new.len - back];
+        if gone.len > 0 { this.event_text(i, E_OBJECT, "TextChanged"&, "delete"&, at, i32.from(chars(gone)), gone) }
+        if came.len > 0 { this.event_text(i, E_OBJECT, "TextChanged"&, "insert"&, at, i32.from(chars(came)), came) }
+    }
+    n := t.node(i);
+    o := b.node(was);
+    if n*.selection? => s: {
+        moved := true;
+        selected := true;
+        if o*.selection? => p: {
+            moved = s[1] != p[1] or !same(new, old);
+            selected = (s[0] != s[1] or p[0] != p[1]) and (s[0] != p[0] or s[1] != p[1]);
+        } else {
+            selected = s[0] != s[1];
+        }
+        if moved { this.event_int(i, E_OBJECT, "TextCaretMoved"&, ""&, char_of(new, usize.from(s[1])), 0) }
+        if selected { this.event_int(i, E_OBJECT, "TextSelectionChanged"&, ""&, 0, 0) }
+    }
+};
+
+// Children that came or went under node `i` (`was` in the tree before):
+// those gone first, then those come at their places (a list in another
+// order: all of them again).
+Adapter.children_changes := proc(this: *mut Self, i: u32, was: u32) {
+    t := this*.tree&;
+    b := this*.before&;
+    now := t.children(i);
+    then := b.children(was);
+    if now.len == then.len {
+        alike := true;
+        for k: in now, j: in 0.. {
+            if t.node(k*)*.id != b.node(then[j]*)*.id {
+                alike = false;
+                break;
+            }
+        }
+        if alike { return }
+    }
+    // the kept ones in the same order?
+    in_order := true;
+    next: usize = 0;
+    for k: in then {
+        id := b.node(k*)*.id;
+        at := index_among(t, now, id)? orelse continue;
+        if at < next {
+            in_order = false;
+            break;
+        }
+        next = at;
+    }
+    for k: in then {
+        if !in_order or index_among(t, now, b.node(k*)*.id) == null {
+            this.event_ref(i, E_OBJECT, "ChildrenChanged"&, "remove"&, -1, 0, k*, b);
+        }
+    }
+    for k: in now, j: in 0.. {
+        if !in_order or index_among(b, then, t.node(k*)*.id) == null {
+            this.event_ref(i, E_OBJECT, "ChildrenChanged"&, "add"&, i32.from(j), 0, k*, t);
+        }
+    }
+};
+
+index_among := proc(tree: *Tree, kids: *[]u32, id: u64) -> ?usize {
+    for k: in kids, j: in 0.. {
+        if tree.node(k*)*.id == id { return j }
+    }
+    return null;
+};
+
+same := proc(a: *[]u8, b: *[]u8) -> bool {
+    if a.len != b.len { return false }
+    for x: in a, i: in 0.. {
+        if x* != b[i]* { return false }
+    }
+    return true;
+};

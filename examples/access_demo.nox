@@ -1,0 +1,84 @@
+// What examples/access.nox shows: widgets of every kind, for a screen
+// reader (or a UI Automation or AT-SPI tool) to read and drive. What they
+// last did is written at the bottom, so a test can read it back.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+
+export { Access }
+
+FRUIT := ["Apple"&, "Banana"&, "Cherry"&];
+TABS := ["General"&, "Network"&, "About"&];
+
+Access := struct {
+    saves: u32 = 0,
+    agree: bool = false,
+    volume: f32 = 0.5,
+    name: String = .{ },
+    fruit: usize = 0,
+    tab: usize = 0,
+    row: ?usize = null,
+    size: f64 = 12.0,
+    wifi: bool = false,
+    small: usize = 0,
+    opened: u32 = 0,
+    asking: bool = false,
+};
+
+Access.drop := proc(this: *mut Self, a: std.mem.Allocator) {
+    this*.name mut&.drop(a);
+};
+
+Access.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    t := u*.theme;
+    u.column(.{ .width = .grow, .height = .grow, .fill = t.background }, proc() {
+        u.menu_bar(proc() {
+            u.menu("File", proc() {
+                if u.menu_item("Open", "Ctrl+O"&) { this*.opened += 1 }
+                if u.menu_item("Ask") { this*.asking = true }
+            });
+        });
+        u.column(.{ .width = .grow, .padding = ui.Insets.all(14.0), .gap = 8.0 }, proc() {
+            u.heading("Screen reader check");
+            u.paragraph("Every widget here says what it is, and takes what a screen reader asks of it.");
+            u.row(.{ .gap = 10.0, .align_y = .center }, proc() {
+                if u.button("Save") { this*.saves += 1 }
+                u.tooltip("Writes the file");
+                _ = u.checkbox("I agree", this*.agree mut&);
+                _ = u.toggle("Wi-Fi", this*.wifi mut&);
+            });
+            u.row(.{ .gap = 10.0, .align_y = .center, .width = .grow }, proc() {
+                u.label("Volume");
+                _ = u.slider("Volume"&, this*.volume mut&, 0.0, 1.0);
+                u.label("Size");
+                _ = u.number("Size"&, this*.size mut&, .{ .lo = 6.0, .hi = 48.0, .suffix = " pt"& });
+            });
+            u.row(.{ .gap = 10.0, .align_y = .center, .width = .grow }, proc() {
+                u.label("Name");
+                _ = u.text_field_with("Name"&, this*.name mut&, .{ .hint = "Your name"& });
+                _ = u.dropdown("Fruit"&, FRUIT&, this*.fruit mut&);
+            });
+            u.row(.{ .gap = 12.0 }, proc() {
+                _ = u.radio("Small", this*.small mut&, 0);
+                _ = u.radio("Large", this*.small mut&, 1);
+            });
+            _ = u.tabs("Pages"&, TABS&, this*.tab mut&);
+            _ = u.list("Files"&, .{ .width = .grow, .height = .{ .fixed = 96.0 } }, 20, this*.row mut&, proc(r: usize) {
+                u.label(f"report {r + 1}.txt");
+            });
+            _ = u.tree("Folders", proc() {
+                _ = u.tree_item("Pictures", false);
+                _ = u.tree_item("Music", false);
+            });
+            u.progress(0.4);
+            // what happened, for a test to read back
+            row := this*.row? orelse 0;
+            said := "yes"& if this*.agree else "no"&;
+            wifi := "on"& if this*.wifi else "off"&;
+            u.caption(f"saves {this*.saves}, agree {said*}, wifi {wifi*}, volume {this*.volume}, size {this*.size}, name {this*.name.text}, fruit {this*.fruit}, tab {this*.tab}, row {row}, radio {this*.small}, opened {this*.opened}");
+        });
+    });
+    if u.confirm("ask"&, this*.asking mut&, "Really?", "Is this the question?")? => yes: {
+        if yes { this*.opened += 100 }
+    }
+};

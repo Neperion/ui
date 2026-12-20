@@ -1,0 +1,190 @@
+// In a page: the accessibility tree for the browser's screen readers
+// (NVDA, JAWS, VoiceOver, TalkBack, Orca in a browser), through
+// js/ui-access.js.
+//
+// Each frame's tree goes to the page as bytes (only when it changed);
+// the page mirrors it as elements with ARIA roles and states inside the
+// window's canvas (a canvas's children are what readers read for it) and
+// points the canvas's aria-activedescendant at the node with the keyboard.
+// What a reader does to an element (a click, a value) comes back as a
+// request for the next frame, and the window is woken for it.
+//
+// A program opts in with `Ui.use_page_reader`, so that pages without
+// js/ui-access.js don't need its imports.
+std := import("std.nox");
+using std.prelude;
+core := import("core.nox");
+access := import("access.nox");
+media_lib := import("media");
+
+export {
+    attach,
+}
+
+Ui := core.Ui;
+Tree := access.Tree;
+Node := access.Node;
+Allocator := std.mem.Allocator;
+
+extern "ui" ui_access_update: proc(window: u32, bytes: [*]u8, length: u32);
+extern "ui" ui_access_take: proc(window: u32, out: [*mut]u8, capacity: u32) -> u32;
+
+Adapter := struct {
+    a: Allocator,
+    window: u32,
+    bytes: List(u8) = .{ },             // the tree as the page was last told
+    next: List(u8) = .{ },
+};
+
+attach := proc(a: Allocator, win: *mut media_lib.Window) -> ?access.Reader {
+    id: u32 = 0;
+    switch win.handle() {
+        .canvas => c: do { id = c }
+        else { return null }
+    }
+    ad := a.create(Adapter).ok orelse panic("ui: out of memory");
+    ad* = .{ .a = a, .window = id };
+    return .{
+        .ctx = usize.from(ad),
+        .listening = listening&,
+        .update = update&,
+        .take = take&,
+        .drop = drop&,
+    };
+};
+
+// (a page can't tell whether a reader runs: the tree is always made)
+listening := proc(ctx: usize) -> bool {
+    return true;
+};
+
+drop := proc(ctx: usize) {
+    ad := (*mut Adapter).from(ctx);
+    ad*.bytes mut&.drop(ad*.a);
+    ad*.next mut&.drop(ad*.a);
+    ad*.a.destroy(ad);
+};
+
+// The page's requests: one record each (see js/ui-access.js).
+take := proc(ctx: usize, u: *mut Ui) {
+    ad := (*mut Adapter).from(ctx);
+    record: [4096]u8 = undefined;
+    while true {
+        n := usize.from(ui_access_take(ad*.window, record mut&[0..].ptr, u32.from(record.len)));
+        if n < 24 or n > record.len { break }
+        r := record&[0..n];
+        id := u64.from(u32_at(r, 0)) | u64.from(u32_at(r, 4)) << 32;
+        kind := u32_at(r, 8);
+        if kind > 7 { continue }
+        bits := u64.from(u32_at(r, 16)) | u64.from(u32_at(r, 20)) << 32;
+        q := access.Request{ .id = id, .action = access.Action.from(u8.truncate(kind)), .number = f64.bitcast(bits) };
+        if u32_at(r, 12) != 0 { q.text = r[24..] }
+        u.request(q);
+    }
+};
+
+u32_at := proc(b: *[]u8, at: usize) -> u32 {
+    return u32.from(b[at]*) | u32.from(b[at + 1]*) << 8 | u32.from(b[at + 2]*) << 16 | u32.from(b[at + 3]*) << 24;
+};
+
+update := proc(ctx: usize, tree: *Tree) {
+    ad := (*mut Adapter).from(ctx);
+    out := ad*.next mut&;
+    out.clear();
+    encode(ad*.a, out, tree);
+    if same(out*.elems, ad*.bytes.elems) { return }
+    (ad*.bytes, ad*.next) = (ad*.next, ad*.bytes);
+    ui_access_update(ad*.window, ad*.bytes.elems.ptr, u32.truncate(ad*.bytes.elems.len));
+};
+
+// The tree as bytes, little-endian: the node count, the focus (NO_NODE:
+// none), whether the window has the keyboard; then each node: its id (two
+// u32s), its parent, its role (u32), its flags, level, index and count,
+// its rect (four f32s, device pixels), its range (four f64s, when flag
+// NUMBER) and its texts (name, value, description, shortcut: a length,
+// the bytes).
+encode := proc(a: Allocator, out: *mut List(u8), tree: *Tree) {
+    put_u32(a, out, u32.truncate(tree.len()));
+    put_u32(a, out, tree*.focus);
+    put_u32(a, out, 1 if tree*.active else 0);
+    for n: in tree*.nodes.elems, i: u32 in 0.. {
+        put_u32(a, out, u32.truncate(n*.id));
+        put_u32(a, out, u32.truncate(n*.id >> 32));
+        put_u32(a, out, n*.parent);
+        put_u32(a, out, u32.from(access.Role.tag_of(n*.role)));
+        put_u32(a, out, flags_of(n));
+        put_u32(a, out, u32.from(n*.level));
+        put_u32(a, out, n*.index);
+        put_u32(a, out, n*.count);
+        for v: in [n*.rect.x, n*.rect.y, n*.rect.w, n*.rect.h] { put_u32(a, out, u32.bitcast(v)) }
+        if n*.number? => r: {
+            for v: in [r.value, r.min, r.max, r.step] {
+                bits := u64.bitcast(v);
+                put_u32(a, out, u32.truncate(bits));
+                put_u32(a, out, u32.truncate(bits >> 32));
+            }
+        }
+        put_text(a, out, tree.name(i));
+        put_text(a, out, tree.value(i)? orelse ""&);
+        put_text(a, out, tree.description(i));
+        put_text(a, out, tree.shortcut(i));
+    }
+};
+
+// flag bits
+F_OFFSCREEN: u32 = 1;
+F_FOCUSABLE: u32 = 2;
+F_DISABLED: u32 = 4;
+F_VALUE: u32 = 8;
+F_PROTECTED: u32 = 16;
+F_MULTILINE: u32 = 32;
+F_READ_ONLY: u32 = 64;
+F_MODAL: u32 = 128;
+F_NUMBER: u32 = 256;
+// toggle at 9 (2 bits: none, off, on, mixed); expanded at 11 and
+// selected at 13 (2 bits each: none, false, true); actions from 16 (8 bits,
+// access.Action's order)
+
+flags_of := proc(n: *Node) -> u32 {
+    f: u32 = 0;
+    if n*.offscreen { f |= F_OFFSCREEN }
+    if n*.focusable { f |= F_FOCUSABLE }
+    if n*.disabled { f |= F_DISABLED }
+    if n*.has_value { f |= F_VALUE }
+    if n*.protected { f |= F_PROTECTED }
+    if n*.multiline { f |= F_MULTILINE }
+    if n*.read_only { f |= F_READ_ONLY }
+    if n*.modal { f |= F_MODAL }
+    if n*.number != null { f |= F_NUMBER }
+    f |= u32.from(access.Toggle.tag_of(n*.toggle)) << 9;
+    if n*.expanded? => open: { f |= u32.from(2 if open else 1) << 11 }
+    if n*.selected? => on: { f |= u32.from(2 if on else 1) << 13 }
+    acts := n*.actions;
+    bits: u32 = 0;
+    for on: in [acts.click, acts.focus, acts.set_value, acts.increment, acts.decrement, acts.expand, acts.collapse, acts.show_menu], k: u32 in 0.. {
+        if on { bits |= u32.from(1) << k }
+    }
+    return f | bits << 16;
+};
+
+put_u32 := proc(a: Allocator, out: *mut List(u8), v: u32) {
+    bytes := [u8.truncate(v), u8.truncate(v >> 8), u8.truncate(v >> 16), u8.truncate(v >> 24)];
+    oom(out.extend(a, bytes&[0..]));
+};
+
+put_text := proc(a: Allocator, out: *mut List(u8), text: *[]u8) {
+    put_u32(a, out, u32.truncate(text.len));
+    oom(out.extend(a, text));
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+same := proc(a: *[]u8, b: *[]u8) -> bool {
+    if a.len != b.len { return false }
+    for x: in a, i: in 0.. {
+        if x* != b[i]* { return false }
+    }
+    return true;
+};
