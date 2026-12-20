@@ -1,0 +1,161 @@
+// Rich text: a paragraph whose stretches have looks of their own (bold
+// words, colours, code, links), wrapped together and lined up on their
+// baselines. Methods of Ui, like the ones in widgets.nox; markdown.nox
+// builds on them.
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+widgets := import("widgets.nox");
+
+Ui := widgets.Ui;
+Box := types.Box;
+Style := core.Style;
+Color := types.Color;
+Font := types.Font;
+StyleMark := core.StyleMark;
+NONE := core.NONE;
+Format := std.prelude.Format;
+
+export {
+    Ui,
+    Style,
+    Span,
+    same_font,
+}
+
+// A stretch of a rich text (`Ui.rich`).
+Span := struct {
+    text: *str,
+    style: Style = .{ },
+};
+
+// Starts a paragraph of rich text: its stretches come from `Ui.span`
+// until `Ui.rich_close`.
+//
+//     u.rich_open(.{ .width = .grow }, true);
+//     u.span("Press ", .{ });
+//     u.span("Save", .{ .font = .bold });
+//     u.span(" or read ", .{ });
+//     u.span("the guide", .{ .link = 1 });
+//     if u.rich_close() == 1 { open_guide() }
+//
+// It wraps to its box's width when `wrap` (at spaces, and always at
+// '\n'). Nothing else may be added before `Ui.rich_close`.
+Ui.rich_open := proc(this: *mut Self, b: Box, wrap: bool = true) {
+    if this*.making.element != NONE { panic("ui: rich_open inside rich text") }
+    i := this.leaf(this.id_next(), b);
+    this*.making = .{
+        .element = i,
+        .start = u32.from(this*.text.elems.len),
+        .styles = u32.from(this*.styles.elems.len),
+        .wrap = wrap,
+    };
+};
+
+// A stretch of the rich text being made, in `style`: a font of the Fonts
+// (null: regular), a colour (null: the theme's text; a link's
+// `Theme.link`), underlined, a line through, a colour behind; link
+// number `link` (1 and up) is underlined and takes clicks.
+Ui.span := proc(this: *mut Self, f: Format, style: Style = .{ }) {
+    if this*.making.element == NONE { panic("ui: span outside rich text") }
+    at := u32.from(this*.text.elems.len) - this*.making.start;
+    (_, len:) = this.keep_format(f);
+    if len > 0 { add_style(this, at, style) }
+};
+
+// A stretch from bytes, as `Ui.span`.
+Ui.span_bytes := proc(this: *mut Self, bytes: *[]u8, style: Style = .{ }) {
+    if this*.making.element == NONE { panic("ui: span outside rich text") }
+    at := u32.from(this*.text.elems.len) - this*.making.start;
+    (_, _) = this.keep_text(bytes);
+    if bytes.len > 0 { add_style(this, at, style) }
+};
+
+// From byte `at` of the rich text on, `style` (its font and colour filled
+// in); the same look as the stretch before goes on.
+add_style := proc(this: *mut Ui, at: u32, style: Style) {
+    t := this*.theme;
+    st := style;
+    if st.font == null { st.font = .regular }
+    if st.link != 0 {
+        if st.color == null { st.color = t.link? orelse t.accent }
+        st.underline = true;
+        if st.link > this*.making.links { this*.making.links = st.link }
+    }
+    if st.color == null { st.color = t.text }
+    n := this*.styles.elems.len;
+    if n > usize.from(this*.making.styles) and same_style(this*.styles.elems[n - 1]*.style, st) { return }
+    oom(this*.styles mut&.append(this*.a, StyleMark{ .at = at, .style = st }));
+};
+
+same_style := proc(a: Style, b: Style) -> bool {
+    return same_font(a.font? orelse .regular, b.font? orelse .regular) and same_color(a.color? orelse types.CLEAR, b.color? orelse types.CLEAR)
+        and a.underline == b.underline and a.strike == b.strike and same_color(a.background, b.background) and a.link == b.link;
+};
+
+same_font := proc(a: Font, b: Font) -> bool {
+    switch a {
+        .regular do { return b == .regular }
+        .bold do { return b == .bold }
+        .face => n: do {
+            switch b {
+                .face => m: do { return n == m }
+                else { return false }
+            }
+        }
+    }
+};
+
+same_color := proc(a: Color, b: Color) -> bool {
+    return a.r == b.r and a.g == b.g and a.b == b.b and a.a == b.a;
+};
+
+// Ends the rich text: which link was clicked (its number), 0 when none.
+Ui.rich_close := proc(this: *mut Self) -> u32 {
+    r := this*.making;
+    if r.element == NONE { panic("ui: rich_close without rich_open") }
+    this*.making = .{ };
+    len := u32.from(this*.text.elems.len) - r.start;
+    this.set_text(r.element, r.start, len, .regular, this*.theme.text, r.wrap);
+    e := this.element(r.element);
+    e*.text.styles = r.styles;
+    e*.text.nstyles = u32.from(this*.styles.elems.len) - r.styles;
+    if e*.text.nstyles == 0 or e*.dim { return 0 }
+    // the links: lit under the pointer, clicked when pressed and let go on them
+    clicked: u32 = 0;
+    input := this*.input&;
+    id := e*.id;
+    for n: in 1..=r.links {
+        link := core.hash_u64(id, u64.from(n));
+        hover := this*.hovered == link;
+        if hover and input*.pressed[0] { this*.active = link }
+        held := this*.active == link and (input*.down[0] or input*.pressed[0]);
+        if this*.active == link and input*.released[0] and hover {
+            clicked = n;
+            this*.changed = true;
+        }
+        (lit:, _) = this.lit(link, hover, held);
+        if lit > 0.0 {
+            for m: in this*.styles.elems[usize.from(r.styles)..] {
+                if m*.style.link == n {
+                    c := m*.style.color? orelse this*.theme.accent;
+                    m*.style.color = c.mix(this*.theme.text, lit * 0.45);
+                }
+            }
+        }
+    }
+    return clicked;
+};
+
+// A paragraph of rich text from `spans` (as `Ui.rich_open`, a `Ui.span`
+// each, `Ui.rich_close`): which link was clicked, 0 when none.
+Ui.rich := proc(this: *mut Self, spans: *[]Span, b: Box = .{ .width = .grow }) -> u32 {
+    this.rich_open(b, true);
+    for sp: in spans { this.span(f"{sp*.text}", sp*.style) }
+    return this.rich_close();
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};

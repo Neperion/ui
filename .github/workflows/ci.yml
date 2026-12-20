@@ -62,6 +62,7 @@ jobs:
           nox run tests/look_test.nox
           nox run tests/reach_test.nox
           nox run tests/fonts_test.nox
+          nox run tests/rich_test.nox
           nox run tests/draw_test.nox -- /tmp/ui-out
           nox run tests/render_test.nox -- /tmp/ui-out
           nox run tests/render_gpu_test.nox --cflag -I/tmp/wgpu/include -l wgpu_native \

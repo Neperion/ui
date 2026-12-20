@@ -40,7 +40,9 @@ The look comes from a typed theme struct.
 | Characters the font hasn't (Chinese, Japanese, Korean, emoji, Greek...) from fallback fonts: the system's, found the first time one is missing, or the program's own (`Fonts.add_fallback`); emoji and other colour glyphs drawn in colour by both renderers | works |
 | Shaping (Arabic joining, marks on letters, emoji sequences, the Indic scripts' conjuncts and reordering) and lines that mix directions (Hebrew, Arabic), in measuring, drawing and text fields | works |
 | Variable fonts: a face anywhere on its axes (`Fonts.vary`), or moved where it is (`Fonts.set_variations`, for a slider) | works |
-| Rich text | next |
+| Rich text: stretches in fonts, sizes and colours of their own, underlined, struck through, highlighted, links that take clicks, wrapped together (`Ui.rich_open`, `Ui.span`, `Ui.rich_close`); faux italics for families without one (`Fonts.slanted`) | works |
+| Markdown (`Ui.markdown`): headings, emphasis, code, code blocks, links (inline, references, `<autolinks>`, bare ones), lists inside lists, tasks, quotes, tables, rules | works |
+| ui's own words (a text field's menu, `Ui.confirm`) from a table the program replaces, in code or from a file (`Words.read`) | works |
 
 Design choices: an immediate API with the layout solved late, a flexbox
 subset, and a typed theme.
@@ -199,6 +201,52 @@ noto := try u*.fonts mut&.add(noto_vf_bytes, 20.0);
 semibold := try u*.fonts mut&.vary(noto, [ui.Variation{ .axis = "wght"&, .value = 600.0 }]&);
 u*.fonts mut&.set_variations(noto, [ui.Variation{ .axis = "wdth"&, .value = width }]&);   // drawn again only when it moved
 axis := u*.fonts&.axis(noto, 0)?;       // .tag, .min, .default, .max
+```
+
+### Rich text and markdown
+
+A paragraph can be made of stretches, each in a look of its own (a font
+of the Fonts, at any size, a colour, underlined, struck through, a colour
+behind it, a link); they wrap together, the line as tall as its tallest
+font, their baselines lined up:
+
+```nox
+u.rich_open(.{ .width = .grow }, true);          // true: wrapped at the box's width
+u.span("Press ", .{ });
+u.span("Save", .{ .font = .bold });
+u.span(" or read ", .{ });
+u.span("the guide", .{ .link = 1 });            // underlined, in Theme.link; the hand over it
+if u.rich_close() == 1 { open_guide() }         // the link clicked this frame
+```
+
+`Fonts.sized(font, px)` is a font at another size, `Fonts.slanted(font)`
+leans it (a faux italic, as browsers draw one, for a family without an
+italic). Markdown is drawn with them:
+
+```nox
+if u.markdown(text)? => url: { _ = win mut&.open_link(url) }  // the link clicked, if one was
+u.markdown(text, .{ .italic = my_italic, .code = my_mono }); // fonts of the program's own
+```
+
+It reads CommonMark's blocks (headings with # or underlined, paragraphs,
+lists inside lists, quotes, code indented or fenced, rules) and inline
+marks (emphasis by its rules for * and _, code, links inline, by
+reference or <in brackets>, pictures as their words, \ escapes, the usual
+entities, line breaks kept with two spaces), and GitHub's tables, task
+lists, lines through (~~) and bare https:// links. HTML is shown as
+written. A right-to-left line in several fonts puts its stretches left to
+right (one font: as plain text, by the bidi algorithm).
+
+### Words
+
+ui shows few words of its own: a text field's menu (the right button:
+undo, redo, cut, copy, paste, delete, select all) and `Ui.confirm`'s OK
+and Cancel. They come from `Ui.words`, English unless the program gives
+others, in code or from a file of `key = value` lines:
+
+```nox
+u*.words.cancel = "Annuler"&;
+u*.words = ui.Words.read(french_bytes).ok orelse ...;  // kept as long as the words are used; `Words.write` writes all of them
 ```
 
 ### High-DPI screens
@@ -533,8 +581,10 @@ against an element's final box: a knob, a cursor).
 - `ui/tools.nox`: split panes, lists, tables, trees, menus, tabs.
 - `ui/paint.nox`: pictures, icons, icon buttons, the canvas.
 - `ui/icons.nox`: the built-in icons, drawn as lines.
+- `ui/rich.nox`: rich text (`Ui.rich_open`, `Ui.span`, `Ui.rich_close`, `Ui.rich`).
+- `ui/markdown.nox`: `Ui.markdown`.
 - `ui/controls.nox`: tooltips, dialogs, message boxes, dropdowns, radio buttons, toggles, number fields, progress bars, spinners, links, sections.
-- `ui/theme.nox`: `Theme`, the widget styles, the dark and light themes, theme files.
+- `ui/theme.nox`: `Theme`, the widget styles, the dark and light themes, theme files; `Words`.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
 - `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels: boxes, text, pictures, lines and shapes.
 - `ui_gpu.nox`, `ui/render_gpu.nox`, `ui/render_gpu.wgsl`: draws a draw list with the GPU (gpu).
@@ -547,7 +597,8 @@ against an element's final box: a knob, a cursor).
 - `examples/controls_demo.nox`, `examples/controls.nox`: the everyday widgets, in a window.
 - `examples/drawing_demo.nox`, `examples/drawing.nox`: pictures, icons, a canvas, shadows and gradients, in a window.
 - `examples/look_demo.nox`, `examples/look.nox`: a grid, a wrapping row, boxes that keep their shape, a table that scrolls both ways, themes and a theme file to edit, in a window.
-- `examples/pages.nox`: the six demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
+- `examples/rich_demo.nox`, `examples/rich.nox`: markdown, a rich paragraph, ui's words in English or French, in a window.
+- `examples/pages.nox`: the seven demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 - `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari, and the variable Noto Sans the Text tab's sliders move (made by `tools/make_page_fonts.py`; OFL).
 
 ## Tests
@@ -562,6 +613,7 @@ nox run tests/edit_test.nox       # text fields and areas: characters, words, cl
 nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock
 nox run tests/reach_test.nox      # the arrows, a gamepad (made-up events), menus' keys and shortcuts
 nox run tests/look_test.nox       # grids, wrapping, aspect, scrolling both ways, motion with a made-up clock, theme files
+nox run tests/rich_test.nox       # rich text, markdown, links clicked, ui's words in a field's menu and a confirmation
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
 nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (gpu next to it too)

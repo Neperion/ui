@@ -325,6 +325,26 @@ Fonts.vary := proc(this: *mut Self, f: Font, values: *[]text.Variation) -> Resul
     return this.add_face(Face.new(font, face.px, 0).with(face.fallbacks? orelse this*.fallbacks));
 };
 
+// The same font at another size, `px` layout pixels to the em (a
+// heading's), as a new face.
+Fonts.sized := proc(this: *mut Self, f: Font, px: f32) -> Result(text.TextError, Font) {
+    face := this.get(f)*;
+    switch face.source {
+        .outline => font: do { return this.add_face(Face.new(font, px, 0).with(face.fallbacks? orelse this*.fallbacks)) }
+        .bitmap => b: do { return this.add_face(Face.bitmap(b, px, 0)) }
+    }
+};
+
+// The same font leaning right, as a new face: a faux italic for a family
+// without an italic (`slant` 0.2: about 11 degrees; its advances stay).
+// A picture font comes back upright.
+Fonts.slanted := proc(this: *mut Self, f: Font, slant: f32 = 0.2) -> Result(text.TextError, Font) {
+    face := this.get(f)*;
+    font := face&.outline()? orelse return this.add_face(face);
+    font.slant = slant;
+    return this.add_face(Face.new(font, face.px, 0).with(face.fallbacks? orelse this*.fallbacks));
+};
+
 // Moves face `f` along its axes (as `vary`), where it is: its glyphs are
 // drawn again (all the faces' are, the atlas being cleared), its line
 // height measured again. For a slider that moves a font.

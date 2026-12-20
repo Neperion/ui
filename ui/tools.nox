@@ -806,7 +806,12 @@ key_named := proc(name: *[]u8) -> ?media.Key {
 // A menu that opens where the right button is pressed over the open box
 // (the innermost one with a context menu): `body` adds its items.
 Ui.context_menu := proc(this: *mut Self, body: proc()) {
-    owner := this.element(this.top());
+    this.context_menu_of(this.top(), body);
+};
+
+// A context menu (as `context_menu`) for element `i`, open or not.
+Ui.context_menu_of := proc(this: *mut Self, i: u32, body: proc()) {
+    owner := this.element(i);
     owner*.context = true;
     id := core.hash_u64(owner*.id, 0x636f6e74657874);
     depth := this*.popup_depth;

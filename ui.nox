@@ -17,6 +17,8 @@ theme := import("ui/theme.nox");
 render_cpu := import("ui/render_cpu.nox");
 font := import("ui/font.nox");
 clipboard := import("ui/clipboard.nox");
+rich := import("ui/rich.nox");
+markdown := import("ui/markdown.nox");
 
 export {
     Ui,
@@ -27,6 +29,7 @@ export {
     SliderStyle,
     TabStyle,
     ThemeError,
+    Words,
     Box,
     Size,
     Insets,
@@ -50,6 +53,9 @@ export {
     BitmapGlyph,
     Clipboard,
     TextMark,
+    Style,
+    Span,
+    Markdown,
     Host,
     Field,
     Number,
@@ -73,6 +79,9 @@ core := import("ui/core.nox");
 
 Ui := tools.Ui;
 TextMark := core.TextMark;
+Style := core.Style;
+Span := rich.Span;
+Markdown := markdown.Markdown;
 Theme := theme.Theme;
 ButtonStyle := theme.ButtonStyle;
 FieldStyle := theme.FieldStyle;
@@ -80,6 +89,7 @@ MarkStyle := theme.MarkStyle;
 SliderStyle := theme.SliderStyle;
 TabStyle := theme.TabStyle;
 ThemeError := theme.ThemeError;
+Words := theme.Words;
 Box := types.Box;
 Size := types.Size;
 Insets := types.Insets;

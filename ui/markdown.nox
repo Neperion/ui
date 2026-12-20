@@ -1,0 +1,1196 @@
+// Markdown drawn as rich text: `if u.markdown(text)? => url: { open(url) }`.
+// Headings (# and underlined), paragraphs, emphasis (*, _, **, ~~), code
+// in a sentence and code blocks (indented or fenced), links (inline,
+// <autolinks>, bare https:// ones and [references]), pictures' words,
+// lists (bullets, numbers, tasks; nested), quotes, tables and rules, as
+// CommonMark and GitHub's tables, task lists and lines through read them.
+// Pictures show their words, HTML shows as written. Methods of Ui, like
+// the ones in widgets.nox.
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+rich := import("rich.nox");
+icons := import("icons.nox");
+
+Ui := rich.Ui;
+Box := types.Box;
+Insets := types.Insets;
+Color := types.Color;
+Font := types.Font;
+Style := core.Style;
+
+export {
+    Ui,
+    Markdown,
+}
+
+// The fonts markdown is drawn in. Null: made from `body` and `bold` the
+// first time (the same faces after): emphasis leaning (`Fonts.slanted`),
+// headings bold and bigger (1.7, 1.4, 1.2, 1.05, 1 and 0.9 times), code
+// in the body font on the theme's `code` colour.
+Markdown := struct {
+    body: Font = .regular,
+    bold: Font = .bold,
+    italic: ?Font = null,
+    bold_italic: ?Font = null,
+    code: ?Font = null,
+    headings: [6]?Font = [null, null, null, null, null, null],
+};
+
+HEADING_SIZES: [6]f32 = [1.7, 1.4, 1.2, 1.05, 1.0, 0.9];
+
+Faces := struct {
+    body: Font,
+    bold: Font,
+    italic: Font,
+    bold_italic: Font,
+    code: Font,
+    h: [6]Font,
+};
+
+// What a markdown text is drawn with.
+Ctx := struct {
+    u: *mut Ui,
+    faces: Faces,
+    refs: *List(Ref),
+    color: Color,               // the body text's (quieter in a quote)
+    depth: u32 = 0,             // lists inside lists
+    clicked: bool = false,      // a link was (its address in Ui.md_url)
+};
+
+// A link reference definition: `[label]: url`.
+Ref := struct { label: *[]u8, url: *[]u8 };
+
+// Draws `text` as markdown in a column as wide as its box: the address
+// of the link clicked this frame (kept until another is), null when none.
+Ui.markdown := proc(this: *mut Self, text: *str, md: Markdown = .{ }) -> ?*str {
+    refs: List(Ref) = .{ };
+    defer refs mut&.drop(this*.a);
+    find_refs(this, text, refs mut&);
+    c := Ctx{ .u = this, .faces = faces_for(this, md), .refs = refs&, .color = this*.theme.text };
+    _ = this.open(this.id_next(), .{ .direction = .column, .width = .grow, .gap = this*.theme.spacing });
+    blocks(c mut&, text);
+    this.close();
+    if c.clicked { return (*str).from_unchecked(this*.md_url.elems) }
+    return null;
+};
+
+// The faces `md` names, the ones it leaves null made (once for these
+// body and bold faces).
+faces_for := proc(this: *mut Ui, md: Markdown) -> Faces {
+    fonts := this*.fonts mut&;
+    body := fonts.get(md.body);
+    bold := fonts.get(md.bold);
+    key := u64.from(body*.id) << 48 ^ u64.from(bold*.id) << 32 ^ u64.from(u32.bitcast(body*.px));
+    if this*.md_for != key {
+        this*.md_faces[0] = fonts.slanted(md.body, 0.2).ok orelse md.body;
+        this*.md_faces[1] = fonts.slanted(md.bold, 0.2).ok orelse md.bold;
+        for i: in 0..6 {
+            k: f32 = HEADING_SIZES[i];
+            this*.md_faces[2 + i] = md.bold if k == 1.0 else fonts.sized(md.bold, fonts.get(md.body)*.px * k).ok orelse md.bold;
+        }
+        this*.md_for = key;
+    }
+    made := this*.md_faces;
+    f := Faces{
+        .body = md.body,
+        .bold = md.bold,
+        .italic = md.italic? orelse made[0],
+        .bold_italic = md.bold_italic? orelse made[1],
+        .code = md.code? orelse md.body,
+        .h = [made[2], made[3], made[4], made[5], made[6], made[7]],
+    };
+    for i: in 0..6 {
+        if md.headings[i]? => h: { f.h[i] = h }
+    }
+    return f;
+};
+
+// ---------------------------------------------------------------- lines
+
+line_end := proc(src: *[]u8, i: usize) -> usize {
+    j := i;
+    while j < src.len and src[j]* != '\n' { j += 1 }
+    return j;
+};
+
+// The columns of spaces a line starts with (tabs to the next of 4), and
+// where its text starts.
+indent_of := proc(line: *[]u8) -> (usize, usize) {
+    cols: usize = 0;
+    i: usize = 0;
+    while i < line.len {
+        if line[i]* == ' ' {
+            cols += 1;
+        } else if line[i]* == '\t' {
+            cols += 4 - cols % 4;
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    return (cols, i);
+};
+
+blank := proc(line: *[]u8) -> bool {
+    for ch: in line { if ch* != ' ' and ch* != '\t' and ch* != '\r' { return false } }
+    return true;
+};
+
+// `line` with `cols` columns of its indentation taken off (fewer when it
+// has fewer).
+strip_cols := proc(line: *[]u8, cols: usize) -> *[]u8 {
+    c: usize = 0;
+    i: usize = 0;
+    while i < line.len and c < cols {
+        if line[i]* == ' ' {
+            c += 1;
+        } else if line[i]* == '\t' {
+            c += 4 - c % 4;
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    return line[i..];
+};
+
+trim := proc(s: *[]u8) -> *[]u8 {
+    a: usize = 0;
+    b := s.len;
+    while a < b and (s[a]* == ' ' or s[a]* == '\t' or s[a]* == '\r') { a += 1 }
+    while b > a and (s[b - 1]* == ' ' or s[b - 1]* == '\t' or s[b - 1]* == '\r') { b -= 1 }
+    return s[a..b];
+};
+
+// A fence's character and length (``` or ~~~, 3 or more), 0 when not one.
+fence_of := proc(t: *[]u8) -> (u8, usize) {
+    if t.len < 3 or (t[0]* != '`' and t[0]* != '~') { return (0, 0) }
+    ch := t[0]*;
+    n: usize = 0;
+    while n < t.len and t[n]* == ch { n += 1 }
+    if n < 3 { return (0, 0) }
+    if ch == '`' {
+        for b: in t[n..] { if b* == '`' { return (0, 0) } }
+    }
+    return (ch, n);
+};
+
+// A heading's level (# to ######, then a space or nothing), 0 when not one.
+atx_level := proc(t: *[]u8) -> usize {
+    n: usize = 0;
+    while n < t.len and t[n]* == '#' { n += 1 }
+    if n == 0 or n > 6 { return 0 }
+    if n < t.len and t[n]* != ' ' and t[n]* != '\t' { return 0 }
+    return n;
+};
+
+// A line of three or more *, - or _ (spaces between allowed).
+is_rule := proc(t: *[]u8) -> bool {
+    if t.len == 0 or (t[0]* != '*' and t[0]* != '-' and t[0]* != '_') { return false }
+    ch := t[0]*;
+    n: usize = 0;
+    for b: in t {
+        if b* == ch {
+            n += 1;
+        } else if b* != ' ' and b* != '\t' and b* != '\r' {
+            return false;
+        }
+    }
+    return n >= 3;
+};
+
+// A setext underline: 1 for ===, 2 for ---, 0 when not one.
+setext_level := proc(t: *[]u8) -> usize {
+    s := trim(t);
+    if s.len == 0 or (s[0]* != '=' and s[0]* != '-') { return 0 }
+    for b: in s { if b* != s[0]* { return 0 } }
+    return 1 if s[0]* == '=' else 2;
+};
+
+// A list item's start: (ordered, its number, the marker's width with the
+// spaces after it, its character: - * + . or )), or width 0 when not one.
+ListMark := struct {
+    ordered: bool = false,
+    number: u32 = 0,
+    width: usize = 0,
+    ch: u8 = 0,
+    empty: bool = false,        // nothing after the marker on its line
+};
+
+list_mark := proc(t: *[]u8) -> ListMark {
+    m := ListMark{ };
+    i: usize = 0;
+    if t.len > 0 and (t[0]* == '-' or t[0]* == '*' or t[0]* == '+') {
+        m.ch = t[0]*;
+        i = 1;
+    } else {
+        n: u32 = 0;
+        while i < t.len and i < 9 and t[i]* >= '0' and t[i]* <= '9' {
+            n = n * 10 + u32.from(t[i]* - '0');
+            i += 1;
+        }
+        if i == 0 or i >= t.len or (t[i]* != '.' and t[i]* != ')') { return m }
+        m.ch = t[i]*;
+        m.ordered = true;
+        m.number = n;
+        i += 1;
+    }
+    if i == t.len or blank(t[i..]) {
+        m.width = i + 1;
+        m.empty = true;
+        return m;
+    }
+    if t[i]* != ' ' and t[i]* != '\t' { return .{ } }
+    spaces: usize = 0;
+    while i + spaces < t.len and t[i + spaces]* == ' ' and spaces < 5 { spaces += 1 }
+    if spaces >= 5 { spaces = 1 }          // code inside the item: one space belongs to the marker
+    if spaces == 0 { spaces = 1 }
+    m.width = i + spaces;
+    return m;
+};
+
+// Starts a block that ends a paragraph (a heading, fence, rule, quote,
+// list item, HTML).
+interrupts := proc(t: *[]u8) -> bool {
+    if atx_level(t) > 0 or is_rule(t) or t.len > 0 and t[0]* == '>' { return true }
+    (fc:, _) = fence_of(t);
+    if fc != 0 { return true }
+    m := list_mark(t);
+    if m.width > 0 and !m.empty and (!m.ordered or m.number == 1) { return true }
+    return false;
+};
+
+// ---------------------------------------------------------------- references
+
+// The `[label]: url` lines of a text (in quotes and lists too).
+find_refs := proc(this: *mut Ui, src: *[]u8, out: *mut List(Ref)) {
+    i: usize = 0;
+    while i <= src.len {
+        e := line_end(src, i);
+        line := src[i..e];
+        // past quote marks and indentation
+        k: usize = 0;
+        while k < line.len and (line[k]* == ' ' or line[k]* == '>') { k += 1 }
+        t := line[k..];
+        if t.len > 3 and t[0]* == '[' {
+            close: usize = 1;
+            while close < t.len and t[close]* != ']' { close += 1 }
+            if close < t.len - 1 and close > 1 and t[close + 1]* == ':' {
+                url := trim(t[close + 2..]);
+                // a title after the address is left out
+                u: usize = 0;
+                while u < url.len and url[u]* != ' ' { u += 1 }
+                url = url[0..u];
+                if url.len > 1 and url[0]* == '<' and url[url.len - 1]* == '>' { url = url[1..url.len - 1] }
+                if url.len > 0 { oom(out.append(this*.a, Ref{ .label = t[1..close], .url = url })) }
+            }
+        }
+        if e >= src.len { break }
+        i = e + 1;
+    }
+};
+
+is_ref_line := proc(t: *[]u8) -> bool {
+    if t.len < 4 or t[0]* != '[' { return false }
+    close: usize = 1;
+    while close < t.len and t[close]* != ']' { close += 1 }
+    return close > 1 and close + 1 < t.len and t[close + 1]* == ':' and trim(t[close + 2..]).len > 0;
+};
+
+lower := proc(b: u8) -> u8 {
+    return b + 32 if b >= 'A' and b <= 'Z' else b;
+};
+
+same_label := proc(a: *[]u8, b: *[]u8) -> bool {
+    x := trim(a);
+    y := trim(b);
+    if x.len != y.len { return false }
+    for i: in 0..x.len { if lower(x[i]*) != lower(y[i]*) { return false } }
+    return true;
+};
+
+find_ref := proc(c: *Ctx, label: *[]u8) -> ?*[]u8 {
+    for r: in c*.refs*.elems { if same_label(r*.label, label) { return r*.url } }
+    return null;
+};
+
+// ---------------------------------------------------------------- blocks
+
+// The blocks of `src` (a whole text, or a quote's or list item's with
+// their marks taken off), top to bottom.
+blocks := proc(c: *mut Ctx, src: *[]u8) {
+    u := c*.u;
+    a := u*.a;
+    para: List(u8) = .{ };
+    defer para mut&.drop(a);
+    in_para := false;
+    i: usize = 0;
+    while i < src.len {
+        e := line_end(src, i);
+        line := src[i..e];
+        next := e + 1 if e < src.len else e;
+        (cols:, at:) = indent_of(line);
+        t := line[at..];
+        if blank(line) {
+            if in_para { end_para(c, para mut&, 0) }
+            in_para = false;
+            i = next;
+            continue;
+        }
+        if in_para {
+            lvl := setext_level(line) if cols < 4 else 0;
+            if lvl > 0 {
+                end_para(c, para mut&, lvl);
+                in_para = false;
+                i = next;
+                continue;
+            }
+            if cols >= 4 or !interrupts(t) and !table_starts(src, i) {
+                // the paragraph goes on (a lazy line too)
+                oom(para mut&.append(a, '\n'));
+                oom(para mut&.extend(a, t));
+                i = next;
+                continue;
+            }
+            end_para(c, para mut&, 0);
+            in_para = false;
+        }
+        if cols >= 4 {
+            // indented code: lines indented 4 or blank, the blank ones at its end left out
+            code: List(u8) = .{ };
+            defer code mut&.drop(a);
+            last := i;
+            j := i;
+            while j < src.len {
+                le := line_end(src, j);
+                l := src[j..le];
+                (lc:, _) = indent_of(l);
+                if !blank(l) and lc < 4 { break }
+                if !blank(l) { last = le }
+                j = le + 1 if le < src.len else le;
+            }
+            j = i;
+            while j < last {
+                le := line_end(src, j);
+                if code.elems.len > 0 { oom(code mut&.append(a, '\n')) }
+                add_code_line(a, code mut&, strip_cols(src[j..le], 4));
+                j = le + 1;
+            }
+            code_block(c, code.elems);
+            i = last + 1 if last < src.len else last;
+            continue;
+        }
+        (fc:, fn:) = fence_of(t);
+        if fc != 0 {
+            code: List(u8) = .{ };
+            defer code mut&.drop(a);
+            j := next;
+            first := true;
+            while j < src.len {
+                le := line_end(src, j);
+                l := src[j..le];
+                (_, lat:) = indent_of(l);
+                (cc:, cn:) = fence_of(l[lat..]);
+                if cc == fc and cn >= fn and blank(l[lat + cn..]) {
+                    j = le + 1 if le < src.len else le;
+                    break;
+                }
+                if !first { oom(code mut&.append(a, '\n')) }
+                first = false;
+                add_code_line(a, code mut&, strip_cols(l, cols));
+                j = le + 1 if le < src.len else le;
+            }
+            code_block(c, code.elems);
+            i = j;
+            continue;
+        }
+        lvl := atx_level(t);
+        if lvl > 0 {
+            h := trim(t[lvl..]);
+            // closing #s (after a space) left out
+            k := h.len;
+            while k > 0 and h[k - 1]* == '#' { k -= 1 }
+            if k == 0 or h[k - 1]* == ' ' { h = trim(h[0..k]) }
+            heading(c, h, lvl);
+            i = next;
+            continue;
+        }
+        if is_rule(t) {
+            u.separator();
+            i = next;
+            continue;
+        }
+        if t[0]* == '>' {
+            inner: List(u8) = .{ };
+            defer inner mut&.drop(a);
+            j := i;
+            while j < src.len {
+                le := line_end(src, j);
+                l := src[j..le];
+                (lc:, lat:) = indent_of(l);
+                lt := l[lat..];
+                if lc < 4 and lt.len > 0 and lt[0]* == '>' {
+                    rest := lt[1..];
+                    if rest.len > 0 and rest[0]* == ' ' { rest = rest[1..] }
+                    oom(inner mut&.extend(a, rest));
+                } else if !blank(l) and j > i and !interrupts(lt) {
+                    oom(inner mut&.extend(a, l));      // a lazy line of its paragraph
+                } else {
+                    break;
+                }
+                oom(inner mut&.append(a, '\n'));
+                j = le + 1 if le < src.len else le;
+            }
+            quote(c, inner.elems);
+            i = j;
+            continue;
+        }
+        m := list_mark(t);
+        if m.width > 0 {
+            i = list(c, src, i);
+            continue;
+        }
+        if table_starts(src, i) {
+            i = table(c, src, i);
+            continue;
+        }
+        if is_ref_line(t) {
+            i = next;
+            continue;
+        }
+        oom(para mut&.extend(a, t));
+        in_para = true;
+        i = next;
+    }
+    if in_para { end_para(c, para mut&, 0) }
+};
+
+add_code_line := proc(a: Allocator, code: *mut List(u8), l: *[]u8) {
+    // tabs to spaces (to the next of 4), a trailing \r left out
+    col: usize = 0;
+    for b: in l {
+        if b* == '\t' {
+            n := 4 - col % 4;
+            for _ in 0..n { oom(code.append(a, ' ')) }
+            col += n;
+        } else if b* != '\r' {
+            oom(code.append(a, b*));
+            col += 1;
+        }
+    }
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+end_para := proc(c: *mut Ctx, para: *mut List(u8), setext: usize) {
+    text := trim(para*.elems);
+    if setext > 0 {
+        heading(c, text, setext);
+    } else if text.len > 0 {
+        _ = inline(c, text, c*.faces.body, true, .{ .width = .grow });
+    }
+    para.clear();
+};
+
+heading := proc(c: *mut Ctx, text: *[]u8, level: usize) {
+    u := c*.u;
+    t := u*.theme;
+    _ = u.open(u.id_next(), .{ .direction = .column, .width = .grow, .gap = t.spacing / 2.0, .padding = .{ .top = t.spacing if level <= 2 else t.spacing / 2.0 } });
+    _ = inline(c, text, c*.faces.h[level - 1], true, .{ .width = .grow });
+    if level <= 2 { _ = u.leaf(u.id_next(), .{ .width = .grow, .height = .{ .fixed = 1.0 }, .fill = t.border }) }
+    u.close();
+};
+
+code_block := proc(c: *mut Ctx, code: *[]u8) {
+    u := c*.u;
+    t := u*.theme;
+    _ = u.open(u.id_next(), .{
+        .direction = .column, .width = .grow, .fill = t.code? orelse t.field, .radius = t.radius,
+        .padding = Insets.all(t.spacing + 2.0), .clip = true, .border = 1.0, .border_color = t.border,
+    });
+    u.rich_open(.{ }, false);
+    u.span_bytes(code, .{ .font = c*.faces.code, .color = c*.color });
+    _ = u.rich_close();
+    u.close();
+};
+
+quote := proc(c: *mut Ctx, inner: *[]u8) {
+    u := c*.u;
+    t := u*.theme;
+    _ = u.open(u.id_next(), .{ .direction = .row, .width = .grow, .gap = t.spacing + 2.0 });
+    _ = u.leaf(u.id_next(), .{ .width = .{ .fixed = 3.0 }, .height = .grow, .fill = t.border, .radius = 1.5 });
+    _ = u.open(u.id_next(), .{ .direction = .column, .width = .grow, .gap = t.spacing });
+    old := c*.color;
+    c*.color = t.text_dim;
+    blocks(c, inner);
+    c*.color = old;
+    u.close();
+    u.close();
+};
+
+// A list from line `i` of `src`: where what follows it starts.
+list := proc(c: *mut Ctx, src: *[]u8, start: usize) -> usize {
+    u := c*.u;
+    a := u*.a;
+    t := u*.theme;
+    first_line := src[start..line_end(src, start)];
+    (_, fat:) = indent_of(first_line);
+    kind := list_mark(first_line[fat..]);
+    number := kind.number;
+    body := u*.fonts&.get(c*.faces.body);
+    mark_w := body.measure("00."&) if kind.ordered else body*.line_height;
+    if kind.ordered and number >= 100 { mark_w = body.measure("0000."&) }
+    _ = u.open(u.id_next(), .{ .direction = .column, .width = .grow, .gap = t.spacing / 2.0 });
+    item: List(u8) = .{ };
+    defer item mut&.drop(a);
+    i := start;
+    while i < src.len {
+        le := line_end(src, i);
+        line := src[i..le];
+        (cols:, at:) = indent_of(line);
+        m := list_mark(line[at..]);
+        if blank(line) or m.width == 0 or m.ch != kind.ch or cols >= 4 { break }
+        // the item: its first line after the marker, then lines indented
+        // past the marker (blank ones between), lazy lines of its paragraph
+        w := cols + m.width;
+        item mut&.clear();
+        oom(item mut&.extend(a, line[at + m.width ..] if !m.empty else std.mem.empty(u8)));
+        oom(item mut&.append(a, '\n'));
+        j := le + 1 if le < src.len else le;
+        last_blank := false;
+        while j < src.len {
+            je := line_end(src, j);
+            l := src[j..je];
+            (lc:, lat:) = indent_of(l);
+            if blank(l) {
+                last_blank = true;
+                oom(item mut&.append(a, '\n'));
+            } else if lc >= w {
+                last_blank = false;
+                oom(item mut&.extend(a, strip_cols(l, w)));
+                oom(item mut&.append(a, '\n'));
+            } else if !last_blank and !interrupts(l[lat..]) and list_mark(l[lat..]).width == 0 {
+                oom(item mut&.extend(a, l[lat..]));     // lazy
+                oom(item mut&.append(a, '\n'));
+            } else {
+                break;
+            }
+            j = je + 1 if je < src.len else je;
+        }
+        list_item(c, item.elems, kind, number, mark_w);
+        number += 1;
+        i = j;
+        // blank lines between items keep the list going
+        while i < src.len and blank(src[i..line_end(src, i)]) {
+            n := line_end(src, i);
+            nxt := n + 1 if n < src.len else n;
+            if nxt >= src.len { break }
+            nl := src[nxt..line_end(src, nxt)];
+            (nc:, nat:) = indent_of(nl);
+            nm := list_mark(nl[nat..]);
+            if nm.width == 0 or nm.ch != kind.ch or nc >= 4 { break }
+            i = nxt;
+        }
+    }
+    u.close();
+    return i;
+};
+
+list_item := proc(c: *mut Ctx, content: *[]u8, kind: ListMark, number: u32, mark_w: f32) {
+    u := c*.u;
+    t := u*.theme;
+    body := u*.fonts&.get(c*.faces.body);
+    lh := body*.line_height;
+    text := content;
+    // a task: [ ] or [x] first
+    task: ?bool = null;
+    s := trim(text);
+    if s.len >= 3 and s[0]* == '[' and s[2]* == ']' and (s[1]* == ' ' or s[1]* == 'x' or s[1]* == 'X') and (s.len == 3 or s[3]* == ' ') {
+        task = s[1]* != ' ';
+        text = s[3..];
+    }
+    _ = u.open(u.id_next(), .{ .direction = .row, .width = .grow, .gap = t.spacing * 0.75 });
+    if task? => done: {
+        side := f32.from(u32.from(lh * 0.8 + 0.5));
+        mark := u.leaf(u.id_next(), .{ .width = .{ .fixed = mark_w }, .height = .{ .fixed = lh } });
+        y := (lh - side) / 2.0;
+        u.deco(.{ .element = mark, .fx = 1.0, .px = -side, .py = y, .pw = side, .ph = side, .radius = 3.0,
+            .fill = t.accent if done else t.field, .border = 1.0, .border_color = t.accent if done else t.border });
+        if done { u.paint_icon(mark, .check, [mark_w - side + 1.0, y + 1.0], side - 2.0, t.on_accent) }
+    } else if kind.ordered {
+        n := u.leaf(u.id_next(), .{ .width = .{ .fixed = mark_w }, .align_x = .end });
+        (start:, len:) = u.keep_format(f"{number}{(*str).from_unchecked([kind.ch]&[..])}");
+        u.set_text(n, start, len, c*.faces.body, c*.color, false);
+    } else {
+        mark := u.leaf(u.id_next(), .{ .width = .{ .fixed = mark_w }, .height = .{ .fixed = lh } });
+        dot := f32.from(u32.from(lh / 4.0 + 0.5));
+        kind_of := c*.depth % 3;
+        u.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -dot / 2.0, .py = -dot / 2.0, .pw = dot, .ph = dot,
+            .fill = c*.color if kind_of == 0 else types.CLEAR, .radius = dot / 2.0 if kind_of != 2 else 0.0,
+            .border = 1.0 if kind_of == 1 else 0.0, .border_color = c*.color });
+        if kind_of == 2 { u.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -dot / 2.0, .py = -dot / 2.0, .pw = dot, .ph = dot, .fill = c*.color }) }
+    }
+    _ = u.open(u.id_next(), .{ .direction = .column, .width = .grow, .gap = t.spacing / 2.0 });
+    c*.depth += 1;
+    blocks(c, text);
+    c*.depth -= 1;
+    u.close();
+    u.close();
+};
+
+// ---------------------------------------------------------------- tables
+
+// The cells of a table row (between |s; \| is a | in a cell).
+cells_of := proc(a: Allocator, line: *[]u8, out: *mut List(*[]u8)) {
+    s := trim(line);
+    if s.len > 0 and s[0]* == '|' { s = s[1..] }
+    if s.len > 0 and s[s.len - 1]* == '|' and (s.len < 2 or s[s.len - 2]* != '\\') { s = s[0..s.len - 1] }
+    from: usize = 0;
+    code := false;
+    i: usize = 0;
+    while i <= s.len {
+        if i < s.len and s[i]* == '`' { code = !code }
+        if i < s.len and s[i]* == '\\' {
+            i += 2;
+            continue;
+        }
+        if i == s.len or s[i]* == '|' and !code {
+            oom(out.append(a, trim(s[from..(i if i < s.len else s.len)])));
+            from = i + 1;
+        }
+        i += 1;
+    }
+};
+
+// A delimiter row's columns' places (|---|:--:|--:|), null when it isn't one.
+delims_of := proc(a: Allocator, line: *[]u8, out: *mut List(types.Align)) -> bool {
+    cells: List(*[]u8) = .{ };
+    defer cells mut&.drop(a);
+    if line.len == 0 { return false }
+    has_bar := false;
+    for b: in line { if b* == '|' { has_bar = true } }
+    cells_of(a, line, cells mut&);
+    for cell: in cells.elems {
+        s := cell*;
+        if s.len == 0 { return false }
+        left := s[0]* == ':';
+        right := s[s.len - 1]* == ':';
+        inner := s[(1 if left else 0)..(s.len - 1 if right else s.len)];
+        if inner.len == 0 { return false }
+        for b: in inner { if b* != '-' { return false } }
+        oom(out.append(a, .center if left and right else .end if right else .start));
+    }
+    return has_bar or cells.elems.len > 1;
+};
+
+table_starts := proc(src: *[]u8, i: usize) -> bool {
+    e := line_end(src, i);
+    if e >= src.len { return false }
+    head := src[i..e];
+    bar := false;
+    for b: in head { if b* == '|' { bar = true } }
+    if !bar { return false }
+    d := src[e + 1..line_end(src, e + 1)];
+    if !blank(d) {
+        for b: in d { if b* != '|' and b* != '-' and b* != ':' and b* != ' ' and b* != '\t' and b* != '\r' { return false } }
+        has_dash := false;
+        for b: in d { if b* == '-' { has_dash = true } }
+        return has_dash;
+    }
+    return false;
+};
+
+// A table from line `i`: where what follows starts.
+table := proc(c: *mut Ctx, src: *[]u8, i: usize) -> usize {
+    u := c*.u;
+    a := u*.a;
+    t := u*.theme;
+    e := line_end(src, i);
+    d := line_end(src, e + 1);
+    aligns: List(types.Align) = .{ };
+    defer aligns mut&.drop(a);
+    head: List(*[]u8) = .{ };
+    defer head mut&.drop(a);
+    cells_of(a, src[i..e], head mut&);
+    if !delims_of(a, src[e + 1..d], aligns mut&) or aligns.elems.len != head.elems.len {
+        // not a table after all: a paragraph
+        _ = inline(c, trim(src[i..e]), c*.faces.body, true, .{ .width = .grow });
+        return e + 1;
+    }
+    n := head.elems.len;
+    _ = u.open(u.id_next(), .{ .direction = .grid, .columns = u32.from(n), .border = 1.0, .border_color = t.border, .radius = t.radius, .clip = true });
+    row: List(*[]u8) = .{ };
+    defer row mut&.drop(a);
+    line_no: u32 = 0;
+    j := d + 1 if d < src.len else d;
+    // the head row, then the rows until a blank line or one without |
+    with header := true while true {
+        cells := head.elems;
+        if !header {
+            if j >= src.len { break }
+            le := line_end(src, j);
+            l := src[j..le];
+            bar := false;
+            for b: in l { if b* == '|' { bar = true } }
+            if blank(l) or !bar { break }
+            row mut&.clear();
+            cells_of(a, l, row mut&);
+            cells = row.elems;
+            j = le + 1 if le < src.len else le;
+            line_no += 1;
+        }
+        fill := t.panel if header else (t.field if line_no % 2 == 0 else types.CLEAR);
+        for k: in 0..n {
+            _ = u.open(u.id_next(), .{ .direction = .column, .width = .grow, .height = .grow, .padding = Insets.xy(t.spacing + 2.0, t.spacing / 2.0 + 1.0), .fill = fill, .align_x = aligns.elems[k]* });
+            text := cells[k]* if k < cells.len else std.mem.empty(u8);
+            _ = inline(c, text, c*.faces.bold if header else c*.faces.body, false, .{ });
+            u.close();
+        }
+        header = false;
+    }
+    u.close();
+    return j;
+};
+
+// ---------------------------------------------------------------- inline
+
+TokKind := union {
+    text:,                  // bytes s..e (or `lit`)
+    delim:,                 // a run of *, _ or ~: its `n` unmatched ones show
+    code:,                  // code in a sentence: bytes s..e
+    open:,                  // [ or ![ of a link or picture (when matched)
+    close:,
+    soft:,                  // a line break inside a paragraph: a space
+    hard:,                  // a line break kept
+};
+
+Tok := struct {
+    kind: TokKind,
+    s: usize = 0,
+    e: usize = 0,
+    lit: ?*str = null,
+    ch: u8 = 0,
+    n: usize = 0,
+    orig: usize = 0,
+    can_open: bool = false,
+    can_close: bool = false,
+    done: bool = false,     // a delimiter run that can't be matched any more
+    link: u32 = 0,          // open, close: the link's number (0: a picture's words)
+    image: bool = false,
+    active: bool = true,    // [: may still start a link
+};
+
+// A pair of delimiter runs: italic (1), bold (2) or a line through (3)
+// between tokens `o` and `c`.
+Pair := struct { o: usize, c: usize, kind: u8 };
+
+punct := proc(b: u8) -> bool {
+    return b >= '!' and b <= '/' or b >= ':' and b <= '@' or b >= '[' and b <= '`' or b >= '{' and b <= '~';
+};
+
+space := proc(b: u8) -> bool {
+    return b == ' ' or b == '\t' or b == '\n' or b == '\r';
+};
+
+ENTITIES := ["amp"&, "lt"&, "gt"&, "quot"&, "apos"&, "nbsp"&, "copy"&, "reg"&, "trade"&, "mdash"&, "ndash"&, "hellip"&, "laquo"&, "raquo"&, "middot"&, "times"&, "deg"&, "euro"&];
+ENTITY_TEXT := ["&"&, "<"&, ">"&, "\""&, "'"&, "\u{a0}"&, "\u{a9}"&, "\u{ae}"&, "\u{2122}"&, "\u{2014}"&, "\u{2013}"&, "\u{2026}"&, "\u{ab}"&, "\u{bb}"&, "\u{b7}"&, "\u{d7}"&, "\u{b0}"&, "\u{20ac}"&];
+
+starts := proc(t: *[]u8, i: usize, prefix: *str) -> bool {
+    return i + prefix.len <= t.len and t[i..i + prefix.len].eq(prefix);
+};
+
+// A paragraph's (or heading's, or cell's) text as rich text in `font`:
+// whether a link in it was clicked.
+inline := proc(c: *mut Ctx, t: *[]u8, font: Font, wrap: bool, b: Box) -> bool {
+    u := c*.u;
+    a := u*.a;
+    toks: List(Tok) = .{ };
+    defer toks mut&.drop(a);
+    pairs: List(Pair) = .{ };
+    defer pairs mut&.drop(a);
+    brackets: List(usize) = .{ };
+    defer brackets mut&.drop(a);
+    urls: List(*[]u8) = .{ };
+    defer urls mut&.drop(a);
+    from: usize = 0;            // where the text not yet in a token starts
+    i: usize = 0;
+    while i < t.len {
+        ch := t[i]*;
+        if ch == '\\' and i + 1 < t.len and (punct(t[i + 1]*) or t[i + 1]* == '\n') {
+            flush(a, toks mut&, from, i);
+            if t[i + 1]* == '\n' {
+                oom(toks mut&.append(a, Tok{ .kind = .hard }));
+                i += 2;
+                while i < t.len and (t[i]* == ' ' or t[i]* == '\t') { i += 1 }
+            } else {
+                oom(toks mut&.append(a, Tok{ .kind = .text, .s = i + 1, .e = i + 2 }));
+                i += 2;
+            }
+            from = i;
+            continue;
+        }
+        if ch == '\n' {
+            // two spaces or more before it: a break kept
+            end := i;
+            while end > from and t[end - 1]* == ' ' { end -= 1 }
+            flush(a, toks mut&, from, end);
+            oom(toks mut&.append(a, Tok{ .kind = .hard if i - end >= 2 else .soft }));
+            i += 1;
+            while i < t.len and (t[i]* == ' ' or t[i]* == '\t') { i += 1 }
+            from = i;
+            continue;
+        }
+        if ch == '`' {
+            n: usize = 0;
+            while i + n < t.len and t[i + n]* == '`' { n += 1 }
+            // the closing run of as many
+            j := i + n;
+            found := false;
+            while j < t.len {
+                if t[j]* == '`' {
+                    m: usize = 0;
+                    while j + m < t.len and t[j + m]* == '`' { m += 1 }
+                    if m == n {
+                        found = true;
+                        break;
+                    }
+                    j += m;
+                } else {
+                    j += 1;
+                }
+            }
+            if found {
+                flush(a, toks mut&, from, i);
+                s := i + n;
+                e := j;
+                if e - s >= 2 and t[s]* == ' ' and t[e - 1]* == ' ' and !blank(t[s..e]) {
+                    s += 1;
+                    e -= 1;
+                }
+                oom(toks mut&.append(a, Tok{ .kind = .code, .s = s, .e = e }));
+                i = j + n;
+                from = i;
+            } else {
+                i += n;
+            }
+            continue;
+        }
+        if ch == '*' or ch == '_' or ch == '~' {
+            n: usize = 0;
+            while i + n < t.len and t[i + n]* == ch { n += 1 }
+            before := t[i - 1]* if i > 0 else ' ';
+            after := t[i + n]* if i + n < t.len else ' ';
+            left := !space(after) and (!punct(after) or space(before) or punct(before));
+            right := !space(before) and (!punct(before) or space(after) or punct(after));
+            flush(a, toks mut&, from, i);
+            tk := Tok{ .kind = .delim, .s = i, .e = i + n, .ch = ch, .n = n, .orig = n };
+            if ch == '_' {
+                tk.can_open = left and (!right or punct(before));
+                tk.can_close = right and (!left or punct(after));
+            } else {
+                tk.can_open = left;
+                tk.can_close = right;
+            }
+            if ch == '~' and n > 2 {
+                tk.can_open = false;
+                tk.can_close = false;
+            }
+            oom(toks mut&.append(a, tk));
+            i += n;
+            from = i;
+            continue;
+        }
+        if ch == '[' or ch == '!' and i + 1 < t.len and t[i + 1]* == '[' {
+            flush(a, toks mut&, from, i);
+            img := ch == '!';
+            oom(brackets mut&.append(a, toks.elems.len));
+            oom(toks mut&.append(a, Tok{ .kind = .text, .lit = "!["& if img else "["&, .image = img }));
+            i += 2 if img else 1;
+            from = i;
+            continue;
+        }
+        if ch == ']' and brackets.elems.len > 0 {
+            flush(a, toks mut&, from, i);
+            o := brackets.elems[brackets.elems.len - 1]*;
+            brackets mut&.truncate(brackets.elems.len - 1);
+            opener := toks.elems[o];
+            (url:, after:) = link_after(c, t, i + 1, t[label_start(toks.elems, o, t)..i]);
+            if opener*.active and after > 0 {
+                n := u32.from(urls.elems.len + 1);
+                oom(urls mut&.append(a, url));
+                opener*.kind = .open;
+                opener*.link = 0 if opener*.image else n;
+                oom(toks mut&.append(a, Tok{ .kind = .close, .link = opener*.link, .image = opener*.image }));
+                emphasis(toks.elems, o + 1, pairs mut&, a);
+                for k: in o + 1..toks.elems.len { if toks.elems[k]*.kind == .delim { toks.elems[k]*.done = true } }
+                // no links inside links
+                if !opener*.image {
+                    for k: in brackets.elems { toks.elems[k*]*.active = false }
+                }
+                i = after;
+            } else {
+                oom(toks mut&.append(a, Tok{ .kind = .text, .lit = "]"& }));
+                i += 1;
+            }
+            from = i;
+            continue;
+        }
+        if ch == '<' {
+            // <scheme:...> or <name@host>
+            j := i + 1;
+            while j < t.len and t[j]* != '>' and t[j]* != '<' and !space(t[j]*) { j += 1 }
+            if j < t.len and t[j]* == '>' and j > i + 1 and is_autolink(t[i + 1..j]) {
+                flush(a, toks mut&, from, i);
+                n := u32.from(urls.elems.len + 1);
+                oom(urls mut&.append(a, t[i + 1..j]));
+                oom(toks mut&.append(a, Tok{ .kind = .open, .link = n }));
+                oom(toks mut&.append(a, Tok{ .kind = .text, .s = i + 1, .e = j }));
+                oom(toks mut&.append(a, Tok{ .kind = .close, .link = n }));
+                i = j + 1;
+                from = i;
+                continue;
+            }
+        }
+        if (ch == 'h' or ch == 'w') and (i == 0 or space(t[i - 1]*) or t[i - 1]* == '(') and (starts(t, i, "https://"&) or starts(t, i, "http://"&) or starts(t, i, "www."&)) {
+            j := i;
+            while j < t.len and !space(t[j]*) and t[j]* != '<' { j += 1 }
+            // what ends a sentence isn't part of the address
+            while j > i and (t[j - 1]* == '.' or t[j - 1]* == ',' or t[j - 1]* == ':' or t[j - 1]* == ';' or t[j - 1]* == '!' or t[j - 1]* == '?' or t[j - 1]* == ')' or t[j - 1]* == '"' or t[j - 1]* == '\'') { j -= 1 }
+            if j > i + 7 {
+                flush(a, toks mut&, from, i);
+                n := u32.from(urls.elems.len + 1);
+                oom(urls mut&.append(a, t[i..j]));
+                oom(toks mut&.append(a, Tok{ .kind = .open, .link = n }));
+                oom(toks mut&.append(a, Tok{ .kind = .text, .s = i, .e = j }));
+                oom(toks mut&.append(a, Tok{ .kind = .close, .link = n }));
+                i = j;
+                from = i;
+                continue;
+            }
+        }
+        if ch == '&' {
+            j := i + 1;
+            while j < t.len and j < i + 10 and t[j]* != ';' { j += 1 }
+            if j < t.len and t[j]* == ';' {
+                name := t[i + 1..j];
+                for k: in 0..ENTITIES.len {
+                    if name.eq(ENTITIES[k]) {
+                        flush(a, toks mut&, from, i);
+                        oom(toks mut&.append(a, Tok{ .kind = .text, .lit = ENTITY_TEXT[k] }));
+                        i = j + 1;
+                        from = i;
+                        break;
+                    }
+                }
+                if from == i { continue }
+            }
+        }
+        i += 1;
+    }
+    flush(a, toks mut&, from, t.len);
+    emphasis(toks.elems, 0, pairs mut&, a);
+
+    // how each token looks: the pairs and links around it
+    n := toks.elems.len;
+    depth: List([4]i32) = .{ };      // italic, bold, through, picture words
+    defer depth mut&.drop(a);
+    oom(depth mut&.resize(a, n + 1));
+    for d: in depth.elems { d* = [0, 0, 0, 0] }
+    for p: in pairs.elems {
+        k := usize.from(p*.kind - 1);
+        depth.elems[p*.o + 1]*[k] += 1;
+        depth.elems[p*.c]*[k] -= 1;
+    }
+    for k: in 0..n {
+        tk := toks.elems[k];
+        if tk*.kind == .open and tk*.image {
+            depth.elems[k + 1]*[3] += 1;
+        }
+        if tk*.kind == .close and tk*.image { depth.elems[k]*[3] -= 1 }
+    }
+    f := c*.faces;
+    heading := !same(font, f.body) and !same(font, f.bold);
+    u.rich_open(b, wrap);
+    level: [4]i32 = [0, 0, 0, 0];
+    link: u32 = 0;
+    for k: in 0..n {
+        for q: in 0..4 { level[q] += depth.elems[k]*[q] }
+        tk := toks.elems[k];
+        st := Style{ .font = font, .color = c*.color, .link = link };
+        italic := level[0] > 0 or level[3] > 0;
+        bold := level[1] > 0;
+        if !heading {
+            st.font = f.bold_italic if bold and italic else f.bold if bold else f.italic if italic else font;
+        } else if italic and !bold {
+            st.font = font;
+        }
+        if level[2] > 0 { st.strike = true }
+        if link != 0 { st.color = null }            // the theme's link colour
+        if level[3] > 0 { st.color = u*.theme.text_dim }
+        switch tk*.kind {
+            .text do {
+                if tk*.lit? => l: { u.span_bytes(l, st) } else { u.span_bytes(t[tk*.s..tk*.e], st) }
+            }
+            .delim do { u.span_bytes(t[tk*.s..tk*.s + tk*.n], st) }
+            .code do {
+                st.font = f.code;
+                st.background = u*.theme.code? orelse u*.theme.field;
+                // line breaks in it as spaces
+                s := tk*.s;
+                for q: in tk*.s..tk*.e {
+                    if t[q]* == '\n' {
+                        u.span_bytes(t[s..q], st);
+                        u.span_bytes(" "&, st);
+                        s = q + 1;
+                    }
+                }
+                u.span_bytes(t[s..tk*.e], st);
+            }
+            .open do { link = tk*.link }
+            .close do { link = 0 }
+            .soft do { u.span_bytes(" "&, st) }
+            .hard do { u.span_bytes("\n"&, st) }
+        }
+    }
+    clicked := u.rich_close();
+    if clicked != 0 and usize.from(clicked) <= urls.elems.len {
+        u*.md_url mut&.clear();
+        oom(u*.md_url mut&.extend(a, urls.elems[usize.from(clicked - 1)]*));
+        c*.clicked = true;
+        return true;
+    }
+    return false;
+};
+
+same := proc(a: Font, b: Font) -> bool {
+    return rich.same_font(a, b);
+};
+
+flush := proc(a: Allocator, toks: *mut List(Tok), s: usize, e: usize) {
+    if e > s { oom(toks.append(a, Tok{ .kind = .text, .s = s, .e = e })) }
+};
+
+// Where the words of the bracket opened by token `o` start in `t`.
+label_start := proc(toks: *[]Tok, o: usize, t: *[]u8) -> usize {
+    // the token after the opener starts its words; none: the words are empty
+    for k: in o + 1..toks.len {
+        tk := toks[k];
+        switch tk*.kind {
+            .text do { if tk*.lit == null { return tk*.s } }
+            .delim do { return tk*.s }
+            .code do { return tk*.s - 1 }
+            else { }
+        }
+    }
+    return t.len;
+};
+
+// After a ]: (inline link) or [label] or a [label] alone: its address and
+// where what follows it starts (0: not a link).
+link_after := proc(c: *Ctx, t: *[]u8, at: usize, words: *[]u8) -> (*[]u8, usize) {
+    none := std.mem.empty(u8);
+    if at < t.len and t[at]* == '(' {
+        i := at + 1;
+        while i < t.len and space(t[i]*) { i += 1 }
+        s := i;
+        e := i;
+        if i < t.len and t[i]* == '<' {
+            s = i + 1;
+            while i < t.len and t[i]* != '>' and t[i]* != '\n' { i += 1 }
+            if i >= t.len or t[i]* != '>' { return (none, 0) }
+            e = i;
+            i += 1;
+        } else {
+            depth := 0;
+            while i < t.len and !space(t[i]*) {
+                if t[i]* == '(' { depth += 1 }
+                if t[i]* == ')' {
+                    if depth == 0 { break }
+                    depth -= 1;
+                }
+                if t[i]* == '\\' and i + 1 < t.len { i += 1 }
+                i += 1;
+            }
+            e = i;
+        }
+        while i < t.len and space(t[i]*) { i += 1 }
+        // a title: "..." '...' or (...)
+        if i < t.len and (t[i]* == '"' or t[i]* == '\'' or t[i]* == '(') {
+            q := ')' if t[i]* == '(' else t[i]*;
+            i += 1;
+            while i < t.len and t[i]* != q { i += 1 }
+            if i >= t.len { return (none, 0) }
+            i += 1;
+            while i < t.len and space(t[i]*) { i += 1 }
+        }
+        if i < t.len and t[i]* == ')' { return (t[s..e], i + 1) }
+        return (none, 0);
+    }
+    if at < t.len and t[at]* == '[' {
+        j := at + 1;
+        while j < t.len and t[j]* != ']' { j += 1 }
+        if j < t.len {
+            label := t[at + 1..j] if j > at + 1 else words;
+            if find_ref(c, label)? => url: { return (url, j + 1) }
+            return (none, 0);
+        }
+    }
+    if find_ref(c, words)? => url: { return (url, at) }
+    return (none, 0);
+};
+
+is_autolink := proc(s: *[]u8) -> bool {
+    // a scheme (letters, then :) or an address with @
+    i: usize = 0;
+    while i < s.len and (s[i]* >= 'a' and s[i]* <= 'z' or s[i]* >= 'A' and s[i]* <= 'Z' or i > 0 and (s[i]* == '+' or s[i]* == '.' or s[i]* == '-' or s[i]* >= '0' and s[i]* <= '9')) { i += 1 }
+    if i >= 2 and i < s.len and s[i]* == ':' { return true }
+    at := false;
+    for b: in s { if b* == '@' { at = true } }
+    return at;
+};
+
+// Matches the delimiter runs from token `bottom` on (CommonMark's rules:
+// the nearest opener of the same kind, the rule of three for * and _, ~
+// only with as many).
+emphasis := proc(toks: *mut []Tok, bottom: usize, pairs: *mut List(Pair), a: Allocator) {
+    c := bottom;
+    while c < toks.len {
+        closer := toks[c];
+        if closer*.kind != .delim or !closer*.can_close or closer*.n == 0 or closer*.done {
+            c += 1;
+            continue;
+        }
+        found := false;
+        with o := c while o > bottom {
+            o -= 1;
+            op := toks[o];
+            if op*.kind != .delim or op*.ch != closer*.ch or !op*.can_open or op*.n == 0 or op*.done { continue }
+            if op*.ch == '~' {
+                if op*.n != closer*.n { continue }
+            } else if (op*.can_close or closer*.can_open) and (op*.orig + closer*.orig) % 3 == 0 and !(op*.orig % 3 == 0 and closer*.orig % 3 == 0) {
+                continue;
+            }
+            used: usize = 1;
+            kind: u8 = 1;
+            if op*.ch == '~' {
+                used = op*.n;
+                kind = 3;
+            } else if op*.n >= 2 and closer*.n >= 2 {
+                used = 2;
+                kind = 2;
+            }
+            op*.n -= used;
+            closer*.n -= used;
+            oom(pairs.append(a, Pair{ .o = o, .c = c, .kind = kind }));
+            // the runs between can't be matched any more
+            for k: in o + 1..c { if toks[k]*.kind == .delim { toks[k]*.done = true } }
+            found = true;
+            break;
+        }
+        if !found or closer*.n == 0 { c += 1 }
+    }
+};
