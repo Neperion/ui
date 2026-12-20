@@ -1,8 +1,10 @@
 // Text to edit: fields (a hint, a password, read only, a length limit) and
-// a text area of notes. Shared by examples/text.nox (in a window), the
-// page's "Text" tab (examples/page.nox) and the tests.
+// a text area of notes, and a variable font moved along its axes by two
+// sliders. Shared by examples/text.nox (in a window), the page's "Text"
+// tab (examples/page.nox) and the tests.
 std := import("std.nox");
 using std.prelude;
+builtin := import("builtin");
 ui := import("../ui.nox");
 
 export {
@@ -17,7 +19,15 @@ Text := struct {
     notes: String = .{ },
     started: bool = false,
     said: u32 = 0,
+    variable: ?ui.Font = null,      // the variable font's face
+    weight: f32 = 400.0,
+    width: f32 = 100.0,
 };
+
+// The variable Noto Sans (its weight and width axes), cut down to the
+// sample's letters (tools/make_page_fonts.py).
+VARIABLE := builtin.read_file("fonts/page-variable.ttf");
+SAMPLE := "Handgloves: one font, thin to black, narrow to wide.";
 
 Text.drop := proc(this: *mut Self, a: std.mem.Allocator) {
     this*.name mut&.drop(a);
@@ -34,6 +44,10 @@ Text.describe := proc(this: *mut Self, u: *mut ui.Ui) {
         a := u*.a;
         _ = this*.notes mut&.append(a, NOTES&);
         _ = this*.code mut&.append(a, "nox-ui 0.1"&);
+        switch u*.fonts mut&.add(VARIABLE&, 26.0) {
+            .ok => f: do { this*.variable = f }
+            .err do { }
+        }
         this*.started = true;
     }
     u.panel(.{ .width = .grow, .height = .grow, .gap = 10.0 }, proc() {
@@ -54,6 +68,18 @@ Text.describe := proc(this: *mut Self, u: *mut ui.Ui) {
             u.box(.{ .width = .{ .fixed = 90.0 } }, proc() { u.label("Version") });
             _ = u.text_field_with("code"&, this*.code mut&, .{ .read_only = true });
         });
+        if this*.variable? => vf: {
+            u*.fonts mut&.set_variations(vf, [ui.Variation{ .axis = "wght"&, .value = this*.weight }, ui.Variation{ .axis = "wdth"&, .value = this*.width }]&);
+            u.row(.{ .width = .grow, .gap = 8.0, .align_y = .center }, proc() {
+                u.box(.{ .width = .{ .fixed = 90.0 } }, proc() { u.label("Weight") });
+                _ = u.slider("weight"&, this*.weight mut&, 100.0, 900.0);
+                u.box(.{ .width = .{ .fixed = 44.0 } }, proc() { u.label(f"{i32.from(this*.weight + 0.5)}") });
+                u.box(.{ .width = .{ .fixed = 50.0 } }, proc() { u.label("Width") });
+                _ = u.slider("width"&, this*.width mut&, 62.5, 100.0);
+                u.box(.{ .width = .{ .fixed = 44.0 } }, proc() { u.label(f"{i32.from(this*.width + 0.5)}%") });
+            });
+            u.label_styled(SAMPLE, vf, u*.theme.text);
+        }
         u.label("Notes");
         _ = u.text_area("notes"&, this*.notes mut&, .{ .height = .grow, .min_height = 80.0 });
         if this*.said > 0 and this*.name&.len() > 0 {

@@ -197,6 +197,36 @@ main := proc() -> Result(Error, i32) {
         check(f32.from(u32.from(lit3 > 60)), 1.0, "سلام عليكم drawn"&);
     }
 
+    // a variable font: its axes, a face moved along them, one moved where it is
+    {
+        vbytes := try std.fs.read_file(s, a, "examples/fonts/page-variable.ttf"&);
+        defer a.free(vbytes);
+        f := ui.Fonts.builtin(a);
+        defer f mut&.drop();
+        noto := f mut&.add(vbytes, 20.0).ok orelse panic("the variable font doesn't read");
+        check(f32.from(f&.axis_count(noto)), 2.0, "Noto Sans: two axes"&);
+        if f&.axis(noto, 0)? => wght: { check(wght.max, 900.0, "its weight axis goes to 900"&) }
+        check(f32.from(f&.axis_count(.regular)), 0.0, "Inter (the built-in font): none"&);
+        regular := f&.get(noto).measure("Handgloves"&);
+        black := f mut&.vary(noto, [ui.Variation{ .axis = "wght"&, .value = 900.0 }]&).ok orelse panic("vary");
+        narrow := f mut&.vary(noto, [ui.Variation{ .axis = "wdth"&, .value = 62.5 }]&).ok orelse panic("vary");
+        wide_black := f&.get(black).measure("Handgloves"&);
+        thin := f&.get(narrow).measure("Handgloves"&);
+        println(f"Handgloves: {regular} px, black {wide_black}, narrow {thin}");
+        check(f32.from(u32.from(wide_black > regular * 1.05 and thin < regular * 0.9)), 1.0, "Handgloves wider black, narrower narrow"&);
+        check(f&.axis_value(black, 0), 900.0, "the black face's weight"&);
+        check(f&.axis_value(noto, 0), 400.0, "the first face where it was"&);
+        key := f&.key(noto);
+        f mut&.set_variations(noto, [ui.Variation{ .axis = "wght"&, .value = 900.0 }]&);
+        check(f&.get(noto).measure("Handgloves"&), wide_black, "moved where it is: as black"&);
+        check(f32.from(u32.from(f&.key(noto) != key)), 1.0, "its glyphs drawn again (a new key)"&);
+        key2 := f&.key(noto);
+        f mut&.set_variations(noto, [ui.Variation{ .axis = "wght"&, .value = 900.0 }]&);
+        check(f32.from(u32.from(f&.key(noto) == key2)), 1.0, "not moved: glyphs kept"&);
+        g := f mut&.glyph(noto, 0, u32.from('H'));
+        check(f32.from(u32.from(g.w > 10)), 1.0, "H drawn black"&);
+    }
+
     // the system's fallback fonts (Linux with WenQuanYi Zen Hei: CJK)
     wqy := "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"&;
     if std.fs.exists(s, wqy) {
