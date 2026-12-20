@@ -1,0 +1,1026 @@
+// macOS: the accessibility tree through NSAccessibility, for VoiceOver
+// (and Voice Control, Accessibility Inspector and the test tools that
+// drive a program by its controls).
+//
+// A node a client asks for is an object of a class made here,
+// NoxUiAccessNode (an NSAccessibilityElement): made when first asked for,
+// released when its node goes. Its methods read the last tree the Ui gave
+// (`update`) by the node's id, so a node that went away answers nothing.
+// media's view (NoxMediaView) gets the methods that lead in: its children
+// (the root's), the focused node and the node under a point; the view
+// itself stays out of the tree, as AppKit's views do. Clients ask on the
+// main thread, inside media's event loop: what they ask for (press,
+// increment, a value, the focus) waits for the next frame, and the window
+// is woken for it.
+//
+// Notifications: the focus, values, titles, rows opening and closing,
+// menus opening, nodes going, the layout, and status notices (read out as
+// announcements). Roles follow what browsers give VoiceOver for the same
+// controls. Built on media's Objective-C runtime helpers.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+types := import("types.nox");
+core := import("core.nox");
+access := import("access.nox");
+media_lib := import("media");
+objc := import("media/platform/objc.nox");
+
+export { attach }
+
+Ui := core.Ui;
+Tree := access.Tree;
+Node := access.Node;
+Allocator := std.mem.Allocator;
+NO_NODE := access.NO_NODE;
+Obj := objc.Obj;
+Sel := objc.Sel;
+Point := objc.Point;
+Size := objc.Size;
+Rect := objc.Rect;
+send := objc.send;
+string := objc.string;
+
+// NSRange
+TextRange := struct.ordered { location: usize = 0, length: usize = 0 };
+
+// A request a client made, for the next frame (its text in `texts`).
+Asked := struct {
+    request: access.Request,
+    text: [2]u32 = [0, 0],
+    has_text: bool = false,
+};
+
+Adapter := struct {
+    a: Allocator,
+    window: *mut media_lib.Window,
+    view: Obj,
+    tree: Tree = .{ },                      // the last frame's, as the elements read it
+    before: Tree = .{ },                    // the one before (what changed is told)
+    told: bool = false,                     // `tree` holds a frame's tree
+    asked: bool = false,                    // a client asked something
+    woken: bool = false,                    // the window was woken for the first tree
+    voice_over: bool = false,               // VoiceOver is on (looked for now and then)
+    looked: u32 = LOOK_EVERY,               // frames since it was looked for
+    index: HashMap(u64, u32) = .{ },        // the tree's nodes by id
+    objects: HashMap(u64, usize) = .{ },    // the elements made, by node id
+    ids: HashMap(usize, u64) = .{ },        //   and their ids, by element
+    gone: List(u64) = .{ },                 // scratch: ids of elements to let go
+    queue: List(Asked) = .{ },
+    texts: List(u8) = .{ },
+};
+
+LOOK_EVERY: u32 = 30;
+MAX_ADAPTERS: usize = 8;
+
+// The windows read (an element finds its adapter here).
+static adapters: [MAX_ADAPTERS]?*mut Adapter = [null].repeat(MAX_ADAPTERS);
+
+// AppKit's procedures and the message sends with rectangles, found once.
+Kit := struct {
+    tried: bool = false,
+    ok: bool = false,
+    node_class: Obj = null,
+    post: usize = 0,                        // NSAccessibilityPostNotification
+    post_info: usize = 0,                   // NSAccessibilityPostNotificationWithUserInfo
+    role_description: usize = 0,            // NSAccessibilityRoleDescription
+    msg: usize = 0,                         // objc_msgSend
+    msg_rect: usize = 0,                    // for rectangles: objc_msgSend_stret on x86-64
+};
+
+static kit: Kit = .{ };
+
+ARM := builtin.target.arch == .aarch64;
+
+// Type strings: a BOOL is `bool` on arm64, `signed char` on x86-64.
+T_OBJ: *str = "@@:\x00"&;
+T_BOOL: *str = "B@:\x00"& if ARM else "c@:\x00"&;
+T_SET_BOOL: *str = "v@:B\x00"& if ARM else "v@:c\x00"&;
+T_SET_OBJ: *str = "v@:@\x00"&;
+T_ALLOWED: *str = "B@::\x00"& if ARM else "c@::\x00"&;
+T_RECT: *str = "{CGRect={CGPoint=dd}{CGSize=dd}}@:\x00"&;
+T_POINT: *str = "@@:{CGPoint=dd}\x00"&;
+T_RANGE: *str = "{_NSRange=QQ}@:\x00"&;
+T_INT: *str = "q@:\x00"&;
+
+// Attaches screen readers to window `win`; null when AppKit's
+// accessibility classes aren't there.
+attach := proc(a: Allocator, win: *mut media_lib.Window) -> ?access.Reader {
+    if std.os.getenv("NOX_UI_ACCESS"&)? => v: {
+        if v.len == 1 and v[0]* == '0' { return null }      // turned off
+    }
+    trace("attach"&);
+    if !objc.load() { return null }                         // (media's first window loaded it already)
+    view := win*.s*.view;                                   // media's NoxMediaView
+    if view == null { return null }
+    if !start() { return null }
+    trace("classes"&);
+    slot: ?usize = null;
+    for s: in adapters&, k: in 0.. {
+        if s* == null and slot == null { slot = k }
+    }
+    at := slot? orelse return null;
+    ad := a.create(Adapter).ok orelse panic("ui: out of memory");
+    ad* = .{ .a = a, .window = win, .view = objc.retain(view) };
+    adapters[at] = ad;
+    trace("attached"&);
+    return .{
+        .ctx = usize.from(ad),
+        .listening = listening&,
+        .update = update&,
+        .take = take&,
+        .drop = drop&,
+    };
+};
+
+// NOX_UI_ACCESS_TRACE=1 says each step of attaching (for when a screen
+// reader doesn't see the program)
+trace := proc(what: *str) {
+    if std.os.getenv("NOX_UI_ACCESS_TRACE"&) != null { std.io.eprintln(f"ui access: {what*}") }
+};
+
+// Finds AppKit's procedures and makes the element class, once; adds the
+// view's methods. False when this macOS has no NSAccessibilityElement
+// (before 10.10).
+start := proc() -> bool {
+    if kit.tried { return kit.ok }
+    kit.tried = true;
+    kit.post = objc.sym("NSAccessibilityPostNotification\x00"&);
+    kit.post_info = objc.sym("NSAccessibilityPostNotificationWithUserInfo\x00"&);
+    kit.role_description = objc.sym("NSAccessibilityRoleDescription\x00"&);
+    kit.msg = objc.sym("objc_msgSend\x00"&);
+    kit.msg_rect = objc.sym("objc_msgSend_stret\x00"&) if builtin.target.arch == .x86_64 else kit.msg;
+    if kit.post == 0 or kit.msg == 0 or kit.msg_rect == 0 { return false }
+    view_class := objc.class("NoxMediaView\x00"&);
+    if view_class == null or objc.class("NSAccessibilityElement\x00"&) == null { return false }
+    kit.node_class = objc.class("NoxUiAccessNode\x00"&);
+    if kit.node_class == null {
+        c := objc.make_class("NSAccessibilityElement\x00"&, "NoxUiAccessNode\x00"&);
+        if c == null { return false }
+        add(c, "isAccessibilityElement\x00"&, usize.from(node_is_element&), T_BOOL);
+        add(c, "accessibilityRole\x00"&, usize.from(node_role&), T_OBJ);
+        add(c, "accessibilitySubrole\x00"&, usize.from(node_subrole&), T_OBJ);
+        add(c, "accessibilityRoleDescription\x00"&, usize.from(node_role_description&), T_OBJ);
+        add(c, "accessibilityLabel\x00"&, usize.from(node_label&), T_OBJ);
+        add(c, "accessibilityValue\x00"&, usize.from(node_value&), T_OBJ);
+        add(c, "accessibilityMinValue\x00"&, usize.from(node_min&), T_OBJ);
+        add(c, "accessibilityMaxValue\x00"&, usize.from(node_max&), T_OBJ);
+        add(c, "accessibilityHelp\x00"&, usize.from(node_help&), T_OBJ);
+        add(c, "accessibilityIdentifier\x00"&, usize.from(node_identifier&), T_OBJ);
+        add(c, "accessibilityFrame\x00"&, usize.from(node_frame&), T_RECT);
+        add(c, "accessibilityParent\x00"&, usize.from(node_parent&), T_OBJ);
+        add(c, "accessibilityChildren\x00"&, usize.from(node_children&), T_OBJ);
+        add(c, "accessibilityVisibleChildren\x00"&, usize.from(node_children&), T_OBJ);
+        add(c, "accessibilitySelectedChildren\x00"&, usize.from(node_selected_children&), T_OBJ);
+        add(c, "accessibilityWindow\x00"&, usize.from(node_window&), T_OBJ);
+        add(c, "accessibilityTopLevelUIElement\x00"&, usize.from(node_window&), T_OBJ);
+        add(c, "isAccessibilityEnabled\x00"&, usize.from(node_enabled&), T_BOOL);
+        add(c, "isAccessibilityFocused\x00"&, usize.from(node_focused&), T_BOOL);
+        add(c, "setAccessibilityFocused:\x00"&, usize.from(node_set_focused&), T_SET_BOOL);
+        add(c, "isAccessibilitySelected\x00"&, usize.from(node_selected&), T_BOOL);
+        add(c, "setAccessibilitySelected:\x00"&, usize.from(node_set_selected&), T_SET_BOOL);
+        add(c, "isAccessibilityExpanded\x00"&, usize.from(node_expanded&), T_BOOL);
+        add(c, "setAccessibilityExpanded:\x00"&, usize.from(node_set_expanded&), T_SET_BOOL);
+        add(c, "isAccessibilityDisclosed\x00"&, usize.from(node_expanded&), T_BOOL);
+        add(c, "setAccessibilityDisclosed:\x00"&, usize.from(node_set_expanded&), T_SET_BOOL);
+        add(c, "accessibilityDisclosureLevel\x00"&, usize.from(node_disclosure_level&), T_INT);
+        add(c, "isAccessibilityModal\x00"&, usize.from(node_modal&), T_BOOL);
+        add(c, "isAccessibilityProtectedContent\x00"&, usize.from(node_protected&), T_BOOL);
+        add(c, "setAccessibilityValue:\x00"&, usize.from(node_set_value&), T_SET_OBJ);
+        add(c, "accessibilityNumberOfCharacters\x00"&, usize.from(node_characters&), T_INT);
+        add(c, "accessibilitySelectedText\x00"&, usize.from(node_selected_text&), T_OBJ);
+        add(c, "accessibilitySelectedTextRange\x00"&, usize.from(node_selected_range&), T_RANGE);
+        add(c, "accessibilityPerformPress\x00"&, usize.from(node_press&), T_BOOL);
+        add(c, "accessibilityPerformIncrement\x00"&, usize.from(node_increment&), T_BOOL);
+        add(c, "accessibilityPerformDecrement\x00"&, usize.from(node_decrement&), T_BOOL);
+        add(c, "accessibilityPerformShowMenu\x00"&, usize.from(node_show_menu&), T_BOOL);
+        add(c, "isAccessibilitySelectorAllowed:\x00"&, usize.from(node_allowed&), T_ALLOWED);
+        objc.register_class(c);
+        kit.node_class = c;
+    }
+    // the view's ways in (class_addMethod overrides NSView's in the subclass)
+    add(view_class, "accessibilityChildren\x00"&, usize.from(view_children&), T_OBJ);
+    add(view_class, "accessibilityFocusedUIElement\x00"&, usize.from(view_focused&), T_OBJ);
+    add(view_class, "accessibilityHitTest:\x00"&, usize.from(view_hit&), T_POINT);
+    kit.ok = true;
+    return true;
+};
+
+add := proc(c: Obj, name: *str, imp: usize, types: *str) {
+    objc.add_method(c, name, (objc.Imp).from(imp), types);
+};
+
+// ---------------------------------------------------------------- the Ui's side
+
+listening := proc(ctx: usize) -> bool {
+    ad := (*mut Adapter).from(ctx);
+    if ad*.asked { return true }
+    // VoiceOver switched on: looked for now and then (it asks the
+    // window's view as it starts, which counts too)
+    ad*.looked += 1;
+    if ad*.looked >= LOOK_EVERY {
+        ad*.looked = 0;
+        pool := objc.pool_push();
+        ad*.voice_over = voice_over_on();
+        objc.pool_pop(pool);
+    }
+    return ad*.voice_over;
+};
+
+voice_over_on := proc() -> bool {
+    ws := send(objc.class("NSWorkspace\x00"&), "sharedWorkspace\x00"&);
+    if !objc.responds(ws, "isVoiceOverEnabled\x00"&) { return false }   // (10.13)
+    return objc.get_bool(ws, "isVoiceOverEnabled\x00"&);
+};
+
+take := proc(ctx: usize, u: *mut Ui) {
+    ad := (*mut Adapter).from(ctx);
+    for q: in ad*.queue.elems {
+        r := q*.request;
+        if q*.has_text { r.text = ad*.texts.elems[usize.from(q*.text[0])..usize.from(q*.text[0] + q*.text[1])] }
+        u.request(r);
+    }
+    ad*.queue mut&.clear();
+    ad*.texts mut&.clear();
+};
+
+drop := proc(ctx: usize) {
+    ad := (*mut Adapter).from(ctx);
+    pool := objc.pool_push();
+    defer objc.pool_pop(pool);
+    for k: in 0..MAX_ADAPTERS {
+        if adapters[k]? => other: {
+            if usize.from(other) == ctx { adapters[k] = null }
+        }
+    }
+    // every element goes (a client still holding one gets nothing from it)
+    ad*.index mut&.clear();
+    ad.let_go();
+    objc.release(ad*.view);
+    ad*.tree mut&.drop(ad*.a);
+    ad*.before mut&.drop(ad*.a);
+    ad*.index mut&.drop(ad*.a);
+    ad*.objects mut&.drop(ad*.a);
+    ad*.ids mut&.drop(ad*.a);
+    ad*.gone mut&.drop(ad*.a);
+    ad*.queue mut&.drop(ad*.a);
+    ad*.texts mut&.drop(ad*.a);
+    ad*.a.destroy(ad);
+};
+
+update := proc(ctx: usize, tree: *Tree) {
+    ad := (*mut Adapter).from(ctx);
+    (ad*.before, ad*.tree) = (ad*.tree, ad*.before);
+    ad*.tree mut&.copy(ad*.a, tree);
+    ad*.index mut&.clear();
+    for n: in ad*.tree.nodes.elems, i: u32 in 0.. {
+        oom(ad*.index mut&.put(ad*.a, n*.id, i));
+    }
+    pool := objc.pool_push();
+    defer objc.pool_pop(pool);
+    ad.let_go();
+    if !ad*.told {
+        ad*.told = true;
+        if ad*.asked { post(ad.window_object(), "AXLayoutChanged"&) }     // (asked before there was a tree)
+        return;
+    }
+    if !(ad*.asked or ad*.voice_over) { return }
+    ad.tell_changes();
+};
+
+// Takes a client's request, for the next frame, and wakes the window.
+Adapter.ask := proc(this: *mut Self, r: access.Request) {
+    q := Asked{ .request = r };
+    q.request.text = null;
+    if r.text? => t: {
+        q.text = [u32.truncate(this*.texts.elems.len), u32.truncate(t.len)];
+        q.has_text = true;
+        oom(this*.texts mut&.extend(this*.a, t));
+    }
+    oom(this*.queue mut&.append(this*.a, q));
+    this*.window.wake();
+};
+
+// A client asked something: the tree is built from the next frame on.
+Adapter.heard := proc(this: *mut Self) {
+    this*.asked = true;
+    if !this*.told and !this*.woken {
+        this*.woken = true;
+        this*.window.wake();
+    }
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+// ---------------------------------------------------------------- elements
+
+// The last frame's node with this id (null: gone).
+Adapter.node := proc(this: *Self, id: u64) -> ?u32 {
+    return this*.index&.get(id);
+};
+
+// The element of node `i` (the view for the root), made when first asked for.
+Adapter.element := proc(this: *mut Self, i: u32) -> Obj {
+    if i == 0 or i == NO_NODE { return this*.view }
+    id := this*.tree&.node(i)*.id;
+    if this*.objects&.get(id)? => o: { return ([*mut]u8).from(o) }
+    made := send(send(kit.node_class, "alloc\x00"&), "init\x00"&);
+    if made == null { return this*.view }
+    key := usize.from(made? orelse return this*.view);
+    oom(this*.objects mut&.put(this*.a, id, key));
+    oom(this*.ids mut&.put(this*.a, key, id));
+    return made;
+};
+
+// The element of node `i` if a client has it already (null: none).
+Adapter.made := proc(this: *Self, i: u32) -> Obj {
+    if i == 0 { return this*.view }
+    if this*.objects&.get(this*.tree&.node(i)*.id)? => o: { return ([*mut]u8).from(o) }
+    return null;
+};
+
+// Lets the elements of nodes that went go.
+Adapter.let_go := proc(this: *mut Self) {
+    this*.gone mut&.clear();
+    with it := this*.objects&.iterator() while it mut&.next()? => e: {
+        if !this*.index&.contains(e.key*) { oom(this*.gone mut&.append(this*.a, e.key*)) }
+    }
+    for id: in this*.gone.elems {
+        if this*.objects mut&.remove(id*)? => key: {
+            _ = this*.ids mut&.remove(key);
+            o: Obj = ([*mut]u8).from(key);
+            post(o, "AXUIElementDestroyed"&);
+            objc.release(o);
+        }
+    }
+};
+
+Found := struct { ad: *mut Adapter, i: u32 };
+
+// The adapter and node of element `this` (null: its node went).
+found := proc(this: Obj) -> ?Found {
+    key := usize.from(this? orelse return null);
+    for s: in adapters& {
+        if s*? => ad: {
+            if ad*.ids&.get(key)? => id: {
+                ad.heard();
+                i := ad.node(id)? orelse return null;
+                return .{ .ad = ad, .i = i };
+            }
+        }
+    }
+    return null;
+};
+
+// The adapter of media's view `view` (null: a window no Ui reads).
+adapter_of := proc(view: Obj) -> ?*mut Adapter {
+    if view == null { return null }
+    for s: in adapters& {
+        if s*? => ad: {
+            if ad*.view == view {
+                ad.heard();
+                return ad;
+            }
+        }
+    }
+    return null;
+};
+
+Adapter.window_object := proc(this: *Self) -> Obj {
+    return send(this*.view, "window\x00"&);
+};
+
+// ---------------------------------------------------------------- roles
+
+// What VoiceOver is told a node is (as browsers tell it).
+Kind := struct {
+    role: *[]u8,
+    subrole: ?*[]u8 = null,
+    text: bool = false,                     // static text: its name is its value
+};
+
+kind_of := proc(t: *Tree, i: u32) -> Kind {
+    n := t.node(i);
+    switch n*.role {
+        .window do { return .{ .role = "AXGroup"& } }
+        .group do { return .{ .role = "AXGroup"& } }
+        .label do { return .{ .role = "AXStaticText"&, .text = true } }
+        .heading do { return .{ .role = "AXHeading"& } }
+        .button do {
+            if n*.toggle != .none { return .{ .role = "AXCheckBox"&, .subrole = "AXToggle"& } }
+            return .{ .role = "AXButton"& };
+        }
+        .check_box do { return .{ .role = "AXCheckBox"& } }
+        .radio_button do { return .{ .role = "AXRadioButton"& } }
+        .toggle_switch do { return .{ .role = "AXCheckBox"&, .subrole = "AXSwitch"& } }
+        .slider do { return .{ .role = "AXSlider"& } }
+        .spin_button do { return .{ .role = "AXIncrementor"& } }
+        .text_input do {
+            if n*.protected { return .{ .role = "AXTextField"&, .subrole = "AXSecureTextField"& } }
+            return .{ .role = "AXTextArea"& if n*.multiline else "AXTextField"& };
+        }
+        .combo_box do { return .{ .role = "AXPopUpButton"& } }
+        .list_box do { return .{ .role = "AXList"& } }
+        .list_item do {
+            if n*.parent != NO_NODE and t.node(n*.parent)*.role == .list_box { return .{ .role = "AXStaticText"&, .text = true } }    // an option
+            return .{ .role = "AXGroup"& };
+        }
+        .table do { return .{ .role = "AXTable"& } }
+        .row do { return .{ .role = "AXRow"& } }
+        .cell do { return .{ .role = "AXCell"& } }
+        .column_header do { return .{ .role = "AXCell"& } }
+        .tree do { return .{ .role = "AXOutline"& } }
+        .tree_item do { return .{ .role = "AXRow"&, .subrole = "AXOutlineRow"& } }
+        .menu_bar do { return .{ .role = "AXMenuBar"& } }
+        .menu do { return .{ .role = "AXMenu"& } }
+        .menu_item do { return .{ .role = "AXMenuItem"& } }
+        .tab_list do { return .{ .role = "AXTabGroup"& } }
+        .tab do { return .{ .role = "AXRadioButton"&, .subrole = "AXTabButton"& } }
+        .tab_panel do { return .{ .role = "AXGroup"&, .subrole = "AXTabPanel"& } }
+        .scroll_view do { return .{ .role = "AXScrollArea"& } }
+        .dialog do { return .{ .role = "AXGroup"&, .subrole = "AXApplicationDialog"& } }
+        .tooltip do { return .{ .role = "AXGroup"&, .subrole = "AXUserInterfaceTooltip"& } }
+        .progress_bar do {
+            if n*.number == null { return .{ .role = "AXBusyIndicator"& } }
+            return .{ .role = "AXProgressIndicator"& };
+        }
+        .image do { return .{ .role = "AXImage"& } }
+        .link do { return .{ .role = "AXLink"& } }
+        .separator do { return .{ .role = "AXSplitter"& } }
+        .status do { return .{ .role = "AXGroup"&, .subrole = "AXApplicationStatus"& } }
+        .canvas do {
+            if n*.nkids > 0 { return .{ .role = "AXGroup"& } }
+            return .{ .role = "AXImage"& };
+        }
+        .splitter do { return .{ .role = "AXSplitter"& } }
+        .paragraph do { return .{ .role = "AXStaticText"&, .text = true } }
+        .list do { return .{ .role = "AXList"&, .subrole = "AXContentList"& } }
+        .alert do { return .{ .role = "AXGroup"&, .subrole = "AXApplicationAlert"& } }
+        else { return .{ .role = "AXGroup"& } }
+    }
+};
+
+// ---------------------------------------------------------------- the elements' methods
+
+node_is_element := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    _ = f;
+    return 1;
+};
+
+node_role := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    return string(kind_of(f.ad*.tree&, f.i).role);
+};
+
+node_subrole := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    sub := kind_of(f.ad*.tree&, f.i).subrole? orelse return null;
+    return string(sub);
+};
+
+node_role_description := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    k := kind_of(f.ad*.tree&, f.i);
+    if f.ad*.tree&.node(f.i)*.role == .heading { return string("heading"&) }
+    if kit.role_description == 0 { return null }
+    describe := (*proc.callconv(.C)(role: Obj, subrole: Obj) -> Obj).from(kit.role_description);
+    sub: Obj = null;
+    if k.subrole? => s: { sub = string(s) }
+    return describe*(string(k.role), sub);
+};
+
+node_label := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    t := f.ad*.tree&;
+    if kind_of(t, f.i).text { return null }         // (its value says it)
+    name := t.name(f.i);
+    if name.len == 0 { return null }
+    return string(name);
+};
+
+node_value := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    t := f.ad*.tree&;
+    n := t.node(f.i);
+    if kind_of(t, f.i).text { return string(t.name(f.i)) }
+    switch n*.role {
+        .heading do {
+            if n*.level > 0 { return integer(isize.from(n*.level)) }
+            return null;
+        }
+        .radio_button do { return integer(1 if n*.selected == true else 0) }
+        .tab do { return integer(1 if n*.selected == true else 0) }
+        .text_input do {
+            if n*.protected { return string(""&) }
+            return string(t.value(f.i)? orelse ""&);
+        }
+        else { }
+    }
+    if n*.toggle != .none { return integer(toggled(n*.toggle)) }
+    if n*.number? => r: { return real(r.value) }
+    if t.value(f.i)? => v: { return string(v) }
+    return null;
+};
+
+toggled := proc(t: access.Toggle) -> isize {
+    switch t {
+        .on do { return 1 }
+        .mixed do { return 2 }
+        else { return 0 }
+    }
+};
+
+node_min := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    r := f.ad*.tree&.node(f.i)*.number? orelse return null;
+    return real(r.min);
+};
+
+node_max := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    r := f.ad*.tree&.node(f.i)*.number? orelse return null;
+    return real(r.max);
+};
+
+node_help := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    t := f.ad*.tree&;
+    d := t.description(f.i);
+    if d.len == 0 { d = t.shortcut(f.i) }
+    if d.len == 0 { return null }
+    return string(d);
+};
+
+// The node's id in hex (steady across frames, for test tools).
+node_identifier := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    id := f.ad*.tree&.node(f.i)*.id;
+    out: [16]u8 = undefined;
+    v := id;
+    for k: in 0..16 {
+        d := u8.truncate(v & 15);
+        out[15 - k] = (d + '0') if d < 10 else (d - 10 + 'a');
+        v = v >> 4;
+    }
+    return string(out&[0..]);
+};
+
+node_frame := proc.callconv(.C)(this: Obj, cmd: Sel) -> Rect {
+    _ = cmd;
+    f := found(this)? orelse return .{ };
+    return f.ad.on_screen(f.ad*.tree&.node(f.i)*.rect);
+};
+
+node_parent := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    p := f.ad*.tree&.node(f.i)*.parent;
+    return f.ad.element(p);
+};
+
+node_children := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return empty_array();
+    return f.ad.children(f.i);
+};
+
+node_selected_children := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return empty_array();
+    t := f.ad*.tree&;
+    list := send(objc.class("NSMutableArray\x00"&), "array\x00"&);
+    for k: in t.children(f.i) {
+        if t.node(k*)*.selected == true { _ = objc.send_o(list, "addObject:\x00"&, f.ad.element(k*)) }
+    }
+    return list;
+};
+
+node_window := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    return f.ad.window_object();
+};
+
+node_enabled := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    return 0 if f.ad*.tree&.node(f.i)*.disabled else 1;
+};
+
+node_focused := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    t := f.ad*.tree&;
+    return 1 if t*.focus == f.i and t*.active else 0;
+};
+
+node_set_focused := proc.callconv(.C)(this: Obj, cmd: Sel, on: u8) {
+    _ = cmd;
+    f := found(this)? orelse return;
+    if on != 0 and f.ad*.tree&.node(f.i)*.focusable { f.ad.ask(f.ad.request(f.i, .focus)) }
+};
+
+node_selected := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    return 1 if f.ad*.tree&.node(f.i)*.selected == true else 0;
+};
+
+node_set_selected := proc.callconv(.C)(this: Obj, cmd: Sel, on: u8) {
+    _ = cmd;
+    f := found(this)? orelse return;
+    n := f.ad*.tree&.node(f.i);
+    if on != 0 and n*.selected == false and n*.actions.click { f.ad.ask(f.ad.request(f.i, .click)) }
+};
+
+node_expanded := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    return 1 if f.ad*.tree&.node(f.i)*.expanded == true else 0;
+};
+
+node_set_expanded := proc.callconv(.C)(this: Obj, cmd: Sel, on: u8) {
+    _ = cmd;
+    f := found(this)? orelse return;
+    n := f.ad*.tree&.node(f.i);
+    if on != 0 and n*.expanded == false and n*.actions.expand { f.ad.ask(f.ad.request(f.i, .expand)) }
+    if on == 0 and n*.expanded == true and n*.actions.collapse { f.ad.ask(f.ad.request(f.i, .collapse)) }
+};
+
+node_disclosure_level := proc.callconv(.C)(this: Obj, cmd: Sel) -> isize {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    level := f.ad*.tree&.node(f.i)*.level;
+    return (isize.from(level) - 1) if level > 0 else 0;
+};
+
+node_modal := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    return 1 if f.ad*.tree&.node(f.i)*.modal else 0;
+};
+
+node_protected := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    return 1 if f.ad*.tree&.node(f.i)*.protected else 0;
+};
+
+node_set_value := proc.callconv(.C)(this: Obj, cmd: Sel, value: Obj) {
+    _ = cmd;
+    f := found(this)? orelse return;
+    n := f.ad*.tree&.node(f.i);
+    if !n*.actions.set_value or value == null { return }
+    r := f.ad.request(f.i, .set_value);
+    if n*.number != null {
+        r.number = objc.get_d(value, "doubleValue\x00"&);
+    } else {
+        r.text = objc.string_of(value)? orelse return;
+    }
+    f.ad.ask(r);
+};
+
+node_characters := proc.callconv(.C)(this: Obj, cmd: Sel) -> isize {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    t := f.ad*.tree&;
+    if t.node(f.i)*.protected { return 0 }
+    return isize.from(units(t.value(f.i)? orelse ""&));
+};
+
+// The selection's bytes: where it starts, where it ends (in the value).
+selection_of := proc(t: *Tree, i: u32) -> ?[2]usize {
+    n := t.node(i);
+    s := n*.selection? orelse return null;
+    v := t.value(i)? orelse ""&;
+    a := std.math.min(usize.from(s[0]), v.len);
+    b := std.math.min(usize.from(s[1]), v.len);
+    return [std.math.min(a, b), std.math.max(a, b)];
+};
+
+node_selected_text := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    f := found(this)? orelse return null;
+    t := f.ad*.tree&;
+    if t.node(f.i)*.protected { return null }
+    s := selection_of(t, f.i)? orelse return null;
+    v := t.value(f.i)? orelse ""&;
+    return string(v[s[0]..s[1]]);
+};
+
+node_selected_range := proc.callconv(.C)(this: Obj, cmd: Sel) -> TextRange {
+    _ = cmd;
+    f := found(this)? orelse return .{ };
+    t := f.ad*.tree&;
+    if t.node(f.i)*.protected { return .{ } }
+    s := selection_of(t, f.i)? orelse return .{ };
+    v := t.value(f.i)? orelse ""&;
+    return .{ .location = units(v[0..s[0]]), .length = units(v[s[0]..s[1]]) };
+};
+
+// UTF-8 text's length in UTF-16 units (NSString's).
+units := proc(text: *[]u8) -> usize {
+    n: usize = 0;
+    for b: in text {
+        if (b* & 0xc0) != 0x80 { n += 2 if b* >= 0xf0 else 1 }
+    }
+    return n;
+};
+
+node_press := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    return act(this, .click);
+};
+
+node_increment := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    return act(this, .increment);
+};
+
+node_decrement := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    return act(this, .decrement);
+};
+
+node_show_menu := proc.callconv(.C)(this: Obj, cmd: Sel) -> u8 {
+    _ = cmd;
+    return act(this, .show_menu);
+};
+
+act := proc(this: Obj, action: access.Action) -> u8 {
+    f := found(this)? orelse return 0;
+    if !can(f.ad*.tree&.node(f.i), action) { return 0 }
+    f.ad.ask(f.ad.request(f.i, action));
+    return 1;
+};
+
+can := proc(n: *Node, action: access.Action) -> bool {
+    if n*.disabled and action != .focus { return false }
+    switch action {
+        .click do { return n*.actions.click }
+        .increment do { return n*.actions.increment }
+        .decrement do { return n*.actions.decrement }
+        .show_menu do { return n*.actions.show_menu }
+        .set_value do { return n*.actions.set_value }
+        .expand do { return n*.actions.expand }
+        .collapse do { return n*.actions.collapse }
+        .focus do { return n*.focusable }
+        else { return false }
+    }
+};
+
+Adapter.request := proc(this: *Self, i: u32, action: access.Action) -> access.Request {
+    return .{ .id = this*.tree&.node(i)*.id, .action = action };
+};
+
+// Which of the methods above a node has (AppKit lists its actions and
+// settable values from this).
+node_allowed := proc.callconv(.C)(this: Obj, cmd: Sel, asked: Sel) -> u8 {
+    _ = cmd;
+    f := found(this)? orelse return 0;
+    n := f.ad*.tree&.node(f.i);
+    yes := true;
+    if is(asked, "accessibilityPerformPress\x00"&) { yes = can(n, .click) }
+    else if is(asked, "accessibilityPerformIncrement\x00"&) { yes = can(n, .increment) }
+    else if is(asked, "accessibilityPerformDecrement\x00"&) { yes = can(n, .decrement) }
+    else if is(asked, "accessibilityPerformShowMenu\x00"&) { yes = can(n, .show_menu) }
+    else if is(asked, "setAccessibilityValue:\x00"&) { yes = can(n, .set_value) }
+    else if is(asked, "setAccessibilityFocused:\x00"&) { yes = n*.focusable }
+    else if is(asked, "setAccessibilitySelected:\x00"&) { yes = n*.selected != null and can(n, .click) }
+    else if is(asked, "setAccessibilityExpanded:\x00"&) or is(asked, "setAccessibilityDisclosed:\x00"&) { yes = can(n, .expand) or can(n, .collapse) }
+    else if is(asked, "isAccessibilityExpanded\x00"&) { yes = n*.expanded != null and n*.role != .tree_item }
+    else if is(asked, "isAccessibilityDisclosed\x00"&) or is(asked, "accessibilityDisclosureLevel\x00"&) { yes = n*.role == .tree_item }
+    else if is(asked, "isAccessibilitySelected\x00"&) { yes = n*.selected != null }
+    else if is(asked, "accessibilityMinValue\x00"&) or is(asked, "accessibilityMaxValue\x00"&) { yes = n*.number != null }
+    else if is(asked, "accessibilitySelectedText\x00"&) or is(asked, "accessibilitySelectedTextRange\x00"&) or is(asked, "accessibilityNumberOfCharacters\x00"&) { yes = n*.role == .text_input }
+    return 1 if yes else 0;
+};
+
+is := proc(s: Sel, name: *str) -> bool {
+    return s == objc.sel(name);
+};
+
+// ---------------------------------------------------------------- the view's methods
+
+view_children := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    ad := adapter_of(this)? orelse return empty_array();
+    if ad*.tree.nodes.elems.len == 0 { return empty_array() }
+    return ad.children(0);
+};
+
+view_focused := proc.callconv(.C)(this: Obj, cmd: Sel) -> Obj {
+    _ = cmd;
+    ad := adapter_of(this)? orelse return this;
+    t := ad*.tree&;
+    if t.len() == 0 or t*.focus == NO_NODE or t*.focus == 0 { return this }
+    return ad.element(t*.focus);
+};
+
+// The deepest node under a point of the screen (the view when none is).
+view_hit := proc.callconv(.C)(this: Obj, cmd: Sel, at: Point) -> Obj {
+    _ = cmd;
+    ad := adapter_of(this)? orelse return this;
+    t := ad*.tree&;
+    (x:, y:) = ad.in_pixels(at);
+    hit: u32 = 0;
+    for n: in t*.nodes.elems, i: u32 in 0.. {
+        if i == 0 or n*.offscreen { continue }
+        r := n*.rect;
+        if x >= r.x and y >= r.y and x < r.x + r.w and y < r.y + r.h { hit = i }    // (later ones are inside or over earlier ones)
+    }
+    return ad.element(hit);
+};
+
+Adapter.children := proc(this: *mut Self, i: u32) -> Obj {
+    t := this*.tree&;
+    list := send(objc.class("NSMutableArray\x00"&), "array\x00"&);
+    for k: in t.children(i) {
+        _ = objc.send_o(list, "addObject:\x00"&, this.element(k*));
+    }
+    return list;
+};
+
+empty_array := proc() -> Obj {
+    return send(objc.class("NSArray\x00"&), "array\x00"&);
+};
+
+integer := proc(v: isize) -> Obj {
+    return objc.send_u(objc.class("NSNumber\x00"&), "numberWithInteger:\x00"&, usize.bitcast(v));
+};
+
+real := proc(v: f64) -> Obj {
+    return objc.send_d(objc.class("NSNumber\x00"&), "numberWithDouble:\x00"&, v);
+};
+
+// ---------------------------------------------------------------- places
+
+// A node's rectangle (device pixels from the drawable area's top left)
+// on the screen (points from the main screen's bottom left).
+Adapter.on_screen := proc(this: *Self, r: types.Rect) -> Rect {
+    view := this*.view;
+    k := f64.from(this*.window.scale());
+    if k <= 0.0 { k = 1.0 }
+    bounds := objc.get_rect(view, "bounds\x00"&);
+    top := f64.from(r.y) / k;
+    if !objc.get_bool(view, "isFlipped\x00"&) { top = bounds.size.height - (f64.from(r.y) + f64.from(r.h)) / k }
+    in_view := Rect{
+        .origin = .{ .x = bounds.origin.x + f64.from(r.x) / k, .y = bounds.origin.y + top },
+        .size = .{ .width = f64.from(r.w) / k, .height = f64.from(r.h) / k },
+    };
+    in_window := rect_rect_o(view, "convertRect:toView:\x00"&, in_view, null);
+    window := send(view, "window\x00"&);
+    if window == null { return in_window }
+    return rect_rect(window, "convertRectToScreen:\x00"&, in_window);
+};
+
+// A point of the screen in device pixels of the drawable area.
+Adapter.in_pixels := proc(this: *Self, at: Point) -> (f32, f32) {
+    view := this*.view;
+    window := send(view, "window\x00"&);
+    if window == null { return (-1.0, -1.0) }
+    in_window := objc.get_point_p(window, "convertPointFromScreen:\x00"&, at);
+    p := point_point_o(view, "convertPoint:fromView:\x00"&, in_window, null);
+    k := f64.from(this*.window.scale());
+    if k <= 0.0 { k = 1.0 }
+    bounds := objc.get_rect(view, "bounds\x00"&);
+    y := p.y - bounds.origin.y;
+    if !objc.get_bool(view, "isFlipped\x00"&) { y = bounds.size.height - y }
+    return (f32.from((p.x - bounds.origin.x) * k), f32.from(y * k));
+};
+
+// Rectangles come back in memory on x86-64 (objc_msgSend_stret), in
+// registers on arm64.
+rect_rect_o := proc(o: Obj, name: *str, r: Rect, b: Obj) -> Rect {
+    if o == null { return .{ } }
+    f := (*proc.callconv(.C)(o: Obj, s: Sel, r: Rect, b: Obj) -> Rect).from(kit.msg_rect);
+    return f*(o, objc.sel(name), r, b);
+};
+
+rect_rect := proc(o: Obj, name: *str, r: Rect) -> Rect {
+    if o == null { return .{ } }
+    f := (*proc.callconv(.C)(o: Obj, s: Sel, r: Rect) -> Rect).from(kit.msg_rect);
+    return f*(o, objc.sel(name), r);
+};
+
+point_point_o := proc(o: Obj, name: *str, p: Point, b: Obj) -> Point {
+    if o == null { return .{ } }
+    f := (*proc.callconv(.C)(o: Obj, s: Sel, p: Point, b: Obj) -> Point).from(kit.msg);
+    return f*(o, objc.sel(name), p, b);
+};
+
+// ---------------------------------------------------------------- what changed
+
+post := proc(o: Obj, name: *[]u8) {
+    if o == null or kit.post == 0 { return }
+    f := (*proc.callconv(.C)(o: Obj, name: Obj)).from(kit.post);
+    f*(o, string(name));
+};
+
+// Says `text` now (a status notice, an alert), high priority for alerts.
+announce := proc(text: *[]u8, urgent: bool) {
+    if text.len == 0 or kit.post_info == 0 { return }
+    keys: [2]Obj = [string("AXAnnouncementKey"&), string("AXPriorityKey"&)];
+    values: [2]Obj = [string(text), integer(90 if urgent else 50)];
+    info := objc.send_ppu(objc.class("NSDictionary\x00"&), "dictionaryWithObjects:forKeys:count:\x00"&, usize.from(values&[0..].ptr), usize.from(keys&[0..].ptr), 2);
+    app := send(objc.class("NSApplication\x00"&), "sharedApplication\x00"&);
+    f := (*proc.callconv(.C)(o: Obj, name: Obj, info: Obj)).from(kit.post_info);
+    f*(app, string("AXAnnouncementRequested"&), info);
+};
+
+// The text of a node: its name, or the first name in it.
+text_in := proc(t: *Tree, i: u32) -> *[]u8 {
+    name := t.name(i);
+    if name.len > 0 { return name }
+    for k: in t.children(i) {
+        s := text_in(t, k*);
+        if s.len > 0 { return s }
+    }
+    return ""&;
+};
+
+Adapter.tell_changes := proc(this: *mut Self) {
+    t := this*.tree&;
+    b := this*.before&;
+    layout := !same_children(t, 0, b, 0);
+    for n: in t*.nodes.elems, i: u32 in 0.. {
+        if i == 0 { continue }
+        old := b.find(n*.id);
+        if old == null {
+            if n*.role == .status { announce(text_in(t, i), false) }
+            if n*.role == .alert { announce(text_in(t, i), true) }
+            if n*.role == .menu { post(this.element(i), "AXMenuOpened"&) }
+            continue;
+        }
+        if !same_children(t, i, b, old? orelse 0) { layout = true }
+        o := this.made(i);
+        if o == null { continue }                   // (no client has it: nothing to tell)
+        was := b.node(old? orelse 0);
+        if !same(t.name(i), b.name(old? orelse 0)) { post(o, "AXTitleChanged"&) }
+        value := n*.toggle != was*.toggle or n*.has_value != was*.has_value or
+            (n*.has_value and !same(t.bytes(n*.value), b.bytes(was*.value)));
+        if n*.number? => v: {
+            if was*.number? => w: { value = value or v.value != w.value }
+        }
+        if (n*.role == .radio_button or n*.role == .tab) and n*.selected != was*.selected { value = true }
+        if value and !n*.protected { post(o, "AXValueChanged"&) }
+        if n*.selected != was*.selected { post(this.made(n*.parent), "AXSelectedChildrenChanged"&) }
+        if n*.expanded != was*.expanded {
+            if n*.role == .tree_item {
+                post(o, "AXRowExpanded"& if n*.expanded == true else "AXRowCollapsed"&);
+                layout = true;
+            } else {
+                post(o, "AXExpandedChanged"&);
+            }
+        }
+        if !same_selection(n*.selection, was*.selection) { post(o, "AXSelectedTextChanged"&) }
+    }
+    if layout { post(this.window_object(), "AXLayoutChanged"&) }
+    // the focus, when the window has the keyboard
+    f := t*.focus;
+    was_id: u64 = 0;
+    if b*.focus != NO_NODE { was_id = b.node(b*.focus)*.id }
+    if f != NO_NODE and f != 0 and t*.active and (t.node(f)*.id != was_id or !b*.active) {
+        post(this.element(f), "AXFocusedUIElementChanged"&);
+    }
+};
+
+same := proc(a: *[]u8, b: *[]u8) -> bool {
+    if a.len != b.len { return false }
+    for x: in a, i: in 0.. {
+        if x* != b[i]* { return false }
+    }
+    return true;
+};
+
+same_selection := proc(a: ?[2]u32, b: ?[2]u32) -> bool {
+    if a? => x: {
+        if b? => y: { return x[0] == y[0] and x[1] == y[1] }
+        return false;
+    }
+    return b == null;
+};
+
+same_children := proc(t: *Tree, i: u32, b: *Tree, j: u32) -> bool {
+    if t.len() == 0 or b.len() == 0 { return t.len() == b.len() }
+    x := t.children(i);
+    y := b.children(j);
+    if x.len != y.len { return false }
+    for k: in x, n: in 0.. {
+        if t.node(k*)*.id != b.node(y[n]*)*.id { return false }
+    }
+    return true;
+};
