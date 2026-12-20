@@ -10,7 +10,7 @@ using std.prelude;
 media := import("media");
 core := import("core.nox");
 builtin := import("builtin");
-page_reader := import("access_web.nox");
+page_reader := import("access_web.nox" if builtin.target.arch == .wasm32 else "access_none.nox");
 readers := import("access_win.nox" if builtin.target.os == .windows else ("access_atspi.nox" if builtin.target.os == .linux else "access_none.nox"));
 
 Clipboard := core.Clipboard;
