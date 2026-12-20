@@ -49,7 +49,10 @@ Clipboard.window := proc(win: *mut media.Window) -> Clipboard {
 };
 
 Host.window := proc(win: *mut media.Window) -> Host {
-    return .{ .ctx = usize.from(win), .set_cursor = window_cursor&, .text_input = window_text_input&, .composition = window_composition& };
+    return .{
+        .ctx = usize.from(win), .set_cursor = window_cursor&, .text_input = window_text_input&, .composition = window_composition&,
+        .files = window_files&, .read_file = window_read_file&, .choose_file = window_choose_file&, .open_link = window_open_link&,
+    };
 };
 
 window_set := proc(ctx: usize, text: *str) {
@@ -73,4 +76,23 @@ window_text_input := proc(ctx: usize, input: ?media.TextInput) {
 
 window_composition := proc(ctx: usize) -> media.Composition {
     return (*mut media.Window).from(ctx).composition();
+};
+
+window_files := proc(ctx: usize) -> media.Files {
+    return (*mut media.Window).from(ctx).files();
+};
+
+window_read_file := proc(ctx: usize, i: usize, a: Allocator) -> ?*mut []u8 {
+    if (*mut media.Window).from(ctx).read_file(i, a).ok => got: {
+        return got;
+    }
+    return null;
+};
+
+window_choose_file := proc(ctx: usize, dialog: media.FileDialog) -> bool {
+    return (*mut media.Window).from(ctx).choose_file(dialog) == .ok;
+};
+
+window_open_link := proc(ctx: usize, url: *str) -> bool {
+    return (*mut media.Window).from(ctx).open_link(url) == .ok;
 };

@@ -20,6 +20,11 @@ clipboard := import("ui/clipboard.nox");
 rich := import("ui/rich.nox");
 markdown := import("ui/markdown.nox");
 access := import("ui/access.nox");
+drag := import("ui/drag.nox");
+dock := import("ui/dock.nox");
+driver := import("ui/driver.nox");
+_inspect := import("ui/inspect.nox");     // (Ui.inspector)
+windows := import("ui/windows.nox");
 
 export {
     Ui,
@@ -72,6 +77,14 @@ export {
     Field,
     Number,
     Canvas,
+    Drop,
+    Dock,
+    Driver,
+    PopupWindows,
+    Viewport,
+    Side,
+    move_item,
+    FILES,
     Icon,
     Image,
     ImageId,
@@ -139,6 +152,14 @@ Reader := access.Reader;
 NO_NODE := access.NO_NODE;
 Number := controls.Number;
 Canvas := paint.Canvas;
+Drop := drag.Drop;              // drag and drop (ui/drag.nox)
+move_item := drag.move_item;
+FILES := drag.FILES;
+Dock := dock.Dock;              // docking (ui/dock.nox)
+Side := dock.Side;
+Driver := driver.Driver;          // a test driver (ui/driver.nox)
+PopupWindows := windows.PopupWindows;   // pop-ups in windows of their own (ui/windows.nox)
+Viewport := core.Viewport;
 Icon := paint.Icon;
 Image := types.Image;
 ImageId := types.ImageId;

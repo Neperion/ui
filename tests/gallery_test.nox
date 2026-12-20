@@ -1,0 +1,84 @@
+// The widget gallery (examples/gallery_demo.nox) through the test driver:
+// its widgets are all there and work, and the inspector shows the frame
+// and picks an element. Writes pictures of both.
+//
+//     nox run tests/gallery_test.nox [-- out-directory]    (default /tmp)
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+gallery := import("../examples/gallery_demo.nox");
+image := import("media/image.nox");
+
+W := 1000;
+H := 720;
+
+describe := proc(ctx: usize, u: *mut ui.Ui) {
+    (*mut gallery.Gallery).from(ctx).describe(u);
+};
+
+picture := proc(d: *mut ui.Driver, a: Allocator, path: *[]u8) {
+    pixels := a.alloc(u32, W * H).ok orelse panic("no memory");
+    defer a.free(pixels);
+    for p: in pixels { p* = 0 }
+    ui.render(d*.list, d*.u*.fonts mut&, pixels, W, H);
+    pic := image.Image.new(a, W, H).ok orelse panic("no memory");
+    defer pic mut&.drop(a);
+    for p: in pic.pixels, v: in pixels {
+        p* = .{ .r = u8.truncate(v* >> 16), .g = u8.truncate(v* >> 8), .b = u8.truncate(v*), .a = 255 };
+    }
+    bytes := image.png.encode(a, pic&).ok orelse panic("no memory");
+    defer a.free(bytes);
+    _ = std.fs.write_file(std.Stream.blocking(), path, bytes);
+    println(f"     picture: {path#s}");
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    args := std.process.args();
+    dir := args[1]* if args.len > 1 else "/tmp"&;
+    g: gallery.Gallery = .{ };
+    defer g mut&.drop(a);
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    d := ui.Driver.new(u mut&, [W, H], usize.from(g mut&), describe&);
+    r := d mut&;
+    r.check(r.has(.button, "Click me"&) and r.has(.check_box, "Ticked"&) and r.has(.slider, "Level"&) and r.has(.combo_box, "Fruit"&), "the gallery shows its widgets"&);
+    _ = r.click(.button, "Click me"&);
+    r.check(g.clicks == 1, "its button counts"&);
+    _ = r.click(.radio_button, "Large"&);
+    r.check(g.size == 2, "its radio buttons pick"&);
+    _ = r.click(.tab, "Three"&);
+    r.check(g.page == 2 and r.has(.label, "Page Three"&), "its tabs switch"&);
+    picture(r, a, f"{dir*#s}/ui-gallery.png".allocate(a).ok orelse panic("no memory"));
+
+    // the inspector
+    r.press_key(.f12);
+    r.check(g.inspector and r.has(.dialog, "Inspector"&), "F12 shows the inspector"&);
+    r.idle();
+    r.check(u.inspect.seen.elems.len > 50, "it keeps the frame's elements"&);
+    own := false;
+    for s: in u.inspect.seen.elems {
+        if s*.id == u.inspect.root { own = true }
+    }
+    r.check(!own, "but not its own"&);
+    r.check(r.has(.list_box, "Elements"&), "and lists them"&);
+    _ = r.click(.button, "Pick"&);
+    r.check(u.inspect.picking, "Pick starts the picker"&);
+    before := g.clicks;
+    _ = r.click(.button, "Click me"&);
+    r.check(!u.inspect.picking and g.clicks == before, "a click then picks, and does nothing else"&);
+    picked := false;
+    for s: in u.inspect.seen.elems {
+        if s*.id == u.inspect.picked and s*.text[1] > 0 {
+            bytes := u.inspect.text.elems[usize.from(s*.text[0])..usize.from(s*.text[0] + s*.text[1])];
+            picked = bytes.eq("Click me"&);
+        }
+    }
+    r.check(picked, "the button under the pointer"&);
+    r.idle();
+    r.check(r.has(.label, "height fit"&) and r.has(.label, "takes clicks, takes the keyboard"&), "its details show"&);
+    picture(r, a, f"{dir*#s}/ui-inspector.png".allocate(a).ok orelse panic("no memory"));
+    _ = r.click(.button, "Close the inspector"&);
+    r.check(!g.inspector and !r.has(.dialog, "Inspector"&), "its close button closes it"&);
+    return 0 if r.done() else 1;
+};

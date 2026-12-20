@@ -104,6 +104,7 @@ Ui.tooltip := proc(this: *mut Self, f: Format) {
         .border_color = th.border,
         .shadow = th.shadow,
     });
+    if this*.popup_windows { tools.own_window(this, tip, 2) }
     this.appear(tip, 0.0);
     this.describe(tip, .{ .role = .tooltip });
     this.label(f);

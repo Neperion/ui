@@ -46,6 +46,13 @@ export {
     NONE,
     MAX_MENU_DEPTH,
     Menu,
+    Drag,
+    Inspect,
+    Seen,
+    Viewport,
+    Interact,
+    FILES_KIND,
+    DRAG_START,
     NO_MODS,
     break_lines,
     hash_bytes,
@@ -158,6 +165,8 @@ Element := struct {
     dim: bool = false,          // disabled (`Ui.enabled`): drawn faded, takes no input
     takes_focus: bool = false,  // focusable (`Ui.focusable`)
     info: u32 = NONE,           // what it is, for screen readers (`Ui.describe`): Ui.infos's
+    drop_kind: u64 = 0,         // takes drops of this kind (`Ui.drop_target`; 0: none)
+    own_window: u8 = 0,         // a floating box drawn in a window of its own (`Ui.popup_windows`): 1 a pop-up, 2 a tooltip
     // the layout's results
     min_w: f32 = 0.0,
     min_h: f32 = 0.0,
@@ -208,6 +217,7 @@ Hit := struct {
     on_float: bool,             // a floating box or in one
     popup: u64,                 // the pop-up it is in (0: none)
     cursor: media.Cursor,
+    drop: u64 = 0,              // takes drops of this kind (0: none)
 };
 
 // An open pop-up: a menu, a context menu. They open in a chain (a menu,
@@ -418,7 +428,85 @@ Ui := struct {
     look: media.Appearance = .{ },      // the last one followed
     own_theme: ?Theme = null,           // the program's theme, while high contrast stands in for it
     window_active: bool = true,         // the window has the keyboard (its `.focus` events)
+    // drag and drop (ui/drag.nox)
+    drag: Drag = .{ },                  // what is being dragged (or pressed, about to be)
+    drag_over: u64 = 0,                 // the drop target under the pointer that takes it (last frame's boxes)
+    dropped: bool = false,              // it was let go this frame, over `drag_over` (when not 0)
+    chosen: ?bool = null,               // this frame, a file dialog closed: with files (true) or none
+    last_widget: u32 = NONE,            // the element of the widget described last (`Ui.widget`)
+    inspect: Inspect = .{ },            // the inspector's (ui/inspect.nox)
+    // pop-ups in windows of their own (`popup_windows`)
+    popup_windows: bool = false,        // menus, lists and tooltips get windows of their own (`PopupWindows` opens them)
+    windows: List(Viewport) = .{ },     // this frame's: their draw lists' commands are after the window's
+    window_elems: List(u32) = .{ },
+    offset: [2]f32 = [0.0, 0.0],        // drawing one: its corner (layout pixels)
+    main_cmds: usize = 0,               // the window's own draw commands (the first ones)
 };
+
+// A floating box drawn in a window of its own (`Ui.popup_windows`): where
+// it is in the Ui's window (layout pixels; it may reach outside), and its
+// draw commands, from its own top left corner.
+Viewport := struct {
+    id: u64,
+    kind: u8,                   // 1 a pop-up (a menu, a list), 2 a tooltip
+    rect: Rect,
+    start: usize,               // its commands: `cmds[start..end]`
+    end: usize,
+};
+
+// What the inspector (ui/inspect.nox) keeps of the frame before: its
+// elements as laid out (not the inspector's own), and what the frame cost.
+Inspect := struct {
+    on: bool = false,           // the inspector is shown: keep each frame
+    picking: bool = false,      // the next click picks the element under it (and does nothing else)
+    picked: u64 = 0,            // the element picked (0: none)
+    lit: u64 = 0,               // the element shown lit (pointed at in the list, or while picking)
+    root: u64 = 0,              // the inspector's own box (left out)
+    seen: List(Seen) = .{ },
+    text: List(u8) = .{ },      // their texts' first bytes
+    cmds: usize = 0,            // the frame's draw commands
+    hits: usize = 0,            // boxes that take the pointer
+    texts: usize = 0,           // bytes of text
+    describe_ms: f64 = 0.0,     // from `begin` to `end`
+    layout_ms: f64 = 0.0,       // `end`: the layout and the draw list
+};
+
+// An element as the inspector saw it.
+Seen := struct {
+    id: u64,
+    parent: u32,                // its parent's place in `seen` (NONE: the root)
+    depth: u16,
+    rect: Rect,
+    box: Box,
+    interact: Interact,
+    text: [2]u32 = [0, 0],      // start, length in Inspect.text
+    text_len: u32 = 0,          // its whole text's length
+    info: u32 = NONE,           // its description (Ui.infos) when described
+    role: u8 = 0xff,            // its role (0xff: none said)
+    focusable: bool = false,
+};
+
+INSPECT_TEXT := 48;            // bytes of an element's text the inspector keeps
+LIT_ID: u64 = 0x696e73706c6974;
+
+// What is being dragged (`Ui.drag_source`), or files and text from another
+// program (`kind` FILES_KIND, `system`).
+Drag := struct {
+    kind: u64 = 0,              // what kind of thing, as a drop target names it (0: nothing is dragged)
+    value: u64 = 0,             // which, as the program counts (a row, an item's id)
+    source: u64 = 0,            // the element it was taken from
+    on: bool = false,           // the pointer moved far enough: it is dragged (before: only pressed)
+    system: bool = false,       // from another program: the window gets it with `.drop`
+    from: [2]f32 = [0.0, 0.0],  // where the press was
+    grab: [2]f32 = [0.0, 0.0],  // and where in the source's box
+    size: [2]f32 = [0.0, 0.0],  // the source's size
+    label: String = .{ },       // shown by the pointer while dragged (empty: an outline the source's size)
+};
+
+// The kind of what other programs drop on the window: files, or text
+// (`Ui.dropped_files`).
+FILES_KIND: u64 = 0x66696c6573;
+DRAG_START: f32 = 4.0;      // how far the pointer moves, pressed, before a drag starts
 
 PAD_DELAY: f64 = 0.4;       // a held D-pad or stick repeats after this
 PAD_REPEAT: f64 = 0.1;      // and then this often
@@ -463,6 +551,27 @@ Host := struct {
     set_cursor: *proc(ctx: usize, shape: media.Cursor),
     text_input: *proc(ctx: usize, input: ?media.TextInput),
     composition: *proc(ctx: usize) -> media.Composition,
+    // the desktop's pieces (`Ui.dropped_files`, `Ui.choose_file`, `Ui.open_link`)
+    files: *proc(ctx: usize) -> media.Files = no_files&,
+    read_file: *proc(ctx: usize, i: usize, a: Allocator) -> ?*mut []u8 = no_read&,
+    choose_file: *proc(ctx: usize, dialog: media.FileDialog) -> bool = no_choose&,
+    open_link: *proc(ctx: usize, url: *str) -> bool = no_link&,
+};
+
+no_files := proc(ctx: usize) -> media.Files {
+    return .{ .paths = std.mem.empty(*[]u8), .text = ""& };
+};
+
+no_read := proc(ctx: usize, i: usize, a: Allocator) -> ?*mut []u8 {
+    return null;
+};
+
+no_choose := proc(ctx: usize, dialog: media.FileDialog) -> bool {
+    return false;
+};
+
+no_link := proc(ctx: usize, url: *str) -> bool {
+    return false;
 };
 
 // A text as it was, for undo.
@@ -531,6 +640,11 @@ Ui.drop := proc(this: *mut Self) {
     this*.floating mut&.drop(a);
     this*.popups mut&.drop(a);
     this*.composition mut&.drop(a);
+    this*.drag.label mut&.drop(a);
+    this*.inspect.seen mut&.drop(a);
+    this*.windows mut&.drop(a);
+    this*.window_elems mut&.drop(a);
+    this*.inspect.text mut&.drop(a);
     this*.lines mut&.drop(a);
     this*.jump mut&.drop(a);
     this*.queue mut&.drop(a);
@@ -674,6 +788,8 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.menus.right_used = false;
     this*.menus.open = this*.menus.boxes > 0;
     this*.menus.boxes = 0;
+    this*.dropped = false;
+    this*.chosen = null;
     // the last frame's boxes become what clicks are tested against
     (this*.hits, this*.last_hits) = (this*.last_hits, this*.hits);
     this*.hits mut&.clear();
@@ -787,6 +903,36 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 this*.window_active = on;
             }
             .appearance => look: do { if this*.follow_look { this.use_look(look) } }
+            .drag_over => p: do {
+                // files or text from another program, over the window
+                input*.mouse = [p[0] / k, p[1] / k];
+                input*.moved = true;
+                if !this*.drag.system { this.drag_clear() }
+                this*.drag.kind = FILES_KIND;
+                this*.drag.on = true;
+                this*.drag.system = true;
+            }
+            .drag_left do { if this*.drag.system { this.drag_clear() } }
+            .dismissed do {
+                // a pop-up's window: a press landed away from it
+                if this*.popups.elems.len > 0 {
+                    this.close_popups(0);
+                    this*.popup_claimed = true;
+                }
+            }
+            .drop => p: do {
+                input*.mouse = [p[0] / k, p[1] / k];
+                if !this*.drag.system { this.drag_clear() }
+                this*.drag.kind = FILES_KIND;
+                this*.drag.on = true;
+                this*.drag.system = true;
+                this*.dropped = true;
+                stop = true;            // (the drop is this frame's)
+            }
+            .chosen => got: do {
+                this*.chosen = got;
+                stop = true;            // (this frame's)
+            }
             .scale => v: do {
                 if v > 0.0 { k = v }
                 this*.scale = k;
@@ -824,6 +970,19 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     }
     this*.fonts.scale = k;
     this*.size = [f32.from(size[0]) / k, f32.from(size[1]) / k];
+    // a drag let go (what was pressed takes no click then), or given up
+    // with Escape
+    if this*.drag.on and !this*.drag.system {
+        if input*.released[0] or !input*.down[0] {
+            this*.dropped = true;
+            this*.active = 0;
+        } else if input.key(.escape) {
+            this.drag_clear();
+            this*.active = 0;
+            drop_key(input, .escape);
+        }
+        this*.changed = true;
+    }
 
     // what the pointer is over: the last box drawn that holds it; nothing
     // under a floating box
@@ -832,6 +991,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.context_target = 0;
     this*.over_float = false;
     this*.over_popup = false;
+    this*.drag_over = 0;
     mx := input*.mouse[0];
     my := input*.mouse[1];
     first := true;
@@ -846,6 +1006,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 first = false;
             }
             if h*.context and this*.context_target == 0 { this*.context_target = h*.id }
+            if this*.drag.on and h*.drop == this*.drag.kind and this*.drag_over == 0 { this*.drag_over = h*.id }
             switch h*.interact {
                 .click do {
                     if this*.hovered == 0 {
@@ -872,6 +1033,25 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
             if h*.id == this*.active { this*.cursor = h*.cursor }
         }
     }
+    // the inspector's picker: the next click picks what is under it
+    if this*.inspect.on and this*.inspect.picking {
+        this*.inspect.lit = seen_at(this, mx, my);
+        this*.cursor = .crosshair;
+        this*.hovered = 0;
+        if input*.pressed[0] {
+            this*.inspect.picked = this*.inspect.lit;
+            this*.inspect.picking = false;
+            input*.pressed[0] = false;
+            input*.down[0] = false;
+            input*.clicks = 0;
+        }
+        this*.changed = true;
+    }
+    // while a drag is on, nothing lights up under it but drop targets
+    if this*.drag.on {
+        this*.hovered = 0;
+        this*.cursor = .move if this*.drag_over != 0 else .forbidden;
+    }
 
     // a left press outside the open pop-ups closes them, and only that
     if this*.popups.elems.len > 0 and input*.pressed[0] and !this*.over_popup {
@@ -895,7 +1075,10 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
 // the next `begin`).
 Ui.end := proc(this: *mut Self) -> DrawList {
     assert(this*.stack.elems.len == 1);   // every box closed
+    ended := this*.clock*() if this*.inspect.on else 0.0;
     show_toasts(this);
+    show_drag(this);
+    if this*.inspect.on { show_lit(this) }
     this.layout();
     if this*.reveal { reveal_focus(this) }
     // where each box went, also the ones out of view (an unfolding
@@ -908,6 +1091,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         if this*.reader? => r: { r.update*(r.ctx, this*.access_tree&) }
     }
     this.draw();
+    if this*.inspect.on { keep_seen(this, ended) }
     // where text is typed, for input methods: the caret, in device pixels
     this*.text_input = null;
     if this*.caret_element != NONE {
@@ -970,6 +1154,9 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         }
     }
     if this*.input.released[0] { this*.active = 0 }
+    // a drag ends when it is let go (its drop target took it this frame);
+    // a press that didn't become one is forgotten when released
+    if this*.dropped or !this*.drag.on and !this*.input.down[0] { this.drag_clear() }
     end_popups(this);
     // what closed pop-ups drew this frame takes no clicks in the next
     if this*.popup_closed {
@@ -988,7 +1175,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         if e.value*.seen + 1 < this*.frame and !e.value*.keep { oom(this*.gone mut&.append(this*.a, e.key*)) }
     }
     for id: in this*.gone.elems { _ = this*.memory mut&.remove(id*) }
-    return .{ .cmds = this*.cmds.elems, .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
+    return .{ .cmds = this*.cmds.elems[0..this*.main_cmds], .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
 };
 
 // Moves the focus to the widget nearest it in direction `dir`: of the boxes
@@ -1254,6 +1441,136 @@ show_toasts := proc(this: *mut Ui) {
         }
     }
     this.close();
+};
+
+// ---------------------------------------------------------------- the inspector
+
+// Keeps the frame's elements for the inspector: all but its own.
+keep_seen := proc(this: *mut Ui, ended: f64) {
+    ins := this*.inspect mut&;
+    done := this*.clock*();
+    ins*.describe_ms = (ended - this*.now) * 1000.0;
+    ins*.layout_ms = (done - ended) * 1000.0;
+    ins*.cmds = this*.cmds.elems.len;
+    ins*.hits = this*.hits.elems.len;
+    ins*.texts = this*.text.elems.len;
+    ins*.seen mut&.clear();
+    ins*.text mut&.clear();
+    // each element's place in `seen` (NONE: left out), by its index
+    places: List(u32) = .{ };
+    defer places mut&.drop(this*.a);
+    for e: in this*.elements.elems {
+        left_out := e*.id == ins*.root or e*.id == LIT_ID or e*.parent != NONE and places.elems[usize.from(e*.parent)]* == NONE;
+        if left_out {
+            oom(places mut&.append(this*.a, NONE));
+            continue;
+        }
+        parent: u32 = NONE;
+        depth: u16 = 0;
+        if e*.parent != NONE {
+            parent = places.elems[usize.from(e*.parent)]*;
+            if parent != NONE { depth = ins*.seen.elems[usize.from(parent)]*.depth + 1 }
+        }
+        s := Seen{ .id = e*.id, .parent = parent, .depth = depth, .rect = rect_of(e), .box = e*.box, .interact = e*.interact, .focusable = e*.takes_focus };
+        if e*.has_text {
+            bytes := this.text_of(e*.text);
+            n := bytes.len if bytes.len < INSPECT_TEXT else INSPECT_TEXT;
+            // (whole characters)
+            while n > 0 and n < bytes.len and bytes[n]* & 0xc0 == 0x80 { n -= 1 }
+            s.text = [u32.truncate(ins*.text.elems.len), u32.truncate(n)];
+            s.text_len = u32.truncate(bytes.len);
+            oom(ins*.text mut&.extend(this*.a, bytes[0..n]));
+        }
+        if e*.info != NONE and usize.from(e*.info) < this*.infos.elems.len {
+            s.role = access.Role.tag_of(this*.infos.elems[usize.from(e*.info)]*.about.role);
+        }
+        oom(places mut&.append(this*.a, u32.truncate(ins*.seen.elems.len)));
+        oom(ins*.seen mut&.append(this*.a, s));
+    }
+};
+
+// The deepest element kept that holds the point (0: none).
+seen_at := proc(this: *Ui, x: f32, y: f32) -> u64 {
+    got: u64 = 0;
+    for s: in this*.inspect.seen.elems {
+        if s*.rect.contains(x, y) { got = s*.id }
+    }
+    return got;
+};
+
+// The element the inspector lights, outlined over everything.
+show_lit := proc(this: *mut Ui) {
+    id := this*.inspect.lit;
+    if id == 0 { id = this*.inspect.picked }
+    if id == 0 { return }
+    for s: in this*.inspect.seen.elems {
+        if s*.id != id { continue }
+        r := s*.rect;
+        th := this*.theme;
+        _ = this.leaf(LIT_ID, .{
+            .float = .{ .window = true, .x = r.x, .y = r.y, .through = true },
+            .width = .{ .fixed = r.w },
+            .height = .{ .fixed = r.h },
+            .fill = th.accent.fade(0.18),
+            .border = 1.0,
+            .border_color = th.accent,
+        });
+        return;
+    }
+};
+
+// ---------------------------------------------------------------- drag and drop
+
+// Forgets what is dragged.
+Ui.drag_clear := proc(this: *mut Self) {
+    label := this*.drag.label;
+    label mut&.clear();
+    this*.drag = .{ .label = label };
+};
+
+// Takes a key out of the frame's input (a key a drag used).
+drop_key := proc(input: *mut Input, k: media.Key) {
+    kept: usize = 0;
+    for j: in 0..input*.nkeys {
+        if input*.keys[j].key != k {
+            input*.keys[kept] = input*.keys[j];
+            kept += 1;
+        }
+    }
+    input*.nkeys = kept;
+};
+
+// What is dragged, by the pointer: its label in a small box, or an
+// outline the size of its source where it was taken.
+show_drag := proc(this: *mut Ui) {
+    d := this*.drag&;
+    if !d*.on or d*.system { return }
+    th := this*.theme;
+    m := this*.input.mouse;
+    if d*.label&.len() > 0 {
+        i := this.open(0x647261672d676f, .{
+            .float = .{ .window = true, .x = m[0] + 14.0, .y = m[1] + 10.0, .through = true },
+            .padding = types.Insets.xy(10.0, 6.0),
+            .fill = th.panel.fade(0.92),
+            .radius = th.radius,
+            .border = 1.0,
+            .border_color = th.accent,
+            .shadow = th.shadow,
+        });
+        (start:, len:) = this.keep_text(d*.label.text);
+        this.set_text(i, start, len, .regular, th.text, false);
+        this.close();
+    } else {
+        _ = this.leaf(0x647261672d676f, .{
+            .float = .{ .window = true, .x = m[0] - d*.grab[0], .y = m[1] - d*.grab[1], .through = true },
+            .width = .{ .fixed = d*.size[0] },
+            .height = .{ .fixed = d*.size[1] },
+            .fill = th.selection.fade(0.35),
+            .radius = th.radius,
+            .border = 1.0,
+            .border_color = th.accent,
+        });
+    }
 };
 
 // ---------------------------------------------------------------- pop-ups
@@ -2571,10 +2888,16 @@ place_floats := proc(this: *mut Ui, e: *mut Element) {
                 x += e*.x + f.fx * e*.w;
                 y += e*.y + f.fy * e*.h;
             }
-            if x + ch*.w > this*.size[0] { x = this*.size[0] - ch*.w }
-            if y + ch*.h > this*.size[1] { y = this*.size[1] - ch*.h }
-            ch*.x = x if x > 0.0 else 0.0;
-            ch*.y = (y if y > 0.0 else 0.0) + ch*.lift;
+            if ch*.own_window != 0 {
+                // (a window of its own may reach outside, and doesn't slide in)
+                ch*.x = x;
+                ch*.y = y;
+            } else {
+                if x + ch*.w > this*.size[0] { x = this*.size[0] - ch*.w }
+                if y + ch*.h > this*.size[1] { y = this*.size[1] - ch*.h }
+                ch*.x = x if x > 0.0 else 0.0;
+                ch*.y = (y if y > 0.0 else 0.0) + ch*.lift;
+            }
         }
         c = ch*.next;
     }
@@ -2615,6 +2938,36 @@ Ui.cmd := proc(this: *mut Self, c: Cmd) {
                 out = .{ .path = pp };
             }
             .clip do { }
+        }
+    }
+    // in a window of its own: from its corner
+    ox := this*.offset[0];
+    oy := this*.offset[1];
+    if ox != 0.0 or oy != 0.0 {
+        switch out {
+            .rect => r: do {
+                rr := r;
+                rr.rect = moved(r.rect, ox, oy);
+                out = .{ .rect = rr };
+            }
+            .text => t: do {
+                tt := t;
+                tt.x = t.x - ox;
+                tt.line_x = t.line_x - ox;
+                tt.baseline = t.baseline - oy;
+                out = .{ .text = tt };
+            }
+            .clip => r: do { out = .{ .clip = moved(r, ox, oy) } }
+            .image => im: do {
+                ii := im;
+                ii.rect = moved(im.rect, ox, oy);
+                out = .{ .image = ii };
+            }
+            .path => pc: do {
+                for p: in this*.points.elems[usize.from(pc.start)..usize.from(pc.start + pc.count)] {
+                    p* = [p*[0] - ox, p*[1] - oy];
+                }
+            }
         }
     }
     c2 := out;
@@ -2661,6 +3014,10 @@ Ui.cmd := proc(this: *mut Self, c: Cmd) {
     oom(this*.cmds mut&.append(this*.a, out));
 };
 
+moved := proc(r: Rect, dx: f32, dy: f32) -> Rect {
+    return .{ .x = r.x - dx, .y = r.y - dy, .w = r.w, .h = r.h };
+};
+
 scaled := proc(r: Rect, k: f32) -> Rect {
     return .{ .x = r.x * k, .y = r.y * k, .w = r.w * k, .h = r.h * k };
 };
@@ -2681,13 +3038,54 @@ Ui.draw := proc(this: *mut Self) {
     // then the floating boxes, in the order they were made (the ones in
     // them after them), each cut only by the window
     this*.in_float = true;
+    this*.windows mut&.clear();
+    this*.window_elems mut&.clear();
     i: usize = 0;
     while i < this*.floating.elems.len {
-        this.cmd(.{ .clip = full });
-        draw_element(this, this*.floating.elems[i]*, full);
+        f := this*.floating.elems[i]*;
         i += 1;
+        if this.element(f)*.own_window != 0 {
+            oom(this*.window_elems mut&.append(this*.a, f));     // (drawn after, in their own lists)
+            continue;
+        }
+        this.cmd(.{ .clip = full });
+        draw_element(this, f, full);
+    }
+    this*.main_cmds = this*.cmds.elems.len;
+    // the boxes in windows of their own, each from its own corner; the
+    // floating boxes in them with them, unless they have windows too
+    j: usize = 0;
+    while j < this*.window_elems.elems.len {
+        w := this*.window_elems.elems[j]*;
+        j += 1;
+        e := this.element(w);
+        r := rect_of(e);
+        start := this*.cmds.elems.len;
+        this*.offset = [r.x, r.y];
+        this.cmd(.{ .clip = r });
+        from := this*.floating.elems.len;
+        draw_element(this, w, r);
+        with k := from while k < this*.floating.elems.len {
+            f := this*.floating.elems[k]*;
+            k += 1;
+            if this.element(f)*.own_window != 0 {
+                oom(this*.window_elems mut&.append(this*.a, f));
+            } else {
+                this.cmd(.{ .clip = r });
+                draw_element(this, f, r);
+            }
+        }
+        this*.offset = [0.0, 0.0];
+        oom(this*.windows mut&.append(this*.a, .{ .id = e*.id, .kind = e*.own_window, .rect = r, .start = start, .end = this*.cmds.elems.len }));
     }
     this*.in_float = false;
+};
+
+// The draw list of pop-up window `i` (of `Ui.windows`), from its own top
+// left corner.
+Ui.window_list := proc(this: *Self, i: usize) -> DrawList {
+    v := this*.windows.elems[i];
+    return .{ .cmds = this*.cmds.elems[v*.start..v*.end], .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
 };
 
 rect_of := proc(e: *Element) -> Rect {
@@ -2719,8 +3117,8 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     if b.float? => f: {
         if interact == .none and !f.through { interact = .block }
     }
-    if (interact != .none or e*.context) and visible.w > 0.0 and visible.h > 0.0 {
-        oom(this*.hits mut&.append(this*.a, Hit{ .id = e*.id, .rect = visible, .interact = interact, .context = e*.context, .on_float = this*.in_float, .popup = e*.popup, .cursor = e*.cursor }));
+    if (interact != .none or e*.context or e*.drop_kind != 0) and visible.w > 0.0 and visible.h > 0.0 {
+        oom(this*.hits mut&.append(this*.a, Hit{ .id = e*.id, .rect = visible, .interact = interact, .context = e*.context, .on_float = this*.in_float, .popup = e*.popup, .cursor = e*.cursor, .drop = e*.drop_kind }));
     }
     if this*.memory&.get_ptr(e*.id)? => m: {
         m*.rect = rect;

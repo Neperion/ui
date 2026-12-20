@@ -1,5 +1,7 @@
-// The page's demos under seven tabs: the tool UI, the settings demo, text
-// to edit, the everyday widgets, drawing, layout and look, and rich text. Shared by examples/page.nox
+// The page's demos under nine tabs: the tool UI, the settings demo, text
+// to edit, the everyday widgets, drawing, layout and look, rich text,
+// desktop pieces (docking, drag and drop) and the widget gallery (with
+// the inspector). Shared by examples/page.nox
 // (drawn on the processor) and examples/page_gpu.nox (drawn by the GPU).
 std := import("std.nox");
 using std.prelude;
@@ -12,6 +14,8 @@ controls_demo := import("controls_demo.nox");
 drawing_demo := import("drawing_demo.nox");
 look_demo := import("look_demo.nox");
 rich_demo := import("rich_demo.nox");
+desk_demo := import("desk_demo.nox");
+gallery_demo := import("gallery_demo.nox");
 
 export {
     Pages,
@@ -35,7 +39,7 @@ page_fonts := proc(u: *mut ui.Ui) {
     _ = u*.fonts mut&.add_fallback(PAGE_DEVANAGARI&, 0, .indic);
 };
 
-TABS := ["Tools"&, "Settings"&, "Text"&, "Controls"&, "Drawing"&, "Layout"&, "Rich text"&];
+TABS := ["Tools"&, "Settings"&, "Text"&, "Controls"&, "Drawing"&, "Layout"&, "Rich text"&, "Desktop"&, "Gallery"&];
 
 Pages := struct {
     d: demo.Demo = .{ },
@@ -45,12 +49,14 @@ Pages := struct {
     drawing: drawing_demo.Drawing = .{ },
     look: look_demo.Look = .{ },
     rich: rich_demo.Rich = .{ },
+    desk: desk_demo.Desk,
+    gallery: gallery_demo.Gallery = .{ },
     tab: usize = 0,
     drawn_by: *str = "the processor"&,     // said on the tab bar
 };
 
 Pages.new := proc(a: std.mem.Allocator) -> Self {
-    p: Self = .{ };
+    p: Self = .{ .desk = desk_demo.Desk.new(a) };
     _ = p.d.name mut&.append(a, "Otus"&);
     return p;
 };
@@ -61,6 +67,8 @@ Pages.drop := proc(this: *mut Self, a: std.mem.Allocator) {
     this*.controls mut&.drop(a);
     this*.look mut&.drop(a);
     this*.rich mut&.drop(a);
+    this*.desk mut&.drop();
+    this*.gallery mut&.drop(a);
 };
 
 Pages.describe := proc(this: *mut Self, u: *mut ui.Ui) {
@@ -85,8 +93,12 @@ Pages.describe := proc(this: *mut Self, u: *mut ui.Ui) {
             this*.drawing mut&.describe(u);
         } else if this*.tab == 5 {
             this*.look mut&.describe(u);
-        } else {
+        } else if this*.tab == 6 {
             this*.rich mut&.describe(u);
+        } else if this*.tab == 7 {
+            this*.desk mut&.describe(u);
+        } else {
+            this*.gallery mut&.describe(u);
         }
     });
 };

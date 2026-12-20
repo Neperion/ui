@@ -165,6 +165,7 @@ Ui.press := proc(this: *mut Self, i: u32) -> Press {
     e := this.element(i);
     if e*.dim { return .{ .hover = false, .held = false, .clicked = false } }     // disabled
     e*.interact = .click;
+    this*.last_widget = i;
     id := e*.id;
     hover := this*.hovered == id;
     input := this*.input&;
@@ -175,6 +176,13 @@ Ui.press := proc(this: *mut Self, i: u32) -> Press {
     clicked := this*.active == id and input*.released[0] and hover or this.asked_for(id, .click);
     if clicked { this*.changed = true }
     return .{ .hover = hover, .held = held, .clicked = clicked };
+};
+
+// The element of the widget described last (a button, a row of a list,
+// a tree's node: the one that takes its clicks), to make it a drag source
+// or a drop target (`Ui.drag_source`, `Ui.drop_target`).
+Ui.widget := proc(this: *Self) -> u32 {
+    return this*.last_widget;
 };
 
 // Makes element `i` take the keyboard focus when clicked or tabbed to;
