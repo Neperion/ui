@@ -27,6 +27,8 @@ text := import("media/text.nox");
 Font := types.Font;
 
 export {
+    Variation,
+    Axis,
     Face,
     Fonts,
     Fallbacks,
@@ -191,6 +193,9 @@ GlyphImage := struct {
 };
 
 // The fonts a Ui measures with and a renderer draws with.
+Variation := text.Variation;
+Axis := text.Axis;
+
 Fonts := struct {
     regular: Face,
     bold: Face,
@@ -288,6 +293,72 @@ Fonts.add_fallback := proc(this: *mut Self, bytes: *[]u8, index: u32 = 0, kind: 
     serials += 1;
     this*.serial = serials;
     return .ok;
+};
+
+// A variable font's axes ('wght', 'wdth', 'opsz', ...): how many face `f`
+// has (0: not a variable font, or a picture font).
+Fonts.axis_count := proc(this: *Self, f: Font) -> usize {
+    font := this.get(f).outline()? orelse return 0;
+    return font&.axis_count();
+};
+
+// Face `f`'s axis `i`: its tag, range and default.
+Fonts.axis := proc(this: *Self, f: Font, i: usize) -> ?Axis {
+    font := this.get(f).outline()? orelse return null;
+    return font&.axis(i);
+};
+
+// Where face `f` is on its axis `i`, in the axis's units.
+Fonts.axis_value := proc(this: *Self, f: Font, i: usize) -> f32 {
+    font := this.get(f).outline()? orelse return 0.0;
+    return font&.axis_value(i);
+};
+
+// One more font: face `f`'s variable font at another place on its axes
+// (`.{ .axis = "wght"&, .value = 650.0 }`; axes not named at their
+// defaults), at the same size. For a font that isn't variable: the same
+// font again.
+Fonts.vary := proc(this: *mut Self, f: Font, values: *[]text.Variation) -> Result(text.TextError, Font) {
+    face := this.get(f)*;
+    font := face&.outline()? orelse return this.add_face(face);
+    font mut&.set_variations(values);
+    return this.add_face(Face.new(font, face.px, 0).with(face.fallbacks? orelse this*.fallbacks));
+};
+
+// Moves face `f` along its axes (as `vary`), where it is: its glyphs are
+// drawn again (all the faces' are, the atlas being cleared), its line
+// height measured again. For a slider that moves a font.
+Fonts.set_variations := proc(this: *mut Self, f: Font, values: *[]text.Variation) {
+    face := this.face_mut(f);
+    switch face*.source {
+        .outline => font: do {
+            moved := font;
+            moved mut&.set_variations(values);
+            same := true;
+            for i: in 0..moved&.axis_count() { if moved.coords[i] != font.coords[i] { same = false } }
+            if same { return }
+            id := face*.id;
+            fallbacks := face*.fallbacks;
+            face* = Face.new(moved, face*.px, id);
+            face*.fallbacks = fallbacks;
+        }
+        .bitmap do { return }
+    }
+    this*.atlas mut&.clear();
+    this*.fallbacks*.shaped mut&.clear(this*.fallbacks*.a);
+    serials += 1;
+    this*.serial = serials;
+};
+
+Fonts.face_mut := proc(this: *mut Self, f: Font) -> *mut Face {
+    switch f {
+        .regular do { return this*.regular mut& }
+        .bold do { return this*.bold mut& }
+        .face => n: do {
+            if usize.from(n) < this*.more.elems.len { return this*.more.elems[usize.from(n)] }
+            return this*.regular mut&;
+        }
+    }
 };
 
 Fonts.get := proc(this: *Self, f: Font) -> *Face {

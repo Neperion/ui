@@ -3,6 +3,7 @@ examples/fonts/page-emoji.ttf: a few emoji of Noto Color Emoji (Copyright 2013-2
 examples/fonts/page-arabic.ttf: a few letters of Noto Sans Arabic (Copyright 2015-2020 Google LLC).
 examples/fonts/page-hebrew.ttf: a few letters of Noto Sans Hebrew (Copyright 2019 Google Inc.).
 examples/fonts/page-devanagari.ttf: a few letters of Noto Sans Devanagari (Copyright 2015 Google Inc.).
+examples/fonts/page-variable.ttf: a few letters of the variable Noto Sans 2.015 (Copyright 2022 The Noto Project Authors).
 All made by tools/make_page_fonts.py.
 The page uses them in place of the system's fonts, which a page can't read.
 

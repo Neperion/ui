@@ -44,6 +44,8 @@ export {
     Cmd,
     Fonts,
     Font,
+    Variation,
+    Axis,
     BitmapFont,
     BitmapGlyph,
     Clipboard,
@@ -95,6 +97,8 @@ DrawList := types.DrawList;
 Cmd := types.Cmd;
 Fonts := font.Fonts;
 Font := types.Font;
+Variation := font.Variation;        // a variable font's axis and the value to give it
+Axis := font.Axis;
 BitmapFont := font.BitmapFont;
 BitmapGlyph := font.BitmapGlyph;
 Clipboard := clipboard.Clipboard;
