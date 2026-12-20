@@ -1,0 +1,344 @@
+// Keyboard and gamepad reach: the arrows move the focus to the nearest
+// widget that way (widgets that use arrows keep them), a gamepad's D-pad
+// and stick do the same and repeat while held, A presses, B goes back, the
+// shoulder buttons switch tabs; the menus' keys (Alt, F10, the arrows,
+// Enter, submenus) and the shortcuts listed in menus.
+//
+//     nox run tests/reach_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+W := 640;
+H := 480;
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+CTRL := media.Mods{ .shift = false, .ctrl = true, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+TABS := ["One"&, "Two"&, "Three"&];
+
+static clock_now: f64 = 100.0;
+
+fake_clock := proc() -> f64 {
+    return clock_now;
+};
+
+State := struct {
+    ids: [7]u64 = [0, 0, 0, 0, 0, 0, 0],   // A, B, C, S, T, N, R
+    a: u32 = 0,
+    b: u32 = 0,
+    ticked: bool = false,
+    level: f32 = 0.5,
+    text: String = .{ },
+    n: f64 = 5.0,
+    tab: usize = 0,
+    news: u32 = 0,
+    opens: u32 = 0,
+    ones: u32 = 0,
+    undos: u32 = 0,
+};
+
+NAMES := ["A"&, "B"&, "C"&, "S"&, "T"&, "N"&, "R"&];
+
+State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.menu_bar(proc() {
+        u.menu("File", proc() {
+            if u.menu_item("New", "Ctrl+N"&) { this*.news += 1 }
+            if u.menu_item("Open") { this*.opens += 1 }
+            u.menu("Recent", proc() {
+                if u.menu_item("One") { this*.ones += 1 }
+                _ = u.menu_item("Two");
+            });
+        });
+        u.menu("Edit", proc() {
+            if u.menu_item("Undo", "Ctrl+Z"&) { this*.undos += 1 }
+        });
+    });
+    _ = u.tabs("tabs"&, TABS&, this*.tab mut&);
+    // a form: two widgets a row
+    u.column(.{ .gap = 10.0, .padding = ui.Insets.all(10.0) }, proc() {
+        u.row(.{ .gap = 20.0 }, proc() {
+            this*.ids[0] = u.id_of("A"&);
+            if u.button("A") { this*.a += 1 }
+            this*.ids[1] = u.id_of("B"&);
+            if u.button("B") { this*.b += 1 }
+        });
+        u.row(.{ .gap = 20.0 }, proc() {
+            this*.ids[2] = u.id_of("C"&);
+            _ = u.checkbox("C", this*.ticked mut&);
+            u.box(.{ .width = .{ .fixed = 200.0 } }, proc() {
+                this*.ids[3] = u.id_of("S"&);
+                _ = u.slider("S"&, this*.level mut&, 0.0, 1.0);
+            });
+        });
+        u.row(.{ .gap = 20.0 }, proc() {
+            u.box(.{ .width = .{ .fixed = 120.0 } }, proc() {
+                this*.ids[4] = u.id_of("T"&);
+                _ = u.text_field("T"&, this*.text mut&);
+            });
+            u.box(.{ .width = .{ .fixed = 200.0 } }, proc() {
+                this*.ids[5] = u.id_of("N"&);
+                _ = u.number("N"&, this*.n mut&, .{ .lo = 0.0, .hi = 10.0 });
+            });
+        });
+    });
+};
+
+Run := struct {
+    u: ui.Ui,
+    st: State,
+    failed: u32 = 0,
+};
+
+Run.frame := proc(this: *mut Self, events: *[]media.Event) {
+    this*.u mut&.begin([W, H], events);
+    this*.st mut&.describe(this*.u mut&);
+    _ = this*.u mut&.end();
+};
+
+Run.idle := proc(this: *mut Self) {
+    none: [0]media.Event = [];
+    this.frame(none&[..]);
+};
+
+Run.key_with := proc(this: *mut Self, k: media.Key, mods: media.Mods) {
+    events := [
+        media.Event{ .key = .{ .key = k, .down = true, .repeat = false, .mods = mods } },
+        media.Event{ .key = .{ .key = k, .down = false, .repeat = false, .mods = mods } },
+    ];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+Run.key := proc(this: *mut Self, k: media.Key) {
+    this.key_with(k, NO_MODS);
+};
+
+// Alt pressed and let go with nothing between.
+Run.alt := proc(this: *mut Self) {
+    alt := media.Mods{ .shift = false, .ctrl = false, .alt = true, .super = false, .caps_lock = false, ._5 = 0 };
+    events := [
+        media.Event{ .key = .{ .key = .left_alt, .down = true, .repeat = false, .mods = alt } },
+        media.Event{ .key = .{ .key = .left_alt, .down = false, .repeat = false, .mods = NO_MODS } },
+    ];
+    this.frame(events&[..]);
+    this.idle();
+    this.idle();
+};
+
+Run.pad := proc(this: *mut Self, b: media.PadButton, down: bool) {
+    events := [media.Event{ .pad_button = .{ .pad = 1, .button = b, .down = down } }];
+    this.frame(events&[..]);
+};
+
+// A gamepad button pressed and let go.
+Run.tap := proc(this: *mut Self, b: media.PadButton) {
+    this.pad(b, true);
+    this.pad(b, false);
+    this.idle();
+};
+
+Run.stick := proc(this: *mut Self, x: f32, y: f32) {
+    events := [
+        media.Event{ .pad_axis = .{ .pad = 1, .axis = .left_x, .value = x } },
+        media.Event{ .pad_axis = .{ .pad = 1, .axis = .left_y, .value = y } },
+    ];
+    this.frame(events&[..]);
+    this.idle();
+};
+
+// The name of the widget with the focus ("-": none).
+Run.focused := proc(this: *mut Self) -> *str {
+    for id: in this*.st.ids&, i: usize in 0.. {
+        if id* == this*.u.focus and id* != 0 { return NAMES[i] }
+    }
+    return "-"&;
+};
+
+Run.check := proc(this: *mut Self, ok: bool, what: *str) {
+    if ok {
+        println(f"ok   {what*}");
+    } else {
+        println(f"FAIL {what*}");
+        this*.failed += 1;
+    }
+};
+
+Run.at := proc(this: *mut Self, want: *str, what: *str) {
+    got := this.focused();
+    if got.eq(want) {
+        println(f"ok   {what*}: {got*}");
+    } else {
+        println(f"FAIL {what*}: {got*}, want {want*}");
+        this*.failed += 1;
+    }
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .st = .{ } };
+    defer run.u mut&.drop();
+    defer run.st.text mut&.drop(a);
+    run.u.clock = fake_clock&;
+    run.u.motion = false;
+    r := run mut&;
+    r.idle();
+    r.idle();
+    keyboard(r);
+    gamepad(r);
+    menus(r);
+    shortcuts(r);
+    if r*.failed > 0 {
+        println(f"{r*.failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};
+
+keyboard := proc(r: *mut Run) {
+    r.key(.down);
+    r.at("-"&, "an arrow with nothing focused moves nothing"&);
+    r.key(.tab);
+    r.at("A"&, "Tab gives the first widget the keyboard"&);
+    r.key(.right);
+    r.at("B"&, "Right goes to the widget beside it"&);
+    r.key(.down);
+    r.at("S"&, "Down to the one below"&);
+    level := r*.st.level;
+    r.key(.left);
+    r.at("S"&, "a slider keeps Left"&);
+    r.check(r*.st.level < level, "and moves"&);
+    r.key(.left);
+    r.key(.down);
+    r.at("N"&, "Down from the slider to the number below it"&);
+    n := r*.st.n;
+    r.key(.down);
+    r.at("N"&, "a number field keeps Up and Down"&);
+    r.check(r*.st.n < n, "and changes"&);
+    r.key(.left);
+    r.at("T"&, "Left to the text field"&);
+    r.key(.right);
+    r.at("T"&, "a text field keeps Left and Right"&);
+    r.key(.up);
+    r.at("C"&, "but not Up"&);
+    r.key(.space);
+    r.check(r*.st.ticked, "Space ticks the checkbox"&);
+    r.key(.up);
+    r.at("A"&, "Up to the button above it"&);
+    r.key(.enter);
+    r.check(r*.st.a == 1, "Enter presses it"&);
+    r.key(.escape);
+};
+
+gamepad := proc(r: *mut Run) {
+    r*.u.focus = 0;
+    r.idle();
+    r.tap(.dpad_down);
+    r.at("A"&, "the D-pad with nothing focused gives the first widget the focus"&);
+    r.tap(.dpad_right);
+    r.at("B"&, "the D-pad moves it"&);
+    r.tap(.south);
+    r.check(r*.st.b == 1, "A presses"&);
+    // held: once, then again after a moment, then often
+    r.tap(.dpad_left);
+    r.pad(.dpad_down, true);
+    r.at("C"&, "a held D-pad moves at once"&);
+    r.check(r*.u.wake_at > 0.0, "and asks for a frame to repeat"&);
+    clock_now += 0.2;
+    r.idle();
+    r.at("C"&, "not again too soon"&);
+    clock_now += 0.25;
+    r.idle();
+    r.at("T"&, "again after a moment"&);
+    r.pad(.dpad_down, false);
+    clock_now += 1.0;
+    r.idle();
+    r.at("T"&, "and stops when let go"&);
+    r.check(r*.u.wake_at == 0.0, "asking for no more frames"&);
+    // the stick: past half way it points, back under a third it lets go
+    r.stick(0.9, 0.1);
+    r.at("N"&, "the stick to the right moves right"&);
+    n := r*.st.n;
+    r.stick(0.0, 0.0);
+    r.tap(.dpad_right);
+    r.check(r*.st.n > n, "a gamepad changes a number with left and right"&);
+    r.at("N"&, "and stays on it"&);
+    r.stick(0.0, -0.8);
+    r.at("S"&, "the stick up leaves it upwards"&);
+    r.stick(0.0, 0.0);
+    // the shoulder buttons switch the first tabs
+    r.tap(.right_shoulder);
+    r.check(r*.st.tab == 1, "the right shoulder: the next tab"&);
+    r.tap(.left_shoulder);
+    r.tap(.left_shoulder);
+    r.check(r*.st.tab == 2, "the left shoulder twice: back past the first"&);
+    r.key_with(.page_down, CTRL);
+    r.check(r*.st.tab == 0, "Ctrl+Page Down: the next one"&);
+};
+
+menus := proc(r: *mut Run) {
+    r*.u.focus = 0;
+    r.idle();
+    r.alt();
+    r.check(r*.u.popups.elems.len == 1, "Alt alone opens the first menu"&);
+    r.key(.down);
+    r.key(.enter);
+    r.check(r*.st.opens == 1 and r*.u.popups.elems.len == 0, "Down, Enter: the second item, and the menu closes"&);
+    r.key(.f10);
+    r.idle();
+    r.check(r*.u.popups.elems.len == 1, "F10 opens it too"&);
+    r.key(.right);
+    r.idle();
+    r.key(.enter);
+    r.check(r*.st.undos == 1, "Right: the next menu of the bar (Enter: its first item)"&);
+    r.key(.f10);
+    r.idle();
+    r.key(.left);
+    r.idle();
+    r.key(.right);
+    r.idle();
+    r.key(.down);
+    r.key(.down);
+    r.key(.right);
+    r.check(r*.u.popups.elems.len == 2, "Left wraps to the last menu, Right back to the first; Right on a submenu opens it"&);
+    r.key(.left);
+    r.check(r*.u.popups.elems.len == 1, "Left closes it"&);
+    r.key(.right);
+    r.tap(.south);
+    r.check(r*.st.ones == 1 and r*.u.popups.elems.len == 0, "A picks its first item"&);
+    // the keys are the menus' while they are open
+    r*.u.focus = r*.st.ids[5];
+    r.idle();
+    n := r*.st.n;
+    r.key(.f10);
+    r.idle();
+    r.key(.down);
+    r.check(r*.st.n == n, "the number field with the keyboard doesn't take Down while a menu is open"&);
+    r.tap(.east);
+    r.check(r*.u.popups.elems.len == 0, "B closes the menu"&);
+    r.key(.down);
+    r.check(r*.st.n < n, "and then it does"&);
+};
+
+shortcuts := proc(r: *mut Run) {
+    news := r*.st.news;
+    r.key_with(.n, CTRL);
+    r.check(r*.st.news == news + 1, "Ctrl+N does what the menu lists it for"&);
+    r.key(.n);
+    r.check(r*.st.news == news + 1, "N alone doesn't"&);
+    r.key_with(.z, CTRL);
+    r.check(r*.st.undos == 2, "Ctrl+Z from another menu"&);
+    // a text field with the keyboard keeps Ctrl+Z
+    r*.u.focus = r*.st.ids[4];
+    r.idle();
+    r.idle();
+    r.key_with(.z, CTRL);
+    r.check(r*.st.undos == 2, "not while a text field has the keyboard"&);
+    r.key_with(.n, CTRL);
+    r.check(r*.st.news == news + 2, "but Ctrl+N goes on"&);
+    r*.u.focus = 0;
+    r.idle();
+    shift := media.Mods{ .shift = true, .ctrl = true, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+    r.key_with(.n, shift);
+    r.check(r*.st.news == news + 2, "Ctrl+Shift+N isn't Ctrl+N"&);
+};

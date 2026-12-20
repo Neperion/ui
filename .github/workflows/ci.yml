@@ -56,6 +56,7 @@ jobs:
           nox run tests/edit_test.nox
           nox run tests/controls_test.nox
           nox run tests/look_test.nox
+          nox run tests/reach_test.nox
           nox run tests/fonts_test.nox
           nox run tests/draw_test.nox -- /tmp/ui-out
           nox run tests/render_test.nox -- /tmp/ui-out
