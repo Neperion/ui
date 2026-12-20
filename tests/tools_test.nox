@@ -139,6 +139,7 @@ main := proc() -> Result(Error) {
     pixels := try a.alloc(u32, W * H);
     defer a.free(pixels);
     run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()) };
+    run.u.motion = false;      // what moves goes there at once (tests/look_test.nox checks motion)
     defer run.u mut&.drop();
     r := run mut&;
     r.idle();

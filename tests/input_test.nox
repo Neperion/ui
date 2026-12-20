@@ -105,6 +105,7 @@ Run.check := proc(this: *mut Self, ok: bool, what: *str) {
 main := proc() -> i32 {
     a := std.heap.allocator;
     run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .d = .{ } };
+    run.u.motion = false;      // what moves goes there at once (tests/look_test.nox checks motion)
     defer run.u mut&.drop();
     defer run.d mut&.drop(a);
     _ = run.d.name mut&.append(a, "Otus"&);

@@ -172,6 +172,7 @@ Run.shows := proc(this: *mut Self, text: *str) -> bool {
 main := proc() -> i32 {
     a := std.heap.allocator;
     run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .st = .{ } };
+    run.u.motion = false;      // what moves goes there at once (tests/look_test.nox checks motion)
     defer run.u mut&.drop();
     defer run.st mut&.drop(a);
     _ = run.st.fixed mut&.append(a, "read me"&);

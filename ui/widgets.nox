@@ -79,7 +79,7 @@ Ui.spacer := proc(this: *mut Self) {
     switch parent*.box.direction {
         .row do { b.width = .grow }
         .column do { b.height = .grow }
-        .stack do { }
+        else { }
     }
     _ = this.leaf(this.id_next(), b);
 };
@@ -184,13 +184,15 @@ Ui.focusable := proc(this: *mut Self, i: u32, p: Press) -> bool {
         return false;
     }
     oom(this*.focusables mut&.append(this*.a, id));
+    oom(this*.focus_elems mut&.append(this*.a, i));
     if this*.input.pressed[0] and p.hover {
         this*.focus = id;
         this*.focus_claimed = true;
     }
     if this*.focus == id {
         this*.focus_seen = true;
-        return true;
+        // (while menus are open, the keys are theirs)
+        return !this*.menus.open or this*.popup != 0;
     }
     return false;
 };
@@ -224,11 +226,12 @@ Ui.button_styled := proc(this: *mut Self, f: Format, style: ButtonStyle) -> bool
     });
     p := this.press(i);
     focused := this.focusable(i, p);
+    (hover:, held:) = this.lit(id, p.hover, p.held);
     e := this.element(i);
-    e*.box.fill = style.press if p.held else style.hover if p.hover else style.fill;
+    e*.box.fill = style.fill.mix(style.hover, hover).mix(style.press, held);
     if focused { e*.box.border_color = this*.theme.accent }
     this.set_text(i, start, len, style.font, style.text, false);
-    return p.clicked or focused and (this*.input&.key(.enter) or this*.input&.key(.space));
+    return p.clicked or focused and this.pressed_key(true);
 };
 
 // ---------------------------------------------------------------- checkbox
@@ -238,22 +241,27 @@ Ui.checkbox := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
     id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
-    row := this.open(id, .{ .direction = .row, .gap = 8.0, .align_y = .center });
+    ms := t.marks;
+    row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
     focused := this.focusable(row, p);
-    toggled := p.clicked or focused and this*.input&.key(.space);
+    toggled := p.clicked or focused and this.pressed_key(false);
     if toggled { value* = !value* }
     on := value*;
+    (hover:, _) = this.lit(id, p.hover, p.held);
+    tick := this.ease(core.hash_u64(id, 0x7469636b), 1.0 if on else 0.0, 0.1);
+    accent := ms.on? orelse t.accent;
     mark := this.leaf(this.id_next(), .{
-        .width = .{ .fixed = 18.0 },
-        .height = .{ .fixed = 18.0 },
-        .radius = 4.0,
-        .fill = t.accent if on else t.field,
+        .width = .{ .fixed = ms.size },
+        .height = .{ .fixed = ms.size },
+        .radius = ms.radius,
+        .fill = (ms.off? orelse t.field).mix(accent, tick),
         .border = 1.0,
-        .border_color = t.accent if on or focused else t.text_dim if p.hover else t.border,
+        .border_color = t.accent if focused else (ms.border? orelse t.border).mix(t.text_dim, hover).mix(accent, tick),
     });
     if on {
-        this.paint_icon(mark, .check, [2.0, 2.0], 14.0, t.on_accent);
+        inset := ms.size / 9.0;
+        this.paint_icon(mark, .check, [inset, inset], ms.size - 2.0 * inset, ms.tick? orelse t.on_accent);
     }
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .regular, t.text, false);
@@ -268,15 +276,17 @@ Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32
     t := this*.theme;
     id := this.id_of(name);
     m := this.recall(id);
-    i := this.leaf(id, .{ .width = .grow, .min_width = 80.0, .height = .{ .fixed = 20.0 } });
+    kn := t.sliders.knob_size;
+    i := this.leaf(id, .{ .width = .grow, .min_width = 80.0, .height = .{ .fixed = kn + 4.0 } });
     p := this.press(i);
     focused := this.focusable(i, p);
     old := value*;
-    if p.held and m.rect.w > 16.0 {
-        k := (this*.input.mouse[0] - m.rect.x - 8.0) / (m.rect.w - 16.0);
+    if p.held and m.rect.w > kn {
+        k := (this*.input.mouse[0] - m.rect.x - kn / 2.0) / (m.rect.w - kn);
         value* = lo + (hi - lo) * clamp01(k);
     }
     if focused {
+        this.keep_arrows(true, false);
         step := (hi - lo) / 20.0;
         if this*.input&.key(.left) { value* = value* - step }
         if this*.input&.key(.right) { value* = value* + step }
@@ -285,12 +295,17 @@ Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32
     if value* > hi { value* = hi }
     this.remember(id, m);
     k := (value* - lo) / (hi - lo) if hi > lo else 0.0;
-    this.deco(.{ .element = i, .fy = 0.5, .fw = 1.0, .px = 8.0, .py = -2.0, .pw = -16.0, .ph = 4.0, .fill = t.border, .radius = 2.0 });
-    this.deco(.{ .element = i, .fy = 0.5, .fw = k, .px = 8.0, .py = -2.0, .pw = -16.0 * k, .ph = 4.0, .fill = t.accent, .radius = 2.0 });
-    knob := t.on_accent if p.held or p.hover else t.text;
+    ss := t.sliders;
+    th := ss.thickness;
+    kn := ss.knob_size;
+    half := kn / 2.0;
+    this.deco(.{ .element = i, .fy = 0.5, .fw = 1.0, .px = half, .py = -th / 2.0, .pw = -kn, .ph = th, .fill = ss.track? orelse t.border, .radius = th / 2.0 });
+    this.deco(.{ .element = i, .fy = 0.5, .fw = k, .px = half, .py = -th / 2.0, .pw = -kn * k, .ph = th, .fill = ss.fill? orelse t.accent, .radius = th / 2.0 });
+    (hover:, _) = this.lit(id, p.hover, p.held);
+    knob := (ss.knob? orelse t.text).mix(t.on_accent, hover);
     this.deco(.{
-        .element = i, .fx = k, .fy = 0.5, .px = -16.0 * k, .py = -8.0, .pw = 16.0, .ph = 16.0,
-        .fill = knob, .radius = 8.0, .border = 2.0 if focused else 1.0, .border_color = t.accent if focused or p.held else t.border,
+        .element = i, .fx = k, .fy = 0.5, .px = -kn * k, .py = -half, .pw = kn, .ph = kn,
+        .fill = knob, .radius = half, .border = 2.0 if focused else 1.0, .border_color = t.accent if focused or p.held else t.border,
     });
     return value* != old;
 };
@@ -307,17 +322,10 @@ clamp01 := proc(k: f32) -> f32 {
 Ui.scroll := proc(this: *mut Self, name: *str, b: Box, body: proc()) {
     id := this.id_of(name);
     m := this.recall(id);
-    if this*.hovered_scroll == id and this*.input.wheel[1] != 0.0 {
-        m.scroll -= this*.input.wheel[1] * 48.0;
-        this*.changed = true;
-    }
-    most := m.content - m.rect.h;
-    if m.scroll > most { m.scroll = most }
-    if m.scroll < 0.0 { m.scroll = 0.0 }
+    this.scroll_input(id, m mut&, 48.0);
     this.remember(id, m);
     bb := b;
     bb.scroll = true;
-    bb.direction = .column;
     i := this.open(id, bb);
     this.element(i)*.interact = .scroll;
     body();

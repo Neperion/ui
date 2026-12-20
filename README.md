@@ -31,7 +31,13 @@ The look comes from a typed theme struct.
 | Tool widgets: panes split by a bar to drag, lists and tables that describe only the rows in view (sorting, column edges to drag, the keys), trees, menus in a bar, submenus, context menus, tabs | works |
 | Floating boxes (out of the flow, above the rest: what menus are made of) | works |
 | Everyday widgets: tooltips, dialogs and message boxes, dropdowns (typing jumps), radio buttons, toggle switches, number fields (drag or type), progress bars, spinners, links, sections that open and close, toasts; disabled widgets (`Ui.enabled`) | works |
-| Keys in menus, a grid layout, text in scripts beyond Latin (font fallback, shaping, right to left) | later |
+| Layout beyond rows: grids (cells line up across rows), rows that wrap, boxes that keep their shape (`aspect`) | works |
+| Scrolling both ways: the wheel (Shift or a sideways wheel: across), bars to drag and to click a page at a time, Page Up and Down, Home and End, sticky headers, the keyboard's widget kept in view, touch-style dragging with a fling (`Ui.touch_scroll`) | works |
+| Motion: hover and press fades, pop-ups, dialogs and tips that fade in, trees and sections that unfold, `Ui.ease` for a program's own; all off with `Ui.motion = false` | works |
+| A style per widget kind (fields, checkboxes, radio buttons, toggles, sliders, tabs, rows) and theme files read when the program runs (`Theme.read`, `Theme.write`) | works |
+| Keyboard and gamepad reach: the arrows move the focus to the nearest widget that way; a gamepad's D-pad and stick do too (repeating while held), A presses, B goes back, the shoulder buttons (and Ctrl+Page Up/Down) switch tabs; trees open and close with the keys | works (gamepads: checked with made-up events) |
+| Keys in menus: Alt alone or F10 opens the bar, the arrows walk the items and the menus, Enter (or A) picks; the shortcuts that menu items list do what the items do | works |
+| Text in scripts beyond Latin (font fallback, shaping, right to left) | later |
 
 Design choices: an immediate API with the layout solved late, a flexbox
 subset, and a typed theme.
@@ -97,8 +103,11 @@ win mut&.present(pixels, width, height);
 
 ### Layout
 
-Every box lays its children in a `.column` (the default), a `.row`, or a
-`.stack` (on top of each other).
+Every box lays its children in a `.column` (the default), a `.row`, a
+`.stack` (on top of each other), or a `.grid` of `columns` columns, row
+after row, where each column is as wide as its widest cell and each row as
+tall as its tallest. A `.row` with `wrap = true` goes on to the next line
+when it is full (tags, a toolbar that is too narrow).
 
 | `width`, `height` | Means |
 |---|---|
@@ -112,7 +121,24 @@ Plus `min_width`, `max_width`, `min_height`, `max_height`, `padding`
 `align_y` (`.start`, `.center`, `.end`), `fill`, `radius`, `border`,
 `border_color`, `clip`. When there is too little room, the widest
 children shrink first, down to their content's minimum (the longest word
-of a wrapped paragraph).
+of a wrapped paragraph). `aspect` (width over height) makes a box's height
+follow its width: a picture, a video, a square.
+
+A box with `scroll` (or `Ui.scroll`) scrolls up and down, with
+`scroll_x` sideways, with both both ways; each shows a bar when its
+content doesn't fit. A child with `sticky = true` stays at the top of the
+box while its part is in view (a table's header). Tab to a widget out of
+view scrolls the boxes around it to show it.
+
+### Motion
+
+Hovered and pressed widgets fade between their colours, pop-ups and
+dialogs fade in, trees and sections unfold. `u.ease(key, target, seconds)`
+moves a number of the program's own toward `target` over `seconds`, and
+asks for frames while it moves; `u.appear(element)` fades a floating box
+in; `u.unfold(key, open, box, body)` opens and closes `body` smoothly. With
+`u.motion = false` (people who ask their system for less motion, tests),
+everything is where it goes at once.
 
 ### Fonts
 
@@ -240,10 +266,35 @@ box, under its children or over them.
 theme := ui.Theme.dark();               // or .light()
 theme.accent = ui.rgb(0xe5534b);
 theme.button.radius = 2.0;
+theme.sliders.thickness = 6.0;
 u := ui.Ui.new(allocator, theme);
 // or for one button:
 if p.button_styled("Delete", danger_style) { ... }
 ```
+
+Each kind of widget has a style: `button` and `primary` (`ButtonStyle`),
+`fields` (text fields, text areas, number fields, dropdowns), `marks`
+(checkboxes, radio buttons, toggles), `sliders`, `tabs`, and `row_height`
+(lists, tables, trees, menus). A style's colour left `null` comes from the
+theme's named colours, so changing `accent` changes every widget that
+shows it.
+
+A theme file sets them as text, one `key = value` a line, so a program can
+read its look when it runs:
+
+```
+// my theme
+base = light                // dark or light: where the rest starts
+accent = #c2410c
+radius = 10
+button.fill = #fffbf5
+fields.padding = 8 4        // all; across and down; or left top right bottom
+tabs.line = none            // none: back to the named colour
+```
+
+`ui.Theme.read(text)` gives the theme or a `ThemeError` with the line
+(`unknown_key`, `bad_value`, `bad_line`, `bad_base`); `theme&.write(a,
+out mut&)` writes every member, in a form `read` takes back.
 
 ### Widgets
 
@@ -345,6 +396,31 @@ turns true when the time comes, so a program that only draws when
 Events after a Tab wait for the next frame (`busy()` is true then): what
 is typed quickly after a Tab goes where the Tab moved the keyboard.
 
+### Keyboard and gamepad
+
+Tab and Shift+Tab move the keyboard from widget to widget in the order
+they are described; the arrows move it to the nearest widget that way. A
+widget that uses arrows itself keeps them while it has the keyboard: a
+text field Left and Right, a text area, list or table Up and Down, a
+slider Left and Right, a number field Up and Down. Its own widgets do it
+with `u.keep_arrows(across, down)`.
+
+A gamepad needs nothing more than its events passed to `begin`: the D-pad
+and the left stick are arrows (repeating while held), A presses what has
+the keyboard (`u.pressed_key(enter)` in a widget of one's own), B is
+Escape (closes menus, dialogs), and the shoulder buttons switch the first
+`tabs` of the frame, as Ctrl+Page Up and Page Down do. With a gamepad the
+arrows go past text fields, number fields change with Left and Right, and
+a dropdown opens with A.
+
+In menus, Alt alone or F10 opens the bar's first menu; Up, Down, Home and
+End light an item, Enter, Space or A pick it, Right opens a submenu (or
+the bar's next menu), Left closes it (or opens the one before), Escape
+closes one menu. A shortcut a menu item lists (`"Ctrl+S"`, `"Ctrl+Shift+Z"`,
+`"F5"`, `"Delete"`) does what the item does while the menu is closed,
+except keys a text widget with the keyboard uses itself;
+`u.shortcut("Ctrl+K")` tests one anywhere.
+
 ### Tool widgets
 
 What an editor or a file manager is made of (`ui/tools.nox`; the example
@@ -353,7 +429,7 @@ What an editor or a file manager is made of (`ui/tools.nox`; the example
 ```nox
 u.menu_bar(proc() {
     u.menu("File", proc() {
-        if u.menu_item("Save", "Ctrl+S"&) { save() }        // the program handles the keys
+        if u.menu_item("Save", "Ctrl+S"&) { save() }        // Ctrl+S does it too, the menu closed
         u.menu("Open recent", proc() { ... });              // a submenu
         u.separator();
         if u.menu_item("Quit") { quit() }
@@ -411,7 +487,7 @@ against an element's final box: a knob, a cursor).
 - `ui/paint.nox`: pictures, icons, icon buttons, the canvas.
 - `ui/icons.nox`: the built-in icons, drawn as lines.
 - `ui/controls.nox`: tooltips, dialogs, message boxes, dropdowns, radio buttons, toggles, number fields, progress bars, spinners, links, sections.
-- `ui/theme.nox`: `Theme`, `ButtonStyle`, the dark and light themes.
+- `ui/theme.nox`: `Theme`, the widget styles, the dark and light themes, theme files.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
 - `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels: boxes, text, pictures, lines and shapes.
 - `ui_gpu.nox`, `ui/render_gpu.nox`, `ui/render_gpu.wgsl`: draws a draw list with the GPU (gpu).
@@ -423,7 +499,8 @@ against an element's final box: a knob, a cursor).
 - `examples/text_demo.nox`, `examples/text.nox`: text fields and a text area, used by the tests, in a window.
 - `examples/controls_demo.nox`, `examples/controls.nox`: the everyday widgets, in a window.
 - `examples/drawing_demo.nox`, `examples/drawing.nox`: pictures, icons, a canvas, shadows and gradients, in a window.
-- `examples/pages.nox`: the five demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
+- `examples/look_demo.nox`, `examples/look.nox`: a grid, a wrapping row, boxes that keep their shape, a table that scrolls both ways, themes and a theme file to edit, in a window.
+- `examples/pages.nox`: the six demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 
 ## Tests
 
@@ -435,6 +512,8 @@ nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, repl
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
 nox run tests/edit_test.nox       # text fields and areas: characters, words, clicks, undo, passwords, lines, input methods, the pointer
 nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock
+nox run tests/reach_test.nox      # the arrows, a gamepad (made-up events), menus' keys and shortcuts
+nox run tests/look_test.nox       # grids, wrapping, aspect, scrolling both ways, motion with a made-up clock, theme files
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
 nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (gpu next to it too)
