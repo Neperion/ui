@@ -27,7 +27,7 @@ Text.drop := proc(this: *mut Self, a: std.mem.Allocator) {
     this*.notes mut&.drop(a);
 };
 
-NOTES := "Notes wrap at the width of the box. Double-click a word to select it, triple-click a line. Ctrl+Z undoes, Ctrl+Y redoes.\n\nAn input method composes its words at the caret, and its list of choices opens beside it.\n\nCharacters the font hasn't come from the system's fonts: 你好 · こんにちは · 안녕하세요 · 😀 🎉 👍 ❤\u{FE0F}\n";
+NOTES := "Notes wrap at the width of the box. Double-click a word to select it, triple-click a line. Ctrl+Z undoes, Ctrl+Y redoes.\n\nAn input method composes its words at the caret, and its list of choices opens beside it.\n\nCharacters the font hasn't come from the system's fonts: 你好 · こんにちは · 안녕하세요 · 😀 🎉 👍 ❤\u{FE0F}\n\nShaped, in either direction: مرحبا بالعالم · שלום עולם · 👨\u{200D}👩\u{200D}👧 🇩🇪 1\u{FE0F}\u{20E3}\n";
 
 Text.describe := proc(this: *mut Self, u: *mut ui.Ui) {
     if !this*.started {
