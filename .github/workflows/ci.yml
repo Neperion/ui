@@ -92,6 +92,9 @@ jobs:
           nox build --target wasm32-freestanding -O fast examples/page_gpu.nox -o /tmp/page_gpu.wasm --js /tmp/page_gpu.js
           nox build --target wasm32-freestanding -O fast tests/render_gpu_test.nox -o /tmp/render_gpu_test.wasm --js /tmp/render_gpu_test.js
           nox build --target wasm32-freestanding -O fast examples/access.nox -o /tmp/access.wasm
+      - name: Build for macOS (compiles and links; nothing runs them)
+        working-directory: ui
+        run: sh tests/macos/build.sh /tmp/mac examples/access.nox examples/desk.nox examples/gallery.nox
       - name: The GPU test in Chrome (WebGPU)
         working-directory: ui
         run: |
