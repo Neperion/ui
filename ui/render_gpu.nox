@@ -599,8 +599,28 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
     bytes := text[usize.from(tc.start)..usize.from(tc.start + tc.len)];
     face := fonts.key(tc.font);
     color := pack(tc.color);
-    pen := tc.x;
     base := snap(tc.baseline);
+    line := bytes;
+    line_x := tc.x;
+    from: u32 = 0;
+    if tc.line_len > 0 {
+        line = text[usize.from(tc.line_start)..usize.from(tc.line_start + tc.line_len)];
+        line_x = tc.line_x;
+        from = tc.start - tc.line_start;
+    }
+    if fonts.get(tc.font).shape(line)? => l: {
+        // the line's glyphs that draw these bytes
+        for p: in l*.glyphs.elems {
+            if p*.cluster < from or p*.cluster >= from + tc.len { continue }
+            g := fonts.placed_glyph(tc.font, p, tc.color);
+            gx := snap(line_x + (p*.pen + p*.dx) * fonts*.scale) + g.left;
+            gy := base - snap(p*.dy * fonts*.scale) + g.top;
+            // (glyph numbers kept apart from characters: their own bit, and the fallback's number)
+            this.put(face, SHAPED | u32.from(p*.font) << 20 | p*.glyph, g, gx, gy, color);
+        }
+        return;
+    }
+    pen := tc.x;
     prev: u32 = 0;
     i: usize = 0;
     while i < bytes.len {
@@ -612,19 +632,25 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
         gx := snap(pen) + g.left;
         gy := base + g.top;
         pen += g.advance;
-        if g.w == 0 or g.h == 0 { continue }
-        slot := this.glyph(face, code, g)? orelse continue;
-        this.add(.{
-            .x = f32.from(gx),
-            .y = f32.from(gy),
-            .w = f32.from(g.w),
-            .h = f32.from(g.h),
-            .u = f32.from(slot.x),
-            .v = f32.from(slot.y),
-            .fill = color,
-            .kind = COLOR_GLYPH if g.color else GLYPH,
-        });
+        this.put(face, code, g, gx, gy, color);
     }
+};
+
+SHAPED: u32 = 0x8000_0000;
+
+Renderer.put := proc(this: *mut Self, face: u64, code: u32, g: fonts_mod.GlyphImage, gx: i32, gy: i32, color: u32) {
+    if g.w == 0 or g.h == 0 { return }
+    slot := this.glyph(face, code, g)? orelse return;
+    this.add(.{
+        .x = f32.from(gx),
+        .y = f32.from(gy),
+        .w = f32.from(g.w),
+        .h = f32.from(g.h),
+        .u = f32.from(slot.x),
+        .v = f32.from(slot.y),
+        .fill = color,
+        .kind = COLOR_GLYPH if g.color else GLYPH,
+    });
 };
 
 // Where glyph `code` of face `face` is in the atlas; put there now if it

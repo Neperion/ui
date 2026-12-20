@@ -148,7 +148,7 @@ Edit.show := proc(this: *mut Self, l: Line, at: usize) -> usize {
 Edit.x_of := proc(this: *mut Self, at: usize) -> f32 {
     l := this.lines()[this.line_of(at)]*;
     n := this.show(l, at);
-    return this*.font.measure(this*.disp.elems[0..n]);
+    return this*.font.x_at(this*.disp.elems, n);
 };
 
 // The character boundary of line `index` nearest to `x`.
@@ -156,12 +156,31 @@ Edit.at_x := proc(this: *mut Self, index: usize, x: f32) -> usize {
     lines := this.lines();
     l := lines[index if index < lines.len else lines.len - 1]*;
     text := this.text();
+    n := this.show(l, l.end);
+    if this*.font.shape(this*.disp.elems)? => shaped: {
+        // mixed directions: the boundary drawn nearest to x
+        best := l.start;
+        best_d: f32 = 1.0e30;
+        i := l.start;
+        while true {
+            d := shaped.x_at(this.show(l, i)) - x;
+            if d < 0.0 { d = -d }
+            if d < best_d {
+                best = i;
+                best_d = d;
+            }
+            if i >= l.end { break }
+            next := unicode.grapheme_end(text, i);
+            i = next if next < l.end else l.end;
+        }
+        return best;
+    }
     before: f32 = 0.0;
     i := l.start;
     while i < l.end {
         next := unicode.grapheme_end(text, i);
         if next > l.end { next = l.end }
-        n := this.show(l, next);
+        n = this.show(l, next);
         after := this*.font.measure(this*.disp.elems[0..n]);
         if x < (before + after) / 2.0 { return i }
         before = after;

@@ -54,7 +54,8 @@ frame := proc(a: Allocator, u: *mut ui.Ui) -> ui.DrawList {
 
 // The drawing demo's third frame, the pointer over its chart in the
 // second, at `u`'s scale (the layout is W x H over it).
-// Text from fallback fonts: Greek from Go, emoji in colour, see-through too.
+// Text from fallback fonts: Greek from Go, emoji in colour, see-through too;
+// shaped Arabic and Hebrew, a colour change inside a joined word.
 text_frame := proc(u: *mut ui.Ui) -> ui.DrawList {
     none: [0]media.Event = [];
     for _ in 0..2 {
@@ -70,6 +71,9 @@ text_frame := proc(u: *mut ui.Ui) -> ui.DrawList {
 text_body := proc(u: *mut ui.Ui) {
     u.label("Fallbacks: \u{3A9}mega, \u{1F600} and \u{2764}");
     u.label_styled("Half seen \u{1F600}", .regular, ui.Color{ .r = 255, .g = 200, .b = 0, .a = 128 });
+    // (two letters of سلام in orange: drawn as they join, not cut apart)
+    i := u.label_element("Shaped: سلام عليكم, שלום עולם", .regular, ui.Color{ .r = 230, .g = 230, .b = 230 });
+    u.color_text(i, [ui.TextMark{ .at = 10, .color = ui.Color{ .r = 255, .g = 140, .b = 0 } }, ui.TextMark{ .at = 14, .color = ui.Color{ .r = 230, .g = 230, .b = 230 } }]&[..]);
 };
 
 drawing_frame := proc(u: *mut ui.Ui, d: *mut drawing.Drawing) -> ui.DrawList {
@@ -245,10 +249,15 @@ run := proc() -> Result(Error, usize) {
         defer a.free(go);
         emoji := try std.fs.read_file(s, a, "../media/tests/fonts/emoji-cbdt.ttf"&);
         defer a.free(emoji);
+        arabic := try std.fs.read_file(s, a, "../media/tests/shapes/arabic.ttf"&);
+        defer a.free(arabic);
+        hebrew := try std.fs.read_file(s, a, "../media/tests/shapes/hebrew.ttf"&);
+        defer a.free(hebrew);
         e := ui.Ui.new(a, ui.Theme.dark());
         defer e mut&.drop();
         e.fonts.fallbacks*.system = false;
         if e.fonts mut&.add_fallback(go) == .err or e.fonts mut&.add_fallback(emoji, 0, .emoji) == .err { panic("fallbacks") }
+        if e.fonts mut&.add_fallback(arabic, 0, .arabic) == .err or e.fonts mut&.add_fallback(hebrew, 0, .hebrew) == .err { panic("fallbacks") }
         off += try compare(a, s, g mut&, e mut&, text_frame(e mut&), "fallbacks"&, dir);
         e.scale = 2.0;
         off += try compare(a, s, g mut&, e mut&, text_frame(e mut&), "fallbacks-2x"&, dir);
