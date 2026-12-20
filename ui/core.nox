@@ -46,6 +46,9 @@ export {
     NONE,
     MAX_MENU_DEPTH,
     Menu,
+    Drag,
+    FILES_KIND,
+    DRAG_START,
     NO_MODS,
     break_lines,
     hash_bytes,
@@ -158,6 +161,7 @@ Element := struct {
     dim: bool = false,          // disabled (`Ui.enabled`): drawn faded, takes no input
     takes_focus: bool = false,  // focusable (`Ui.focusable`)
     info: u32 = NONE,           // what it is, for screen readers (`Ui.describe`): Ui.infos's
+    drop_kind: u64 = 0,         // takes drops of this kind (`Ui.drop_target`; 0: none)
     // the layout's results
     min_w: f32 = 0.0,
     min_h: f32 = 0.0,
@@ -208,6 +212,7 @@ Hit := struct {
     on_float: bool,             // a floating box or in one
     popup: u64,                 // the pop-up it is in (0: none)
     cursor: media.Cursor,
+    drop: u64 = 0,              // takes drops of this kind (0: none)
 };
 
 // An open pop-up: a menu, a context menu. They open in a chain (a menu,
@@ -418,7 +423,32 @@ Ui := struct {
     look: media.Appearance = .{ },      // the last one followed
     own_theme: ?Theme = null,           // the program's theme, while high contrast stands in for it
     window_active: bool = true,         // the window has the keyboard (its `.focus` events)
+    // drag and drop (ui/drag.nox)
+    drag: Drag = .{ },                  // what is being dragged (or pressed, about to be)
+    drag_over: u64 = 0,                 // the drop target under the pointer that takes it (last frame's boxes)
+    dropped: bool = false,              // it was let go this frame, over `drag_over` (when not 0)
+    chosen: ?bool = null,               // this frame, a file dialog closed: with files (true) or none
+    last_widget: u32 = NONE,            // the element of the widget described last (`Ui.widget`)
 };
+
+// What is being dragged (`Ui.drag_source`), or files and text from another
+// program (`kind` FILES_KIND, `system`).
+Drag := struct {
+    kind: u64 = 0,              // what kind of thing, as a drop target names it (0: nothing is dragged)
+    value: u64 = 0,             // which, as the program counts (a row, an item's id)
+    source: u64 = 0,            // the element it was taken from
+    on: bool = false,           // the pointer moved far enough: it is dragged (before: only pressed)
+    system: bool = false,       // from another program: the window gets it with `.drop`
+    from: [2]f32 = [0.0, 0.0],  // where the press was
+    grab: [2]f32 = [0.0, 0.0],  // and where in the source's box
+    size: [2]f32 = [0.0, 0.0],  // the source's size
+    label: String = .{ },       // shown by the pointer while dragged (empty: an outline the source's size)
+};
+
+// The kind of what other programs drop on the window: files, or text
+// (`Ui.dropped_files`).
+FILES_KIND: u64 = 0x66696c6573;
+DRAG_START: f32 = 4.0;      // how far the pointer moves, pressed, before a drag starts
 
 PAD_DELAY: f64 = 0.4;       // a held D-pad or stick repeats after this
 PAD_REPEAT: f64 = 0.1;      // and then this often
@@ -463,6 +493,27 @@ Host := struct {
     set_cursor: *proc(ctx: usize, shape: media.Cursor),
     text_input: *proc(ctx: usize, input: ?media.TextInput),
     composition: *proc(ctx: usize) -> media.Composition,
+    // the desktop's pieces (`Ui.dropped_files`, `Ui.choose_file`, `Ui.open_link`)
+    files: *proc(ctx: usize) -> media.Files = no_files&,
+    read_file: *proc(ctx: usize, i: usize, a: Allocator) -> ?*mut []u8 = no_read&,
+    choose_file: *proc(ctx: usize, dialog: media.FileDialog) -> bool = no_choose&,
+    open_link: *proc(ctx: usize, url: *str) -> bool = no_link&,
+};
+
+no_files := proc(ctx: usize) -> media.Files {
+    return .{ .paths = std.mem.empty(*[]u8), .text = ""& };
+};
+
+no_read := proc(ctx: usize, i: usize, a: Allocator) -> ?*mut []u8 {
+    return null;
+};
+
+no_choose := proc(ctx: usize, dialog: media.FileDialog) -> bool {
+    return false;
+};
+
+no_link := proc(ctx: usize, url: *str) -> bool {
+    return false;
 };
 
 // A text as it was, for undo.
@@ -531,6 +582,7 @@ Ui.drop := proc(this: *mut Self) {
     this*.floating mut&.drop(a);
     this*.popups mut&.drop(a);
     this*.composition mut&.drop(a);
+    this*.drag.label mut&.drop(a);
     this*.lines mut&.drop(a);
     this*.jump mut&.drop(a);
     this*.queue mut&.drop(a);
@@ -674,6 +726,8 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.menus.right_used = false;
     this*.menus.open = this*.menus.boxes > 0;
     this*.menus.boxes = 0;
+    this*.dropped = false;
+    this*.chosen = null;
     // the last frame's boxes become what clicks are tested against
     (this*.hits, this*.last_hits) = (this*.last_hits, this*.hits);
     this*.hits mut&.clear();
@@ -787,6 +841,29 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 this*.window_active = on;
             }
             .appearance => look: do { if this*.follow_look { this.use_look(look) } }
+            .drag_over => p: do {
+                // files or text from another program, over the window
+                input*.mouse = [p[0] / k, p[1] / k];
+                input*.moved = true;
+                if !this*.drag.system { this.drag_clear() }
+                this*.drag.kind = FILES_KIND;
+                this*.drag.on = true;
+                this*.drag.system = true;
+            }
+            .drag_left do { if this*.drag.system { this.drag_clear() } }
+            .drop => p: do {
+                input*.mouse = [p[0] / k, p[1] / k];
+                if !this*.drag.system { this.drag_clear() }
+                this*.drag.kind = FILES_KIND;
+                this*.drag.on = true;
+                this*.drag.system = true;
+                this*.dropped = true;
+                stop = true;            // (the drop is this frame's)
+            }
+            .chosen => got: do {
+                this*.chosen = got;
+                stop = true;            // (this frame's)
+            }
             .scale => v: do {
                 if v > 0.0 { k = v }
                 this*.scale = k;
@@ -824,6 +901,19 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     }
     this*.fonts.scale = k;
     this*.size = [f32.from(size[0]) / k, f32.from(size[1]) / k];
+    // a drag let go (what was pressed takes no click then), or given up
+    // with Escape
+    if this*.drag.on and !this*.drag.system {
+        if input*.released[0] or !input*.down[0] {
+            this*.dropped = true;
+            this*.active = 0;
+        } else if input.key(.escape) {
+            this.drag_clear();
+            this*.active = 0;
+            drop_key(input, .escape);
+        }
+        this*.changed = true;
+    }
 
     // what the pointer is over: the last box drawn that holds it; nothing
     // under a floating box
@@ -832,6 +922,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.context_target = 0;
     this*.over_float = false;
     this*.over_popup = false;
+    this*.drag_over = 0;
     mx := input*.mouse[0];
     my := input*.mouse[1];
     first := true;
@@ -846,6 +937,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 first = false;
             }
             if h*.context and this*.context_target == 0 { this*.context_target = h*.id }
+            if this*.drag.on and h*.drop == this*.drag.kind and this*.drag_over == 0 { this*.drag_over = h*.id }
             switch h*.interact {
                 .click do {
                     if this*.hovered == 0 {
@@ -872,6 +964,11 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
             if h*.id == this*.active { this*.cursor = h*.cursor }
         }
     }
+    // while a drag is on, nothing lights up under it but drop targets
+    if this*.drag.on {
+        this*.hovered = 0;
+        this*.cursor = .move if this*.drag_over != 0 else .forbidden;
+    }
 
     // a left press outside the open pop-ups closes them, and only that
     if this*.popups.elems.len > 0 and input*.pressed[0] and !this*.over_popup {
@@ -896,6 +993,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
 Ui.end := proc(this: *mut Self) -> DrawList {
     assert(this*.stack.elems.len == 1);   // every box closed
     show_toasts(this);
+    show_drag(this);
     this.layout();
     if this*.reveal { reveal_focus(this) }
     // where each box went, also the ones out of view (an unfolding
@@ -970,6 +1068,9 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         }
     }
     if this*.input.released[0] { this*.active = 0 }
+    // a drag ends when it is let go (its drop target took it this frame);
+    // a press that didn't become one is forgotten when released
+    if this*.dropped or !this*.drag.on and !this*.input.down[0] { this.drag_clear() }
     end_popups(this);
     // what closed pop-ups drew this frame takes no clicks in the next
     if this*.popup_closed {
@@ -1254,6 +1355,60 @@ show_toasts := proc(this: *mut Ui) {
         }
     }
     this.close();
+};
+
+// ---------------------------------------------------------------- drag and drop
+
+// Forgets what is dragged.
+Ui.drag_clear := proc(this: *mut Self) {
+    label := this*.drag.label;
+    label mut&.clear();
+    this*.drag = .{ .label = label };
+};
+
+// Takes a key out of the frame's input (a key a drag used).
+drop_key := proc(input: *mut Input, k: media.Key) {
+    kept: usize = 0;
+    for j: in 0..input*.nkeys {
+        if input*.keys[j].key != k {
+            input*.keys[kept] = input*.keys[j];
+            kept += 1;
+        }
+    }
+    input*.nkeys = kept;
+};
+
+// What is dragged, by the pointer: its label in a small box, or an
+// outline the size of its source where it was taken.
+show_drag := proc(this: *mut Ui) {
+    d := this*.drag&;
+    if !d*.on or d*.system { return }
+    th := this*.theme;
+    m := this*.input.mouse;
+    if d*.label&.len() > 0 {
+        i := this.open(0x647261672d676f, .{
+            .float = .{ .window = true, .x = m[0] + 14.0, .y = m[1] + 10.0, .through = true },
+            .padding = types.Insets.xy(10.0, 6.0),
+            .fill = th.panel.fade(0.92),
+            .radius = th.radius,
+            .border = 1.0,
+            .border_color = th.accent,
+            .shadow = th.shadow,
+        });
+        (start:, len:) = this.keep_text(d*.label.text);
+        this.set_text(i, start, len, .regular, th.text, false);
+        this.close();
+    } else {
+        _ = this.leaf(0x647261672d676f, .{
+            .float = .{ .window = true, .x = m[0] - d*.grab[0], .y = m[1] - d*.grab[1], .through = true },
+            .width = .{ .fixed = d*.size[0] },
+            .height = .{ .fixed = d*.size[1] },
+            .fill = th.selection.fade(0.35),
+            .radius = th.radius,
+            .border = 1.0,
+            .border_color = th.accent,
+        });
+    }
 };
 
 // ---------------------------------------------------------------- pop-ups
@@ -2719,8 +2874,8 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     if b.float? => f: {
         if interact == .none and !f.through { interact = .block }
     }
-    if (interact != .none or e*.context) and visible.w > 0.0 and visible.h > 0.0 {
-        oom(this*.hits mut&.append(this*.a, Hit{ .id = e*.id, .rect = visible, .interact = interact, .context = e*.context, .on_float = this*.in_float, .popup = e*.popup, .cursor = e*.cursor }));
+    if (interact != .none or e*.context or e*.drop_kind != 0) and visible.w > 0.0 and visible.h > 0.0 {
+        oom(this*.hits mut&.append(this*.a, Hit{ .id = e*.id, .rect = visible, .interact = interact, .context = e*.context, .on_float = this*.in_float, .popup = e*.popup, .cursor = e*.cursor, .drop = e*.drop_kind }));
     }
     if this*.memory&.get_ptr(e*.id)? => m: {
         m*.rect = rect;

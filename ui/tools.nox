@@ -427,6 +427,7 @@ Ui.tree := proc(this: *mut Self, f: Format, body: proc()) -> bool {
     this*.tree_level += 1;
     this.unfold(id, m.open, .{ .width = .grow, .padding = .{ .left = TREE_INDENT }, .direction = .column }, body);
     this*.tree_level -= 1;
+    this*.last_widget = i;           // (the node, not what is in it)
     return flipped;
 };
 

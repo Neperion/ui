@@ -1,0 +1,221 @@
+// Drag and drop inside a Ui, and what other programs drop on its window.
+//
+// Any element can be a drag source and any element a drop target; what is
+// carried between them is a kind (a name the program picks: "row",
+// "file", "tab") and a value (a number the program reads: a row's index,
+// an item's id):
+//
+//     row := u.open(id, box);  ...
+//     _ = u.drag_source(row, "song", u64.from(i), title);
+//     if u.drop_between(row, "song")? => d: {
+//         if d.dropped { at := ui.move_item(songs, usize.from(d.value), d.slot(i)) }
+//     }
+//
+// Pressing a source and moving the pointer a few pixels starts a drag; a
+// small box with its label (or an outline of the source) follows the
+// pointer, the drop targets that take its kind show a faint outline, and
+// the one under the pointer lights up (`drop_target`) or shows where the
+// thing would go (`drop_between`). Letting go over it drops it there;
+// letting go anywhere else, or Escape, gives it up. A press that never
+// moved stays a click.
+//
+// Files and text dragged from another program come as kind "files": a
+// target that takes "files" lights up under them, and when they are let go
+// `Ui.dropped_files()` says what they are (the window's `media.Files`).
+std := import("std.nox");
+using std.prelude;
+types := import("types.nox");
+core := import("core.nox");
+widgets := import("widgets.nox");
+media := import("media/platform/types.nox");
+
+Ui := widgets.Ui;
+
+export {
+    Ui,
+    Drop,
+    move_item,
+    FILES,
+}
+
+// The kind of what other programs drop on the window.
+FILES := "files"&;
+
+// What is dragged over a drop target.
+Drop := struct {
+    value: u64,                 // the source's value
+    source: u64,                // the source element's id (0: from another program)
+    dropped: bool,              // let go on it this frame: take it now
+    at: [2]f32,                 // the pointer, from the target's top left corner
+    size: [2]f32,               // the target's size
+    after: bool,                // the pointer is in its second half (down, or right `across`): it would go after it
+    system: bool,               // files or text from another program: `Ui.dropped_files()`
+};
+
+// Where a thing dropped on item `index` of a list goes: the slot before it,
+// or after it (`after`), counting slots from 0 before the first item.
+Drop.slot := proc(this: Self, index: usize) -> usize {
+    return index + 1 if this.after else index;
+};
+
+kind_of := proc(name: *str) -> u64 {
+    if name.eq(FILES) { return core.FILES_KIND }
+    h := core.hash_bytes(0x6b696e64, name);
+    return h if h != 0 and h != core.FILES_KIND else 1;
+};
+
+// Makes element `i` a drag source of `value`, of `kind`: a press on it
+// that moves a few pixels drags it, `label` by the pointer (empty: an
+// outline of the element). True while it is being dragged (draw it faded,
+// or leave a gap). An element that takes no clicks yet is made to.
+Ui.drag_source := proc(this: *mut Self, i: u32, kind: *str, value: u64, label: Format = f"") -> bool {
+    e := this.element(i);
+    if e*.dim { return false }
+    if e*.interact == .none { e*.interact = .click }
+    id := e*.id;
+    k := kind_of(kind);
+    m := this.recall(id);           // (its box in the frame before)
+    this.remember(id, m);
+    input := this*.input&;
+    mouse := input*.mouse;
+    if this*.hovered == id and input*.pressed[0] and !this*.drag.on {
+        this*.active = id;
+        this.drag_clear();
+        this*.drag.kind = k;
+        this*.drag.value = value;
+        this*.drag.source = id;
+        this*.drag.from = mouse;
+        this*.drag.grab = [mouse[0] - m.rect.x, mouse[1] - m.rect.y];
+        this*.drag.size = [m.rect.w, m.rect.h];
+    }
+    d := this*.drag mut&;
+    if d*.source == id and d*.kind == k and !d*.on and this*.active == id and input*.down[0] {
+        dx := mouse[0] - d*.from[0];
+        dy := mouse[1] - d*.from[1];
+        if dx * dx + dy * dy >= core.DRAG_START * core.DRAG_START {
+            d*.on = true;
+            d*.value = value;
+            d*.label mut&.clear();
+            if d*.label mut&.print(this*.a, label) == .err { panic("ui: out of memory") }
+            this*.changed = true;
+        }
+    }
+    return d*.on and !d*.system and d*.source == id and d*.kind == k;
+};
+
+// Makes element `i` take drops of `kind`. While such a thing is dragged it
+// shows a faint outline; under the pointer it lights up and this says what
+// is over it (`dropped` the frame it is let go there). Null otherwise.
+// `light` false: the program shows what the drop would do itself.
+Ui.drop_target := proc(this: *mut Self, i: u32, kind: *str, light: bool = true) -> ?Drop {
+    return drop_on(this, i, kind, 0 if light else 3);
+};
+
+// As `drop_target`, for an item of a list or a row of tabs (`across`): a
+// line shows whether the thing would go before or after the item, the
+// half of it the pointer is in (`Drop.after`, `Drop.slot`).
+Ui.drop_between := proc(this: *mut Self, i: u32, kind: *str, across: bool = false) -> ?Drop {
+    return drop_on(this, i, kind, 2 if across else 1);
+};
+
+// (how: 0 lights the box, 1 a line above or below it, 2 left or right of it, 3 nothing)
+drop_on := proc(this: *mut Ui, i: u32, kind: *str, how: u8) -> ?Drop {
+    e := this.element(i);
+    if e*.dim { return null }
+    k := kind_of(kind);
+    e*.drop_kind = k;
+    id := e*.id;
+    m := this.recall(id);
+    this.remember(id, m);
+    d := this*.drag&;
+    if !d*.on or d*.kind != k { return null }
+    t := this*.theme;
+    radius := e*.box.radius;
+    if this*.drag_over != id {
+        // it would take it: a faint outline
+        if !d*.system and d*.source != id and how == 0 {
+            this.deco(.{ .element = i, .fw = 1.0, .fh = 1.0, .fill = types.CLEAR, .radius = radius, .border = 1.0, .border_color = t.accent.fade(0.45), .over = true });
+        }
+        return null;
+    }
+    mouse := this*.input.mouse;
+    at := [mouse[0] - m.rect.x, mouse[1] - m.rect.y];
+    after := at[0] > m.rect.w / 2.0 if how == 2 else at[1] > m.rect.h / 2.0;
+    if how == 1 {
+        this.deco(.{ .element = i, .fy = 1.0 if after else 0.0, .fw = 1.0, .py = -1.5, .ph = 3.0, .fill = t.accent, .radius = 1.5, .over = true });
+    } else if how == 2 {
+        this.deco(.{ .element = i, .fx = 1.0 if after else 0.0, .fh = 1.0, .px = -1.5, .pw = 3.0, .fill = t.accent, .radius = 1.5, .over = true });
+    } else if how == 0 {
+        this.deco(.{ .element = i, .fw = 1.0, .fh = 1.0, .fill = t.selection.fade(0.3), .radius = radius, .border = 2.0, .border_color = t.accent, .over = true });
+    }
+    if this*.dropped { this*.changed = true }
+    return .{
+        .value = d*.value, .source = d*.source, .dropped = this*.dropped, .at = at, .size = [m.rect.w, m.rect.h],
+        .after = after, .system = d*.system,
+    };
+};
+
+// Whether something is being dragged (of `kind`; "": of any kind).
+Ui.dragging := proc(this: *Self, kind: *str = ""&) -> bool {
+    if !this*.drag.on { return false }
+    return kind.len == 0 or this*.drag.kind == kind_of(kind);
+};
+
+// What another program dropped on the window (after a drop of "files"),
+// until the next drop or file dialog: each file's path (a page: its name),
+// or the text when text was dropped. Empty without a window (`use_window`).
+Ui.dropped_files := proc(this: *Self) -> media.Files {
+    if this*.host? => h: { return h.files*(h.ctx) }
+    return .{ .paths = std.mem.empty(*[]u8), .text = ""& };
+};
+
+// The bytes of file `i` of the ones dropped or chosen, allocated with `a`
+// (in a page, the only way to read them); null when it can't be read.
+Ui.read_file := proc(this: *Self, i: usize, a: Allocator) -> ?*mut []u8 {
+    if this*.host? => h: { return h.read_file*(h.ctx, i, a) }
+    return null;
+};
+
+// Opens the system's dialog to choose a file to open, or where to save;
+// `chosen` says when it closes. False when there is no window or it can't.
+Ui.choose_file := proc(this: *mut Self, dialog: media.FileDialog) -> bool {
+    if this*.host? => h: { return h.choose_file*(h.ctx, dialog) }
+    return false;
+};
+
+// The frame a file dialog closes: the files chosen (`dropped_files`'s
+// list), or null when none were (cancelled). Null on other frames.
+Ui.chosen_files := proc(this: *Self) -> ?media.Files {
+    if this*.chosen? => got: {
+        if got { return this.dropped_files() }
+    }
+    return null;
+};
+
+// Opens a link in the system's browser (or mail program, ...). False when
+// there is no window or it can't.
+Ui.open_link := proc(this: *mut Self, url: *str) -> bool {
+    if this*.host? => h: { return h.open_link*(h.ctx, url) }
+    return false;
+};
+
+with T: type {
+    // Moves `items[from]` to slot `slot` (0: before the first, items.len:
+    // after the last), the others closing up; returns where it is now.
+    move_item := proc(items: *mut []T, from: usize, slot: usize) -> usize {
+        if from >= items.len { return from }
+        to := slot - 1 if slot > from else slot;
+        if to >= items.len { to = items.len - 1 }
+        it := items[from]*;
+        if to > from {
+            for j: in from..to { items[j]* = items[j + 1]* }
+        } else {
+            with j := from while j > to {
+                items[j]* = items[j - 1]*;
+                j -= 1;
+            }
+        }
+        items[to]* = it;
+        return to;
+    };
+}

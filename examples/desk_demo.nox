@@ -1,0 +1,254 @@
+// Desktop pieces, shared by examples/desk.nox (in a window), the page and
+// the tests: panes to dock (drag their tabs), a playlist to reorder by
+// dragging, files to drag onto folders, a box that takes files dropped from
+// other programs, the system's file dialogs, a link, and the layout saved
+// as text.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+export {
+    Desk,
+    SONGS,
+    FILES,
+    FOLDERS,
+    PLAYLIST,
+    FOLDERS_PANE,
+    DESKTOP,
+    LAYOUT,
+    NOTES,
+}
+
+SONGS := ["Morning tide"&, "Paper boats"&, "Night train"&, "Glass harbour"&, "Slow river"&, "Cedar hill"&, "North light"&, "Last ferry"&];
+FILES := ["budget.ods"&, "notes.md"&, "beach.jpg"&, "plan.txt"&, "cat.png"&, "letter.odt"&];
+FOLDERS := ["Inbox"&, "Work"&, "Photos"&];
+
+PLAYLIST: u32 = 0;
+FOLDERS_PANE: u32 = 1;
+DESKTOP: u32 = 2;
+LAYOUT: u32 = 3;
+NOTES: u32 = 4;
+MAX_DROPPED := 8;
+
+Desk := struct {
+    a: Allocator,
+    dock: ui.Dock,
+    order: [8]usize = [0, 1, 2, 3, 4, 5, 6, 7],    // the playlist: songs in this order
+    song: ?usize = null,                            // the selected row
+    folder_of: [6]usize = [0, 0, 0, 0, 0, 0],       // each file's folder
+    file: ?usize = null,                            // the file picked in the tree
+    dropped: [MAX_DROPPED]String = [String{ }].repeat(MAX_DROPPED),    // what other programs dropped (or a dialog chose)
+    ndropped: usize = 0,
+    notes: String = .{ },
+    saved: ?*mut str = null,                        // the layout saved
+    status: String = .{ },
+};
+
+Desk.new := proc(a: Allocator) -> Self {
+    d := Self{ .a = a, .dock = ui.Dock.new(a) };
+    d mut&.reset();
+    return d;
+};
+
+// The panes as they start.
+Desk.reset := proc(this: *mut Self) {
+    this*.dock mut&.drop();
+    this*.dock = ui.Dock.new(this*.a);
+    dock := this*.dock mut&;
+    _ = dock.add("Playlist"&);
+    _ = dock.add("Folders"&);
+    _ = dock.add("Desktop"&, false);
+    _ = dock.add("Layout"&);
+    _ = dock.add("Notes"&);
+    dock.place(DESKTOP, PLAYLIST, .right, 0.68);
+    dock.place(FOLDERS_PANE, PLAYLIST, .bottom, 0.45);
+    dock.place(LAYOUT, DESKTOP, .tabs);
+    dock.place(NOTES, DESKTOP, .tabs);
+    dock.show(DESKTOP);
+};
+
+Desk.drop := proc(this: *mut Self) {
+    this*.dock mut&.drop();
+    for s: in this*.dropped mut& { s.drop(this*.a) }
+    this*.notes mut&.drop(this*.a);
+    this*.status mut&.drop(this*.a);
+    if this*.saved? => s: { this*.a.free(s) }
+};
+
+Desk.say := proc(this: *mut Self, f: Format) {
+    this*.status mut&.clear();
+    if this*.status mut&.print(this*.a, f) == .err { panic("out of memory") }
+};
+
+// Keeps what was dropped or chosen (its first few names).
+Desk.take_files := proc(this: *mut Self, files: media.Files) {
+    for s: in this*.dropped mut& { s.clear() }
+    n: usize = 0;
+    if files.paths.len == 0 and files.text.len > 0 {
+        _ = this*.dropped[0] mut&.append(this*.a, files.text);
+        n = 1;
+    }
+    for p: in files.paths {
+        if n == MAX_DROPPED { break }
+        // (only the name; paths aren't always UTF-8)
+        name := p*;
+        with j := name.len while j > 0 {
+            if name[j - 1]* == '/' or name[j - 1]* == '\\' {
+                name = name[j..];
+                break;
+            }
+            j -= 1;
+        }
+        _ = this*.dropped[n] mut&.print(this*.a, f"{name*#s}");
+        n += 1;
+    }
+    this*.ndropped = n;
+};
+
+Desk.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    t := u*.theme;
+    u.column(.{ .width = .grow, .height = .grow, .fill = t.background }, proc() {
+        u.dock("desk"&, this*.dock mut&, .{ .width = .grow, .height = .grow }, proc(pane: u32) {
+            if pane == PLAYLIST { this.playlist(u) }
+            if pane == FOLDERS_PANE { this.folders(u) }
+            if pane == DESKTOP { this.desktop(u) }
+            if pane == LAYOUT { this.layout(u) }
+            if pane == NOTES { _ = u.text_area("notes"&, this*.notes mut&, .{ .width = .grow, .height = .grow }) }
+        });
+        u.row(.{ .width = .grow, .padding = ui.Insets.xy(10.0, 4.0), .fill = t.panel, .gap = 8.0 }, proc() {
+            said := this*.status.text;
+            u.caption(f"{said*}");
+        });
+    });
+    // a file dialog closed
+    if u.chosen_files()? => files: {
+        this.take_files(files);
+        this.say(f"Chose {this*.ndropped} file(s)");
+    }
+};
+
+// A playlist to put in order: drag a song up or down.
+Desk.playlist := proc(this: *mut Self, u: *mut ui.Ui) {
+    _ = u.list("songs"&, .{ .width = .grow, .height = .grow }, this*.order.len, this*.song mut&, proc(r: usize) {
+        row := u.widget();
+        song := SONGS[this*.order[r]];
+        if u.drag_source(row, "song"&, u64.from(r), f"{song*}") { u.element(row)*.alpha = 0.4 }
+        if u.drop_between(row, "song"&)? => d: {
+            if d.dropped {
+                at := ui.move_item(this*.order mut&[..], usize.from(d.value), d.slot(r));
+                this*.song = at;
+                moved := SONGS[this*.order[at]];
+                this.say(f"Moved {moved*} to {at + 1}");
+            }
+        }
+        u.caption(f"{r + 1}");
+        u.label(f"{song*}");
+    });
+};
+
+// Folders of files: drag a file onto another folder.
+Desk.folders := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.scroll("tree"&, .{ .width = .grow, .height = .grow, .padding = ui.Insets.all(6.0) }, proc() {
+        for folder: in FOLDERS, k: usize in 0.. {
+            u.scope(u64.from(k), proc() {
+                _ = u.tree(f"{folder*} ({this.count_in(k)})", proc() {
+                    for name: in FILES, j: usize in 0.. {
+                        if this*.folder_of[j] != k { continue }
+                        if u.tree_item(f"{name*}", this*.file == j) { this*.file = j }
+                        if u.drag_source(u.widget(), "file"&, u64.from(j), f"{name*}") { u.element(u.widget())*.alpha = 0.4 }
+                    }
+                });
+                if u.drop_target(u.widget(), "file"&)? => d: {
+                    if d.dropped {
+                        j := usize.from(d.value);
+                        this*.folder_of[j] = k;
+                        this.say(f"Moved {FILES[j]*} to {folder*}");
+                    }
+                }
+            });
+        }
+    });
+};
+
+Desk.count_in := proc(this: *Self, k: usize) -> usize {
+    n: usize = 0;
+    for f: in this*.folder_of& {
+        if f* == k { n += 1 }
+    }
+    return n;
+};
+
+// Files from other programs, the file dialogs and a link.
+Desk.desktop := proc(this: *mut Self, u: *mut ui.Ui) {
+    t := u*.theme;
+    u.column(.{ .width = .grow, .height = .grow, .padding = ui.Insets.all(12.0), .gap = 10.0 }, proc() {
+        u.heading("Desktop");
+        u.row(.{ .gap = 8.0, .align_y = .center }, proc() {
+            if u.button("Open files…") {
+                filters := [media.FileFilter{ .name = "Text"&, .patterns = "*.txt;*.md"& }, media.FileFilter{ .name = "Pictures"&, .patterns = "*.png;*.jpg"& }];
+                if !u.choose_file(.{ .title = "Open files"&, .multiple = true, .filters = filters&[..] }) { this.say(f"No file dialog here") }
+            }
+            if u.button("Save as…") {
+                if !u.choose_file(.{ .title = "Save the playlist"&, .save = true, .name = "playlist.txt"& }) { this.say(f"No file dialog here") }
+            }
+            if u.link("Open ui on GitHub") {
+                if !u.open_link("https://github.com/Neperion/ui"&) { this.say(f"Can't open links here") }
+            }
+        });
+        zone := u.open(u.id_of("zone"&), .{
+            .width = .grow, .height = .grow, .direction = .column, .gap = 4.0, .padding = ui.Insets.all(12.0),
+            .radius = t.radius + 2.0, .border = 1.0, .border_color = t.border, .fill = t.panel,
+        });
+        u.describe(zone, .{ .role = .group, .name = "Drop files here"& });
+        if this*.ndropped == 0 {
+            u.label_colored("Drop files or text here from another program", t.text_dim);
+        } else {
+            for s: in this*.dropped&[0..this*.ndropped] {
+                txt := s*.text;
+                u.label(f"{txt*}");
+            }
+        }
+        u.close();
+        if u.drop_target(zone, ui.FILES)? => d: {
+            if d.dropped {
+                this.take_files(u.dropped_files());
+                this.say(f"Dropped {this*.ndropped} item(s)");
+            }
+        }
+    });
+};
+
+// The layout as text, saved and restored; closed panes come back here.
+Desk.layout := proc(this: *mut Self, u: *mut ui.Ui) {
+    t := u*.theme;
+    u.column(.{ .width = .grow, .height = .grow, .padding = ui.Insets.all(12.0), .gap = 8.0 }, proc() {
+        u.row(.{ .gap = 8.0, .align_y = .center }, proc() {
+            if u.button("Save layout") {
+                if this*.saved? => s: { this*.a.free(s) }
+                this*.saved = this*.dock&.write(this*.a);
+                this.say(f"Layout saved");
+            }
+            if u.button("Restore layout") {
+                if this*.saved? => s: {
+                    ok := this*.dock mut&.read(s);
+                    this.say(f"Layout restored" if ok else f"Not a layout");
+                }
+            }
+            if u.button("Reset") {
+                this.reset();
+                this.say(f"Layout reset");
+            }
+        });
+        for p: in [PLAYLIST, FOLDERS_PANE, DESKTOP, LAYOUT, NOTES] {
+            if !this*.dock&.shown(p) {
+                title := this*.dock&.title(p);
+                if u.button(f"Show {title*}") { this*.dock mut&.show(p) }
+            }
+        }
+        if this*.saved? => s: {
+            u.caption("Saved:");
+            u.label_styled(f"{s*}", .regular, t.text_dim);
+        }
+    });
+};
