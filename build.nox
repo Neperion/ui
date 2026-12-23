@@ -3,8 +3,8 @@
 // on one beside ui, point it at a folder: `.media = .{ .path = "../media" }`.
 deps := .{
     .gpu = .{
-        .url = "https://github.com/Neperion/gpu/archive/ca081881c4015b04f2d86d6eab39aff9b8335fd3.tar.gz",
-        .hash = "sha256-0cfd121f268a1d45cce58960c550efa5199bf415eed0edeecbe7afda4960572c",
+        .url = "https://github.com/Neperion/gpu/archive/451ae14cf58c3ff06c20b131ee1b95a2e7b86358.tar.gz",
+        .hash = "sha256-4c4c126644d7f87b1e05919a449458d844886d65e08cf3f32054116cbc6f71c6",
         .strip = 1,
     },
     .media = .{
