@@ -44,7 +44,7 @@ jobs:
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libxcb1-dev libwayland-dev libasound2-dev gcc-mingw-w64-x86-64 clang lld xvfb dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0
+          sudo apt-get install -y mesa-vulkan-drivers libxcb1-dev libwayland-dev libasound2-dev gcc-mingw-w64-x86-64 clang lld xvfb dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 libegl1 libgl1-mesa-dri
           # compiler-rt for wasm32 of the clang that `clang` runs (the runner's may be newer than Ubuntu's)
           v=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -1)
           sudo apt-get install -y libclang-rt-$v-dev-wasm32
@@ -71,6 +71,13 @@ jobs:
           nox run tests/render_test.nox -- /tmp/ui-out
           nox run tests/render_gpu_test.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
             --cflag -L/tmp/wgpu/lib --cflag -Wl,-rpath,/tmp/wgpu/lib
+      - name: The window example drawn by the GPU (Vulkan, then OpenGL)
+        working-directory: ui
+        run: |
+          nox build examples/settings_gpu.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
+            --cflag -L/tmp/wgpu/lib --cflag -Wl,-rpath,/tmp/wgpu/lib -o /tmp/settings_gpu
+          xvfb-run -a /tmp/settings_gpu 60 | grep 'errors: 0$'
+          VK_ICD_FILENAMES=/none.json xvfb-run -a /tmp/settings_gpu 60 | grep 'errors: 0$'
       - name: Screen readers on Linux (AT-SPI)
         working-directory: ui
         env:

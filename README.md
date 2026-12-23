@@ -22,7 +22,7 @@ The look comes from a typed theme struct.
 | Text editing: carets that step over whole characters (an accented letter, an emoji, a flag), double and triple clicks (word, line), hints, passwords, read-only fields, a length limit; text areas that wrap, scroll and describe only the lines in view | works (double and triple clicks: once media reports them) |
 | Input methods (Chinese, Japanese, Korean): the text being composed drawn at the caret, the choices placed beside it; the pointer's shape (an I-beam over text, arrows over the bars to drag), through `Ui.use_window` | works |
 | Drawing on the processor (for `media.Window.present`, or a picture), also in a page through the media library's canvas (`examples/web/`) | works |
-| Drawing on the GPU (gpu: Vulkan, Direct3D 12, Metal, a page's WebGPU), the same picture as the processor's | works (checked on Linux with lavapipe, in Chrome's WebGPU) |
+| Drawing on the GPU (gpu: Vulkan, Direct3D 12, Metal, OpenGL, a page's WebGPU), the same picture as the processor's | works (checked on Linux with Mesa's Vulkan and OpenGL on the processor, in Chrome's WebGPU) |
 | Pictures (`Ui.add_image`, a `media.image` picture), scaled, tinted, rounded, part of one; 18 built-in icons drawn as lines at any size, icon buttons; a canvas to draw lines, shapes, circles, arcs, pictures and text in; soft shadows and gradients on any box | works |
 | A texture of the program's in place of a picture on the GPU (a game's view in a panel: `Renderer.show`) | works |
 | Fonts: a built-in Inter at 14 px (no file needed), or any TrueType or OpenType font at any size, through media.text and a glyph atlas | works |
@@ -350,6 +350,11 @@ encoder := device.encoder();
 r mut&.draw(list, u*.fonts mut&, encoder, view, width, height, u*.theme.background);
 device.queue.submit([encoder.finish()]&);
 ```
+
+A program with a window gives it to gpu already when it makes its instance,
+`gpu.Instance.new(.{ .window = win&.handle() })`, as
+`examples/settings_gpu.nox` does: OpenGL on Linux draws only in windows it
+was told about there.
 
 One pipeline draws every rectangle, glyph, piece of a line or shape and
 picture as an instanced quad; rounded corners, borders, blurs, gradients

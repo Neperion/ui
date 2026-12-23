@@ -39,7 +39,7 @@ plain := proc(f: gpu.TextureFormat) -> gpu.TextureFormat {
 App.new := proc(win: media.Window, stop_after: usize) -> Result(gpu.Error, Self) {
     s := std.Stream.blocking();
     a := std.heap.allocator;
-    instance := gpu.Instance.new();
+    instance := gpu.Instance.new(.{ .window = win&.handle() }); // (the window: OpenGL on Linux needs it here)
     surface := try instance.surface(win&.handle());
     adapter := try instance.adapter(s, .{ .surface = surface });
     device := try adapter.device(s, .{ .label = "ui"& });
