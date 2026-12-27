@@ -1,0 +1,20 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static name: String = .{ .text = ""mut& };
+static secret: String = .{ .text = ""mut& };
+
+describe := proc(u: *mut ui.Ui) {
+    _ = u.text_field_with("Name"&, name mut&, .{ .hint = "Your name"& });
+    _ = u.text_field_with("Password"&, secret mut&, .{ .hint = "Password"&, .password = true });
+    if name.text.len > 0 {
+        u.label(f"Hello, {name.text*}");
+    } else {
+        u.caption("Type a name");
+    }
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

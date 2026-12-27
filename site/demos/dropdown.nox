@@ -1,0 +1,16 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+FRUIT := ["Apple"&, "Banana"&, "Cherry"&, "Damson"&];
+static fruit: usize = 2;
+
+describe := proc(u: *mut ui.Ui) {
+    u.label("Fruit");
+    _ = u.dropdown("Fruit"&, FRUIT&, fruit mut&);
+    u.caption("Open it and type a letter to jump to a name.");
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

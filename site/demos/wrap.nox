@@ -1,0 +1,18 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+TAGS := ["windows"&, "text"&, "layout"&, "themes"&, "tables"&, "menus"&, "drawing"&, "docking"&, "icons"&];
+static room: f32 = 1.0;
+
+describe := proc(u: *mut ui.Ui) {
+    u.row(.{ .width = .{ .percent = room }, .wrap = true, .gap = 6.0 }, proc() {
+        for tag: in TAGS { _ = u.button(f"{tag*}") }
+    });
+    u.caption("Drag to take room away");
+    _ = u.slider("room"&, room mut&, 0.35, 1.0);
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

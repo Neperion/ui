@@ -1,0 +1,116 @@
+// The window a demo of the website runs in: a canvas of the page, or a
+// window of its own on the desktop. It asks the demo for its UI, draws it
+// on the processor, and draws again only when something happened.
+//
+//     main := proc() -> i32 { return stage.run(describe&) };
+//     describe := proc(u: *mut ui.Ui) { u.label("Hello") };
+//
+// In a page, `stage_look` gives the demo the page's look, before `main`
+// or at any time after it, and `stage_pointed` says which widget is under
+// the pointer.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+media := import("media");
+ui := import("ui");
+looks := import("look.nox");
+
+export { Describe, on_ground, redraw, run, set_look }
+
+Describe := *proc(u: *mut ui.Ui);
+
+Stage := struct {
+    win: media.Window,
+    u: ui.Ui,
+    describe: Describe,
+    pixels: List(u32) = .{ },
+    drawn: bool = false,
+};
+
+static stage: ?Stage = null;
+static look: looks.Look = .{ };
+static zoom: f32 = 1.0;             // how much larger than usual everything is drawn
+static on_ground: bool = false;     // drawn on the page's own colour, without a panel's margins
+
+// The demos' look from now on.
+set_look := proc(l: looks.Look) {
+    look = l;
+    if stage? mut& => s: { s*.u.theme = look&.theme() }
+    redraw();
+};
+
+redraw := proc() {
+    if stage? mut& => s: { s*.drawn = false }
+};
+
+extern stage_look := proc(paint: u32, corners: f32, spacing: f32, bold: bool, scale: f32) {
+    zoom = scale;
+    set_look(.{ .paint = usize.from(paint), .corners = corners, .spacing = spacing, .bold = bold });
+};
+
+// The name of the widget under the pointer (its label or its id), for a
+// page that shows its line of code: where it is, and its length (0: none).
+// A label often has the name of the widget it stands beside: `stage_pointed_label`
+// says that it is only text.
+static pointed: *[]u8 = []&;
+static pointed_label: bool = false;
+extern stage_pointed := proc() -> [*]u8 { return pointed.ptr };
+extern stage_pointed_length := proc() -> usize { return pointed.len };
+extern stage_pointed_label := proc() -> bool { return pointed_label };
+
+find_pointed := proc(u: *ui.Ui) {
+    pointed = []&;
+    x := u*.input.mouse[0] * u*.scale;
+    y := u*.input.mouse[1] * u*.scale;
+    for n: in u*.access_tree.nodes.elems {
+        name := u*.access_tree&.bytes(n*.name);
+        r := n*.rect;
+        if n*.role == .window or n*.role == .group or name.len == 0 { continue }
+        if x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h {
+            pointed = name;
+            pointed_label = n*.role == .label or n*.role == .heading;
+        }
+    }
+};
+
+frame := proc(s: *mut Stage) -> bool {
+    events: [64]media.Event = undefined;
+    got := s*.win mut&.poll(events mut&[..]);
+    for e: in got {
+        if e* == .quit {
+            s*.win mut&.close();
+            return false;
+        }
+    }
+    u := s*.u mut&;
+    if got.len == 0 and s*.drawn and !u.busy() {
+        if builtin.target.arch != .wasm32 { _ = std.time.sleep(std.Stream.blocking(), 8_000_000) }
+        return true;
+    }
+    size := s*.win&.size();
+    count := usize.from(size[0]) * usize.from(size[1]);
+    if count == 0 { return true }
+    if s*.pixels mut&.resize(std.heap.allocator, count).err => _ { return false }
+    u*.scale = s*.win&.scale() * zoom;
+    s*.drawn = true;
+    u.begin(size, got);
+    fill := u*.theme.background if on_ground else u*.theme.panel;
+    margin: f32 = 4.0 if on_ground else 20.0;
+    u.box(.{ .width = .grow, .height = .grow, .gap = u*.theme.spacing, .align_y = .center, .fill = fill, .padding = ui.Insets.all(margin) }, proc() {
+        s*.describe*(u);
+    });
+    ui.render(u.end(), u*.fonts mut&, s*.pixels.elems, size[0], size[1]);
+    find_pointed(u);
+    s*.win mut&.present(s*.pixels.elems, size[0], size[1]);
+    return true;
+};
+
+run := proc(describe: Describe) -> i32 {
+    win := media.Window.open(.{ .title = "ui"&, .size = [560, 420], .scaled = true }).ok orelse return 1;
+    stage = .{ .win = win, .u = ui.Ui.new(std.heap.allocator, look&.theme()), .describe = describe };
+    s := stage? mut& orelse return 1;
+    s*.u mut&.use_window(s*.win mut&);          // the clipboard, the pointer's shape, input methods
+    s*.u mut&.use_page_reader(s*.win mut&);     // screen readers in a page
+    media.run(s, frame);
+    return 0;
+};

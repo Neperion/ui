@@ -1,0 +1,15 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+PAGES := ["Today"&, "Tomorrow"&, "Later"&];
+static page: usize = 0;
+
+describe := proc(u: *mut ui.Ui) {
+    _ = u.tabs("Pages"&, PAGES&, page mut&);
+    u.paragraph(f"This is the page for {PAGES[page]*}. Ctrl+Page Down goes to the next one.");
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

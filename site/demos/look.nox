@@ -1,0 +1,45 @@
+// The website's look as a ui theme: a paint, how round the corners are,
+// how far apart things stand, and bold or faint edges. Every demo has it
+// (stage.nox), and the panel on the home page (panel.nox) changes it.
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+paints := import("paints.nox");
+
+export { Look }
+
+Look := struct {
+    paint: usize = 0,
+    corners: f32 = 12.0,
+    spacing: f32 = 10.0,
+    bold: bool = true,
+};
+
+Look.theme := proc(this: *Self) -> ui.Theme {
+    p := paints.PAINTS[this*.paint];
+    t := ui.Theme.light() if p.light else ui.Theme.dark();
+    (ground:, paper:, ink:, accent:) = (ui.rgb(p.ground), ui.rgb(p.paper), ui.rgb(p.ink), ui.rgb(p.accent));
+    edge := ink if this*.bold else ink.mix(paper, 0.7);
+    t.background = ground;
+    t.panel = paper;
+    t.field = paper if p.light else ground;
+    t.text = ink;
+    t.text_dim = ink.mix(paper, 0.3);
+    t.border = edge;
+    t.accent = accent;
+    t.link = accent;
+    t.on_accent = ui.rgb(p.on_accent);
+    t.hover = paper.mix(ink, 0.1);
+    t.selection = accent.mix(paper, 0.6);
+    t.radius = this*.corners;
+    t.spacing = this*.spacing;
+    t.button = .{ .fill = paper, .hover = t.hover, .press = paper.mix(ink, 0.2), .text = ink, .border = edge, .radius = this*.corners };
+    t.primary = .{ .fill = accent, .hover = accent.mix(ink, 0.15), .press = accent.mix(ink, 0.3), .text = t.on_accent, .border = accent, .radius = this*.corners };
+    t.marks.size = 20.0;
+    t.marks.radius = this*.corners * 0.4;
+    t.sliders.thickness = 8.0;
+    t.sliders.knob_size = 20.0;
+    t.sliders.knob = ink;
+    t.sliders.track = ink.mix(paper, 0.7);
+    return t;
+};

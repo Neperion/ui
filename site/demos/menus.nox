@@ -1,0 +1,28 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static bold: bool = false;
+
+describe := proc(u: *mut ui.Ui) {
+    u.menu_bar(proc() {
+        u.menu("File", proc() {
+            if u.menu_item("Save", "Ctrl+S"&) { u.toast("Saved") }
+            u.menu("Open recent", proc() {
+                if u.menu_item("lamp.nox") { u.toast("Opened lamp.nox") }
+            });
+        });
+        u.menu("Format", proc() {
+            if u.menu_item("Bold", "Ctrl+B"&) { bold = !bold }
+        });
+    });
+    if bold { u.heading("Right-click this") } else { u.label("Right-click this") }
+    u.context_menu(proc() {
+        if u.menu_item("Copy") { u.toast("Copied") }
+    });
+    u.spacer();
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

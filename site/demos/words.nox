@@ -1,0 +1,16 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static text: String = .{ .text = ""mut& };
+START := "### Shopping\n- [x] Milk, **two** bottles\n- [ ] Bread, *not* sliced\n\nRead [the guide](https://github.com/Neperion/ui)."&;
+
+describe := proc(u: *mut ui.Ui) {
+    if text.text.len == 0 { _ = text mut&.append(std.heap.allocator, START) }
+    _ = u.text_area("Markdown"&, text mut&, .{ .width = .grow, .height = .grow });
+    if u.markdown(text.text)? => url: { _ = u.open_link(url) }
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

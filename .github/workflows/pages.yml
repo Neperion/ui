@@ -1,0 +1,71 @@
+# Builds the website (site/), tries it in Chrome and publishes it on GitHub
+# Pages. Runs on every push to main, every day (to pick up a newer Nox),
+# and by hand. A pull request that touches the site is built and tried only.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: [site/**, README.md, ui/**, ui.nox, js/**, build.nox, examples/**, tests/page/site.mjs, .github/workflows/pages.yml]
+  schedule:
+    - cron: "47 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ui
+      - id: pins
+        run: echo "media=$(sed -n 's|.*Neperion/media/archive/\([0-9a-f]*\)\.tar\.gz.*|\1|p' ui/build.nox)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/media
+          path: media
+          ref: ${{ steps.pins.outputs.media }}
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/noxlang
+          path: noxlang
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/nox
+          path: noxlang/core
+      - name: Build the compiler from its seed
+        run: sh noxlang/core/bootstrap/build.sh --from seed
+      - name: Build the site
+        working-directory: ui
+        run: NOX=../noxlang/core sh site/build.sh
+      - name: Try it in Chrome
+        working-directory: ui
+        run: |
+          (cd /tmp && npm install --no-save --silent playwright-core)
+          PLAYWRIGHT=/tmp/node_modules/playwright-core/index.mjs CHROME=$(command -v google-chrome) node tests/page/site.mjs _site
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: ui/_site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

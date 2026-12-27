@@ -1,0 +1,390 @@
+// The website of ui, made from this folder and the README:
+//
+//   nox run site/gen/site.nox -O safe -- --media DIR --nox DIR --www DIR --out DIR
+//
+// (from the repository's root; site/README.md has the whole build). `--media`
+// is the media library at the commit build.nox names, `--nox` the compiler's
+// repository, `--www` the Nox website's, whose Markdown reader, colours,
+// playground worker and brand this site shares.
+//
+//   content/*.html, *.md   a page each, between the bar and the footer
+//   README.md, "Use"       the guide: a page for each `###` section
+//   demos/*.nox            the programs the pages show; `<div data-demo="lamp">`
+//                          in a page is one of them running beside its code
+//   static/                copied as it is
+//
+// It writes demos/all.nox too: every demo a page shows, in one program that
+// `pick(n)` chooses from, so that a page loads one module for all of them;
+// and demos/build.nox, which takes media from where ui's build.nox does.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+markdown := import("../../../noxlang/gen/markdown.nox");
+highlight := import("../../../noxlang/gen/highlight.nox");
+paints := import("../demos/paints.nox");
+fs := std.fs;
+Stream := std.Stream;
+
+// What every demo's file starts and ends with: the pages leave it out, and
+// put it back around the code a reader changed.
+HEAD := "std := import(\"std.nox\");\nusing std.prelude;\nui := import(\"ui\");\nstage := import(\"stage.nox\");\nexport { describe }\n\n";
+TAIL := "\nmain := proc() -> i32 { return stage.run(describe&) };\n";
+REPO := "https://github.com/Neperion/ui";
+
+Page := struct {
+    out: *str,                  // where it goes
+    title: *str,
+    body: *str,
+    section: *str = ""&,        // which entry of the bar is lit
+    toc: *[]markdown.Heading = std.mem.empty(markdown.Heading),
+};
+
+Demo := struct { name: *str, code: *str };
+
+Site := struct {
+    a: Allocator,
+    s: Stream,
+    media: *str = "../media"&,
+    nox: *str = "../nox"&,
+    www: *str = "../noxlang"&,
+    out: *str = "_site"&,
+    demos: List(Demo) = .{ },
+    pages: List(Page) = .{ },
+};
+
+main := proc() -> Result(Error) {
+    arena := std.heap.ArenaAllocator.new(std.heap.allocator);
+    defer arena mut&.drop();
+    site := Site{ .a = arena mut&.allocator(), .s = Stream.blocking() };
+    args := std.os.args();
+    with i: usize = 1 while i + 1 < args.len {
+        defer i += 2;
+        name := args[i]*;
+        value := try (*str).parse(args[i + 1]*);
+        if name.eq("--media"&) { site.media = value }
+        else if name.eq("--nox"&) { site.nox = value }
+        else if name.eq("--www"&) { site.www = value }
+        else if name.eq("--out"&) { site.out = value }
+        else {
+            println(f"unknown option {name#s}");
+            std.os.exit(1);
+        }
+    }
+    this := site mut&;
+    try this.write_styles();
+    try this.own_pages();
+    try this.guide();
+    for page: in this*.pages.elems { try this.write_page(page) }
+    try this.write_demos();
+    try this.write_library();
+    println(f"{this*.pages.elems.len} pages, {this*.demos.elems.len} demos in {this*.out}");
+    return .ok;
+};
+
+fail := proc(why: *str) -> builtin.Never {
+    println(f"{why}");
+    std.os.exit(1);
+};
+
+// ------------------------------------------------------------------ files
+
+Site.read := proc(this: *mut Self, path: *str) -> Result(Error, *str) {
+    return try (*str).parse(try fs.read_file(this*.s, this*.a, path));
+};
+
+Site.write := proc(this: *mut Self, name: *str, bytes: *[]u8) -> Result(Error) {
+    path := try f"{this*.out}/{name}".allocate(this*.a);
+    for c: in path, i: usize in 0.. {
+        if c* == '/' and i > 0 and !fs.exists(this*.s, path.part(0, i)) { try fs.make_dir(this*.s, path.part(0, i)) }
+    }
+    try fs.write_file(this*.s, path, bytes);
+    return .ok;
+};
+
+// The files under `root` whose names end in one of `ends`, in order, their
+// names from there.
+Site.files := proc(this: *mut Self, root: *str, ends: *[]*str) -> Result(Error, *[]*str) {
+    list: List(*str) = .{ };
+    walker := try fs.walk(this*.s, this*.a, root);
+    defer walker mut&.drop(this*.s);
+    while (try walker mut&.next(this*.s))? => entry: {
+        if entry.kind != .file { continue }
+        path := try this*.a.dupe(entry.path);
+        for c: in path { if c* == '\\' { c* = '/' } }
+        name := (try (*str).parse(path)).part(root.len + 1, path.len);
+        for end: in ends {
+            if name.ends_with(end*) { try list mut&.append(this*.a, name) }
+        }
+    }
+    std.sort.sort_by(list.elems, proc(a: *str, b: *str) -> bool { return a.order(b) == .less });
+    return list.elems;
+};
+
+// ------------------------------------------------------------------ pages
+
+root_of := proc(out: *str) -> *str { return "../"& if out.contains("/"&) else ""& };
+
+// content/: the pages of the site's own.
+Site.own_pages := proc(this: *mut Self) -> Result(Error) {
+    for name: in try this.files("site/content"&, [".html"&, ".md"&]&) {
+        text := try this.read(try f"site/content/{name*}".allocate(this*.a));
+        dot := name*.last_index_of_scalar('.')? orelse continue;
+        base := name*.part(0, dot);
+        out := try f"{base}.html".allocate(this*.a);
+        // the first line is its title: `<!-- Gallery -->`
+        end := text.index_of("-->\n"&)? orelse fail("a page of site/content starts with its title, as <!-- Title -->"&);
+        page := Page{ .out = out, .title = text.part(4, end).trim(" "&), .section = base, .body = text.part(end + 4, text.len) };
+        if name*.ends_with(".md"&) {
+            doc := try this.markdown(page.body);
+            page.body = doc.html.text;
+            page.toc = doc.toc.elems;
+        }
+        try this*.pages mut&.append(this*.a, page);
+    }
+    return .ok;
+};
+
+Site.markdown := proc(this: *mut Self, text: *str) -> Result(Error, markdown.Doc) {
+    doc := markdown.Doc.new(this*.a, .{ .ctx = 0, .rewrite = rewrite& });
+    try doc mut&.render(text);
+    return doc;
+};
+
+// Links to files of the repository go to GitHub, the others stay.
+rewrite := proc(ctx: usize, a: Allocator, url: *str) -> Result(AllocError, *str) {
+    _ = ctx;
+    if url.contains(":"&) or url.starts_with("#"&) or url.ends_with(".html"&) or url.contains(".html#"&) { return url }
+    return try f"{REPO}/blob/main/{url}".allocate(a);
+};
+
+// The guide: the README from "Getting started" to the end of "Use", a page
+// for each `###` section and the rest in front.
+Site.guide := proc(this: *mut Self) -> Result(Error) {
+    a := this*.a;
+    readme := try this.read("README.md"&);
+    from := readme.index_of("## Getting started\n"&)? orelse fail("README.md has no ## Getting started"&);
+    to := readme.index_of("## Layout of the repository\n"&)? orelse fail("README.md has no ## Layout of the repository"&);
+    text: String = .{ };
+    title: *str = "Getting started"&;
+    out: *str = "guide/index.html"&;
+    fenced := false;
+    with it := readme.part(from + "## Getting started\n"&.len, to).split("\n"&) while it mut&.next()? => line: {
+        if line.starts_with("```"&) { fenced = !fenced }
+        if !fenced and line.starts_with("### "&) {
+            try this.guide_page(out, title, text.text);
+            text = .{ };
+            title = line.part(4, line.len);
+            out = try f"guide/{try slug(a, title)}.html".allocate(a);
+            continue;
+        }
+        try text mut&.print(a, f"{line}\n");
+    }
+    try this.guide_page(out, title, text.text);
+    // each names the next
+    guide: List(usize) = .{ };
+    for p: in this*.pages.elems, i: usize in 0.. {
+        if p*.section.eq("guide"&) { try guide mut&.append(a, i) }
+    }
+    for k: usize in 0..guide.elems.len - 1 {
+        next := this*.pages.elems[guide.elems[k + 1]*];
+        p := this*.pages.elems[guide.elems[k]*];
+        p*.body = try f"{p*.body}<p class=\"next\"><a class=\"button\" href=\"{next*.out.part(6, next*.out.len)}\">Next: {next*.title}</a></p>\n".allocate(a);
+    }
+    return .ok;
+};
+
+Site.guide_page := proc(this: *mut Self, out: *str, title: *str, text: *str) -> Result(Error) {
+    doc := try this.markdown(try f"# {title}\n{text}".allocate(this*.a));
+    return try this*.pages mut&.append(this*.a, .{ .out = out, .title = title, .section = "guide"&, .body = doc.html.text });
+};
+
+slug := proc(a: Allocator, title: *str) -> Result(Error, *str) {
+    out: List(u8) = .{ };
+    for c: in title {
+        if c* >= 'A' and c* <= 'Z' { try out mut&.append(a, c* + 32) }
+        else if c* >= 'a' and c* <= 'z' or c* >= '0' and c* <= '9' { try out mut&.append(a, c*) }
+        else if c* == ' ' and out.elems.len > 0 { try out mut&.append(a, '-') }
+    }
+    return try (*str).parse(out.elems);
+};
+
+Site.write_page := proc(this: *mut Self, page: *Page) -> Result(Error) {
+    a := this*.a;
+    root := root_of(page*.out);
+    home := page*.out.eq("index.html"&);
+    h: String = .{ };
+    title: *str = page*.title if home else try f"{page*.title} · ui".allocate(a);
+    try h mut&.print(a, f"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n");
+    try h mut&.print(a, f"<link rel=\"stylesheet\" href=\"{root}style.css\">\n<link rel=\"stylesheet\" href=\"{root}paints.css\">\n<script src=\"{root}look.js\"></script>\n<script src=\"{root}code.js\" defer></script>\n<script type=\"module\" src=\"{root}demos.js\"></script>\n");
+    try h mut&.print(a, f"<link rel=\"icon\" href=\"{root}favicon.svg\" type=\"image/svg+xml\">\n<meta name=\"description\" content=\"ui, the user interface library of the Nox programming language: {page*.title}.\">\n</head>\n<body class=\"{page*.section}\">\n");
+    bar := try this.read("site/gen/bar.html"&);
+    text: String = .{ };
+    try text mut&.append(a, bar);
+    try text mut&.replace(a, "{root}"&, root);
+    try text mut&.replace(a, try f"data-in=\"{page*.section}\"".allocate(a), "class=\"here\""&);
+    try h mut&.append(a, text.text);
+    body := try this.with_demos(page*.body);
+    // (the programs to start from on "Try it")
+    with it := body.split("<option value=\""&) while it mut&.next()? => part: {
+        if part.ptr != body.ptr { _ = try this.demo(part.part(0, part.index_of("\""&)? orelse 0)) }
+    }
+    if home or page*.section.eq("try"&) {
+        try h mut&.append(a, body);
+    } else if page*.section.eq("examples"&) {
+        try h mut&.print(a, f"<main class=\"in doc\">\n{body}</main>\n");
+    } else {
+        try h mut&.append(a, "<div class=\"in with-side\"><nav class=\"side\" aria-label=\"Pages\"><ul>\n"&);
+        if page*.section.eq("guide"&) {
+            for p: in this*.pages.elems {
+                if !p*.section.eq("guide"&) { continue }
+                here: *str = " class=\"here\""& if p*.out.eq(page*.out) else ""&;
+                try h mut&.print(a, f"<li><a href=\"{root}{p*.out}\"{here}>{p*.title}</a></li>\n");
+            }
+        }
+        for t: in page*.toc {
+            if t*.level == 2 { try h mut&.print(a, f"<li><a href=\"#{t*.id}\">{t*.html}</a></li>\n") }
+        }
+        try h mut&.append(a, "</ul></nav>\n<main class=\"doc\">\n"&);
+        try h mut&.append(a, body);
+        try h mut&.append(a, "</main></div>\n"&);
+    }
+    foot: String = .{ };
+    try foot mut&.append(a, try this.read("site/gen/foot.html"&));
+    try foot mut&.replace(a, "{root}"&, root);
+    try h mut&.append(a, foot.text);
+    return this.write(page*.out, h.text);
+};
+
+// ------------------------------------------------------------------ demos
+
+// The demo called `name`: its place in all.nox.
+Site.demo := proc(this: *mut Self, name: *str) -> Result(Error, usize) {
+    for d: in this*.demos.elems, i: usize in 0.. {
+        if d*.name.eq(name) { return i }
+    }
+    text := try this.read(try f"site/demos/{name}.nox".allocate(this*.a));
+    if !text.starts_with(HEAD&) or !text.ends_with(TAIL&) {
+        println(f"site/demos/{name}.nox doesn't start and end as the others do (HEAD and TAIL in site/gen/site.nox)");
+        std.os.exit(1);
+    }
+    try this*.demos mut&.append(this*.a, .{ .name = name, .code = text.part(HEAD&.len, text.len - TAIL&.len) });
+    return this*.demos.elems.len - 1;
+};
+
+// `body` with each `<div data-demo="NAME" ...>` made into the demo: its
+// code, and the box it runs in.
+Site.with_demos := proc(this: *mut Self, body: *str) -> Result(Error, *str) {
+    MARK := "<div data-demo=\"";
+    out: String = .{ };
+    rest := body;
+    while rest.index_of(MARK&)? => at: {
+        after := rest.part(at + MARK&.len, rest.len);
+        name := after.part(0, after.index_of("\""&)? orelse fail("a data-demo has no closing quote"&));
+        close := after.index_of("></div>"&)? orelse fail("a data-demo isn't an empty div"&);
+        n := try this.demo(name);
+        try out mut&.append(this*.a, rest.part(0, at));
+        try out mut&.print(this*.a, f"<div class=\"demo\" data-demo=\"{name}\" data-n=\"{n}\"{after.part(name.len + 1, close)}><div class=\"source\"><pre class=\"code\"><code>");
+        try highlight.nox_code(this*.a, out mut&, this*.demos.elems[n]*.code.trim_end("\n"&));
+        try out mut&.append(this*.a, "\n</code></pre></div><div class=\"app\"></div></div>"&);
+        rest = after.part(close + "></div>"&.len, after.len);
+    }
+    try out mut&.append(this*.a, rest);
+    return out.text;
+};
+
+// `text` as a string of JavaScript.
+quoted := proc(a: Allocator, text: *str) -> Result(AllocError, *str) {
+    out: String = .{ };
+    try out mut&.append(a, text);
+    for (from:, to:) in [("\\"&, "\\\\"&), ("\""&, "\\\""&), ("\n"&, "\\n"&)] { try out mut&.replace(a, from, to) }
+    return try f"\"{out.text}\"".allocate(a);
+};
+
+// demos/all.nox, and what the pages need to know to build a changed
+// demo (its number in `pick`, its code).
+Site.write_demos := proc(this: *mut Self) -> Result(Error) {
+    a := this*.a;
+    all: String = .{ };
+    list: String = .{ };
+    code: String = .{ };
+    try all mut&.append(a, "// Written by site/gen/site.nox: every demo of the pages.\nstd := import(\"std.nox\");\nusing std.prelude;\nstage := import(\"stage.nox\");\n"&);
+    for d: in this*.demos.elems, n: usize in 0.. {
+        try all mut&.print(a, f"{d*.name}_demo := import(\"{d*.name}.nox\");\n");
+        try list mut&.print(a, f"{d*.name}_demo.describe&, ");
+        try code mut&.print(a, f"  {d*.name}: \{ n: {n}, code: {try quoted(a, d*.code)} },\n");
+    }
+    try all mut&.print(a, f"\nstatic picked: usize = 0;\nextern pick := proc(n: u32) \{ picked = usize.from(n) };\n\nmain := proc() -> i32 \{\n    demos := [{list.text.trim_end(", "&)}];\n    return stage.run(demos[picked]);\n};\n");
+    try fs.write_file(this*.s, "site/demos/all.nox"&, all.text);
+    pins := try this.read("build.nox"&);
+    from := pins.index_of("    .media = .{\n"&)? orelse fail("build.nox has no .media entry"&);
+    to := from + (pins.part(from, pins.len).index_of("\n    },\n"&)? orelse fail("build.nox's .media entry has no end"&)) + "\n    },\n"&.len;
+    try fs.write_file(this*.s, "site/demos/build.nox"&, try f"// Written by site/gen/site.nox: ui as it is here, and its own media.\ndeps := .\{\n    .ui = .\{ .path = \"../..\" },\n{pins.part(from, to)}};\n".allocate(a));
+    return this.write("demo-list.js"&, try f"export const HEAD = {try quoted(a, HEAD&)};\nexport const TAIL = {try quoted(a, TAIL&)};\nexport const DEMOS = \{\n{code.text}};\n".allocate(a));
+};
+
+// ------------------------------------------------------- styles and files
+
+Site.write_styles := proc(this: *mut Self) -> Result(Error) {
+    a := this*.a;
+    css: String = .{ };
+    try css mut&.append(a, "/* Written by site/gen/site.nox from demos/paints.nox. */\n"&);
+    for p: in paints.PAINTS&, i: usize in 0.. {
+        root: *str = ":root, "& if i == 0 else ""&;
+        try css mut&.print(a, f"{root}[data-paint=\"{i}\"] \{ --ground: #{p*.ground#06x}; --paper: #{p*.paper#06x}; --ink: #{p*.ink#06x}; --accent: #{p*.accent#06x}; --on-accent: #{p*.on_accent#06x}; --second: #{p*.second#06x}; color-scheme: {"light"& if p*.light else "dark"&}; }\n");
+    }
+    try this.write("paints.css"&, css.text);
+    for name: in try this.files("site/static"&, [""&]&) {
+        try this.write(name*, try fs.read_file(this*.s, a, try f"site/static/{name*}".allocate(a)));
+    }
+    // what others wrote, as it is
+    for f: in [
+        (this*.www, "static/code.js"&, "code.js"&),
+        (this*.www, "static/play/worker.js"&, "play/worker.js"&),
+        (this*.www, "static/play/wasi.js"&, "play/wasi.js"&),
+        (this*.www, "static/brand/nox-wordmark-on-light.svg"&, "brand/nox-wordmark-on-light.svg"&),
+        (this*.www, "static/brand/nox-wordmark-on-dark.svg"&, "brand/nox-wordmark-on-dark.svg"&),
+        (this*.nox, "lib/js/nox.js"&, "nox.js"&),
+        (this*.media, "js/media.js"&, "media.js"&),
+        (this*.media, "js/media-sound.js"&, "media-sound.js"&),
+        ("."&, "js/ui-access.js"&, "ui-access.js"&),
+    ] {
+        try this.write(f.2, try fs.read_file(this*.s, a, try f"{f.0}/{f.1}".allocate(a)));
+    }
+    return .ok;
+};
+
+// play/lib.txt: what the compiler in the page (play/worker.js) reads. The
+// standard library, ui with its fonts, media, and the demos' stage:
+// "PATH\nLENGTH\nBYTES\n" for each file.
+Site.write_library := proc(this: *mut Self) -> Result(Error) {
+    a := this*.a;
+    out: List(u8) = .{ };
+    put := proc(name: *str, bytes: *[]u8) -> Result(AllocError) {
+        try out mut&.extend(a, try f"{name}\n{bytes.len}\n".allocate(a));
+        try out mut&.extend(a, bytes);
+        return out mut&.append(a, '\n');
+    };
+    NOX := [".nox"&];
+    for f: in try this.files(try f"{this*.nox}/lib".allocate(a), NOX&) {
+        try put(try f"lib/{f*}".allocate(a), try fs.read_file(this*.s, a, try f"{this*.nox}/lib/{f*}".allocate(a)));
+    }
+    try put("ui/ui.nox"&, try fs.read_file(this*.s, a, "ui.nox"&));
+    try put("ui/build.nox"&, "deps := .{ .media = .{ .path = \"../media\" } };\n"&);
+    for f: in try this.files("ui"&, NOX&) {
+        try put(try f"ui/ui/{f*}".allocate(a), try fs.read_file(this*.s, a, try f"ui/{f*}".allocate(a)));
+    }
+    for f: in try this.files("fonts"&, [".otf"&]&) {
+        try put(try f"ui/fonts/{f*}".allocate(a), try fs.read_file(this*.s, a, try f"fonts/{f*}".allocate(a)));
+    }
+    for f: in try this.files(this*.media, NOX&) {
+        if !f*.contains("/"&) or f*.starts_with("platform/"&) or f*.starts_with("text/"&) or f*.starts_with("image/"&) or f*.starts_with("sound/"&) {
+            if f*.eq("build.nox"&) { continue }
+            try put(try f"media/{f*}".allocate(a), try fs.read_file(this*.s, a, try f"{this*.media}/{f*}".allocate(a)));
+        }
+    }
+    for name: in ["stage.nox"&, "look.nox"&, "paints.nox"&] {
+        try put(name, try fs.read_file(this*.s, a, try f"site/demos/{name}".allocate(a)));
+    }
+    try put("build.nox"&, "deps := .{ .ui = .{ .path = \"ui\" }, .media = .{ .path = \"media\" } };\n"&);
+    return this.write("play/lib.txt"&, out.elems);
+};

@@ -1,0 +1,19 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static clicks: u32 = 0;
+
+describe := proc(u: *mut ui.Ui) {
+    u.row(.{ .gap = 8.0, .align_y = .center }, proc() {
+        if u.button("Add one") { clicks += 1 }
+        if u.button_primary("Add ten") { clicks += 10 }
+        if u.icon_button("Start again"&, .trash) { clicks = 0 }
+        u.tooltip("Start again");
+    });
+    u.label(f"{clicks} so far");
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

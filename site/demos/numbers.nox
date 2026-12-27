@@ -1,0 +1,18 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static volume: f32 = 0.6;
+static minutes: f64 = 20.0;
+
+describe := proc(u: *mut ui.Ui) {
+    u.label("Volume");
+    _ = u.slider("Volume"&, volume mut&, 0.0, 1.0);
+    u.label("Stop after");
+    _ = u.number("Stop after"&, minutes mut&, .{ .lo = 1.0, .hi = 90.0, .suffix = " min"& });
+    u.progress(volume);
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

@@ -1,0 +1,15 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static row: ?usize = 4;
+
+describe := proc(u: *mut ui.Ui) {
+    _ = u.list("Rows"&, .{ .width = .grow, .height = .grow }, 1_000_000, row mut&, proc(r: usize) {
+        u.label(f"Row {r + 1} of a million");
+    });
+};
+
+main := proc() -> i32 { return stage.run(describe&) };
