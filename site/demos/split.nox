@@ -1,0 +1,25 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static picked: usize = 0;
+FILES := ["main.nox"&, "lamp.nox"&, "theme.txt"&];
+
+describe := proc(u: *mut ui.Ui) {
+    u.split("files"&, .row, 150.0, proc() {
+        _ = u.tree("src", proc() {
+            for f: in FILES, i: usize in 0.. {
+                if u.tree_item(f"{f*}", picked == i) { picked = i }
+            }
+        });
+    }, proc() {
+        u.box(.{ .padding = ui.Insets.all(12.0) }, proc() {
+            u.heading(f"{FILES[picked]*}");
+            u.caption("Drag the bar between the panes.");
+        });
+    });
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

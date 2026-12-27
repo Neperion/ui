@@ -1,0 +1,62 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+Lamp := struct { on: bool = true, level: f32 = 0.7, warmth: f32 = 0.35, scene: usize = 0, minutes: f64 = 20.0 };
+static lamp: Lamp = .{ };
+SCENES := ["Reading"&, "Evening"&, "Film night"&];
+LINE := ui.Box{ .width = .grow, .gap = 10.0, .align_y = .center };
+
+describe := proc(u: *mut ui.Ui) {
+    u.row(LINE, proc() {
+        u.heading("Desk lamp");
+        u.spacer();
+        _ = u.toggle("On", lamp.on mut&);
+    });
+    draw(u);
+    u.row(LINE, proc() {
+        u.label("Scene");
+        if u.dropdown("Scene"&, SCENES&, lamp.scene mut&) {
+            lamp.level = f32.from([0.9, 0.55, 0.2][lamp.scene]);
+            lamp.warmth = f32.from([0.2, 0.75, 1.0][lamp.scene]);
+        }
+    });
+    u.label("Brightness");
+    _ = u.slider("Brightness"&, lamp.level mut&, 0.0, 1.0);
+    u.label("Warmth");
+    _ = u.slider("Warmth"&, lamp.warmth mut&, 0.0, 1.0);
+    u.row(LINE, proc() {
+        u.label("Off after");
+        _ = u.number("Off after"&, lamp.minutes mut&, .{ .lo = 1.0, .hi = 120.0, .suffix = " min"& });
+        if u.button_primary("Save") { u.toast("Scene saved") }
+    });
+};
+
+light := proc(alpha: f32) -> ui.Color {
+    white := ui.rgb(0xfff4d6);
+    amber := ui.rgb(0xffb046);
+    c := white.mix(amber, lamp.warmth);
+    c.a = u8.from(alpha * 255.0);
+    return c;
+};
+
+draw := proc(u: *mut ui.Ui) {
+    c := u.canvas("Lamp"&, .{ .width = .grow, .height = .grow });
+    (w:, h:) = (c.size[0], c.size[1]);
+    x := w / 2.0;
+    accent := u*.theme.accent;
+    c.rect(.{ .w = w, .h = h }, ui.rgb(0x1d1a3a), u*.theme.radius);
+    lit := u.ease(1, lamp.level if lamp.on else 0.0, 0.25);
+    for i: in 0..9 {
+        spread := 50.0 + 7.5 * f32.from(i);
+        c.shape([[x - 22.0, 66.0], [x + 22.0, 66.0], [x + spread, h - 12.0], [x - spread, h - 12.0]]&, light(lit * 0.16));
+    }
+    c.rect(.{ .x = x - 100.0, .y = h - 12.0, .w = 200.0, .h = 4.0 }, accent, 2.0);
+    c.line([x, 0.0], [x, 28.0], 2.5, accent);
+    c.circle([x, 68.0], 11.0, light(0.25 + 0.75 * lit));
+    c.shape([[x - 14.0, 26.0], [x + 14.0, 26.0], [x + 44.0, 68.0], [x - 44.0, 68.0]]&, accent);
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

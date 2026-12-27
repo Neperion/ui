@@ -1,0 +1,73 @@
+// The panel on the home page: a ui program that styles the page it is in.
+// `panel_version` changes when the look does; the other exports then say
+// what it is, for the page and the demos in it. `panel_file` writes it as
+// a theme file, for a program of the reader's own.
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+looks := import("look.nox");
+paints := import("paints.nox");
+stage := import("stage.nox");
+
+static look: looks.Look = .{ };
+static version: u32 = 0;
+static file: String = .{ .text = ""mut& };
+static turn: usize = 0;
+
+extern panel_set := proc(paint: u32, corners: f32, spacing: f32, bold: bool) {
+    look = .{ .paint = usize.from(paint), .corners = corners, .spacing = spacing, .bold = bold };
+    stage.redraw();
+};
+extern panel_version := proc() -> u32 { return version };
+extern panel_paint := proc() -> u32 { return u32.from(look.paint) };
+extern panel_corners := proc() -> f32 { return look.corners };
+extern panel_spacing := proc() -> f32 { return look.spacing };
+extern panel_bold := proc() -> bool { return look.bold };
+extern panel_file := proc() -> [*]u8 {
+    file mut&.clear();
+    t := look&.theme();
+    _ = t&.write(std.heap.allocator, file mut&);
+    return file.text.ptr;
+};
+extern panel_file_length := proc() -> usize { return file.text.len };
+
+swatch := proc(u: *mut ui.Ui, i: usize) {
+    p := paints.PAINTS[i];
+    c := u.canvas(p.name, .{ .width = .{ .fixed = 36.0 }, .height = .{ .fixed = 36.0 } });
+    picked := look.paint == i;
+    r := u.ease(100 + u64.from(i), 17.0 if c.press.hover or picked else 14.0);
+    c.circle([18.0, 18.0], r, ui.rgb(p.ground), u*.theme.text, 3.0 if picked else 1.0);
+    c.circle([18.0, 18.0], r * 0.42, ui.rgb(p.accent));
+    if c.press.clicked { look.paint = i }
+};
+
+describe := proc(u: *mut ui.Ui) {
+    before := look;
+    u.row(.{ .gap = 4.0 }, proc() { for i: usize in 0..paints.PAINTS.len { swatch(u, i) } });
+    u.label("Corners");
+    _ = u.slider("Corners"&, look.corners mut&, 0.0, 16.0);
+    u.label("Spacing");
+    _ = u.slider("Spacing"&, look.spacing mut&, 4.0, 20.0);
+    u.row(.{ .width = .grow, .gap = 12.0, .align_y = .center }, proc() {
+        _ = u.toggle("Bold edges", look.bold mut&);
+        u.spacer();
+        if u.button_primary("Surprise me") {
+            turn += 1;
+            look = .{
+                .paint = (look.paint + 1 + turn % 3) % paints.PAINTS.len,
+                .corners = f32.from(turn * 7 % 17),
+                .spacing = f32.from(6 + turn * 5 % 9),
+                .bold = turn % 3 != 0,
+            };
+        }
+    });
+    if before.paint != look.paint or before.corners != look.corners or before.spacing != look.spacing or before.bold != look.bold {
+        version += 1;
+        stage.set_look(look);
+    }
+};
+
+main := proc() -> i32 {
+    stage.on_ground = true;
+    return stage.run(describe&);
+};

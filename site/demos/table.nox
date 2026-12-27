@@ -1,0 +1,41 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+Planet := struct { name: *str, moons: u32, days: u32 };
+static planets: [6]Planet = [
+    .{ .name = "Mercury"&, .moons = 0, .days = 88 },
+    .{ .name = "Venus"&, .moons = 0, .days = 225 },
+    .{ .name = "Earth"&, .moons = 1, .days = 365 },
+    .{ .name = "Mars"&, .moons = 2, .days = 687 },
+    .{ .name = "Jupiter"&, .moons = 97, .days = 4333 },
+    .{ .name = "Saturn"&, .moons = 274, .days = 10759 },
+];
+COLUMNS := [
+    ui.Column{ .name = "Planet"& },
+    ui.Column{ .name = "Moons"&, .width = 90.0 },
+    ui.Column{ .name = "Year in days"&, .grow = true },
+];
+static row: ?usize = null;
+static sort: ui.Sort = .{ };
+
+describe := proc(u: *mut ui.Ui) {
+    got := u.table("Planets"&, .{ .width = .grow, .height = .grow }, COLUMNS&, planets.len, row mut&, sort mut&, proc(r: usize, c: usize) {
+        p := planets[r];
+        if c == 0 { u.label(f"{p.name*}") }
+        if c == 1 { u.label(f"{p.moons}") }
+        if c == 2 { u.label(f"{p.days}") }
+    });
+    if got.sorted {
+        std.sort.sort_by(planets mut&[..], proc(a: Planet, b: Planet) -> bool {
+            (x:, y:) = (b, a) if sort.descending else (a, b);
+            if sort.column == 0 { return x.name.order(y.name) == .less }
+            if sort.column == 1 { return x.moons < y.moons }
+            return x.days < y.days;
+        });
+    }
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

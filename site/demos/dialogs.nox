@@ -1,0 +1,24 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static asking: bool = false;
+static files: u32 = 3;
+
+describe := proc(u: *mut ui.Ui) {
+    u.label(f"{files} files");
+    u.row(.{ .gap = 8.0 }, proc() {
+        if u.button("Delete one") { asking = files > 0 }
+        if u.button("Add one") {
+            files += 1;
+            u.toast("Added a file");
+        }
+    });
+    if u.confirm("sure"&, asking mut&, "Delete a file?", "This can't be undone.")? => yes: {
+        if yes { files -= 1 }
+    }
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

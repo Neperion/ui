@@ -1,0 +1,19 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static side: bool = false;
+
+describe := proc(u: *mut ui.Ui) {
+    _ = u.collapsing("A section that unfolds", proc() {
+        u.paragraph("What was folded away.");
+    }, true);
+    if u.button("Move the ball") { side = !side }
+    x := u.ease(1, 1.0 if side else 0.0, 0.5);
+    c := u.canvas("ball"&, .{ .width = .grow, .height = .{ .fixed = 50.0 } });
+    c.circle([22.0 + x * (c.size[0] - 44.0), 25.0], 18.0, u*.theme.accent);
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

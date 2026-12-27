@@ -1,0 +1,19 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static notes: String = .{ .text = ""mut& };
+static begun: bool = false;
+
+describe := proc(u: *mut ui.Ui) {
+    if !begun {
+        _ = notes mut&.append(std.heap.allocator, "Milk\nBread\nDouble-click a word, or press Ctrl+Z.\n"&);
+        begun = true;
+    }
+    _ = u.text_area("Notes"&, notes mut&, .{ .width = .grow, .height = .grow });
+    u.caption(f"{notes.text.len} bytes");
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

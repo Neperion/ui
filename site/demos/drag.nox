@@ -1,0 +1,24 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+NAMES := ["First"&, "Second"&, "Third"&, "Fourth"&];
+static order: [4]usize = [0, 1, 2, 3];
+
+describe := proc(u: *mut ui.Ui) {
+    for name: in order&, slot: usize in 0.. {
+        i := u.open(u.id_of(NAMES[name*]), .{
+            .width = .grow, .padding = ui.Insets.xy(14.0, 8.0), .fill = u*.theme.selection, .radius = u*.theme.radius,
+        });
+        u.label(f"{NAMES[name*]*}");
+        u.close();
+        if u.drag_source(i, "name"&, u64.from(slot), f"{NAMES[name*]*}") { u.element(i)*.alpha = 0.4 }
+        if u.drop_between(i, "name"&)? => d: {
+            if d.dropped { _ = ui.move_item(order mut&[..], usize.from(d.value), d.slot(slot)) }
+        }
+    }
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

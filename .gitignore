@@ -1,1 +1,4 @@
 examples/web/*.wasm
+_site/
+site/demos/all.nox
+site/demos/build.nox

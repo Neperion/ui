@@ -1,0 +1,23 @@
+// The website's five sets of colours. The generator (site/gen/site.nox)
+// writes them into the style sheet and look.nox makes a ui theme of them,
+// so a page and the programs in it always agree.
+export { Paint, PAINTS }
+
+Paint := struct {
+    name: *str,
+    ground: u32,        // the page
+    paper: u32,         // panels, code, fields
+    ink: u32,           // text
+    accent: u32,        // what to click
+    on_accent: u32,     // text on it
+    second: u32,        // the coloured bands
+    light: bool,
+};
+
+PAINTS: [5]Paint = [
+    .{ .name = "Sun"&, .ground = 0xffc83d, .paper = 0xfff4d6, .ink = 0x1d1a3a, .accent = 0xd63c17, .on_accent = 0xffffff, .second = 0xff8a5c, .light = true },
+    .{ .name = "Sea"&, .ground = 0x9edfd0, .paper = 0xeefaf5, .ink = 0x0d3140, .accent = 0xc93a22, .on_accent = 0xffffff, .second = 0x5cc7b6, .light = true },
+    .{ .name = "Rose"&, .ground = 0xf6b7cf, .paper = 0xfff0f5, .ink = 0x40123a, .accent = 0xb3225f, .on_accent = 0xffffff, .second = 0xee8fb4, .light = true },
+    .{ .name = "Paper"&, .ground = 0xf3efe6, .paper = 0xffffff, .ink = 0x1c1c1a, .accent = 0x1f5fd0, .on_accent = 0xffffff, .second = 0xc9d8f2, .light = true },
+    .{ .name = "Night"&, .ground = 0x1b1838, .paper = 0x2a2552, .ink = 0xfff1cf, .accent = 0xffb52e, .on_accent = 0x1b1838, .second = 0x3b3475, .light = false },
+];

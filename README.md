@@ -6,6 +6,9 @@ icons and canvases to draw in. Drawn by the library itself, the
 same on every system, in Nox down to the pixels: no Qt, GTK, Dear ImGui
 or browser DOM underneath.
 
+[neperion.github.io/ui](https://neperion.github.io/ui/) has every widget
+running beside its code, which you can change in the page.
+
 It is **immediate mode**: the program describes its whole UI every frame
 from its own data, and a widget that answers says so where it is called.
 There is nothing to create, connect or free, and the UI can't disagree
@@ -773,6 +776,7 @@ makes it, and the inspector (F12).
 - `examples/gallery_demo.nox`, `examples/gallery.nox`: every widget with the call that makes it, and the inspector, in a window (its pop-ups in windows of their own).
 - `examples/pages.nox`: the nine demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 - `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari, and the variable Noto Sans the Text tab's sliders move (made by `tools/make_page_fonts.py`; OFL).
+- `site/`: the website (`site/README.md`).
 
 ## Tests
 
@@ -810,6 +814,8 @@ an accessibility bus and its registry, and drives the program through AT-SPI as 
 (`tests/access/atspi_check.py`; needs xvfb, dbus-x11, at-spi2-core and python3-gi with gir1.2-atspi-2.0).
 In a page: build `examples/access.nox` for `wasm32-freestanding` and run `tests/page/access.mjs`
 (Chrome's accessibility tree, through Playwright).
+
+The website: `sh site/build.sh`, then `node tests/page/site.mjs _site`.
 
 WGPU_FLAGS are wgpu-native's, as in gpu's README. Without a GPU, Mesa's
 lavapipe (`VK_ICD_FILENAMES=.../lvp_icd.json`) runs them on the processor.

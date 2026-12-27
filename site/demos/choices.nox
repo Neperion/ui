@@ -1,0 +1,21 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static music: bool = true;
+static dark: bool = false;
+static size: usize = 1;
+
+describe := proc(u: *mut ui.Ui) {
+    _ = u.checkbox("Music", music mut&);
+    _ = u.toggle("Dark mode", dark mut&);
+    u.row(.{ .gap = 14.0 }, proc() {
+        _ = u.radio("Small", size mut&, 0);
+        _ = u.radio("Medium", size mut&, 1);
+        _ = u.radio("Large", size mut&, 2);
+    });
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

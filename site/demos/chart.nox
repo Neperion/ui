@@ -1,0 +1,25 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static days: [7]f32 = [0.3, 0.5, 0.4, 0.8, 0.65, 0.9, 0.55];
+
+describe := proc(u: *mut ui.Ui) {
+    c := u.canvas("Chart"&, .{ .width = .grow, .height = .grow });
+    step := c.size[0] / 7.0;
+    for d: in days mut&, i: usize in 0.. {
+        x := step * f32.from(i);
+        if c.press.held {
+            if c.pointer? => p: {
+                if p[0] >= x and p[0] < x + step { d* = 1.0 - p[1] / c.size[1] }
+            }
+        }
+        h := u.ease(u64.from(i), d*) * c.size[1];
+        c.rect(.{ .x = x + 4.0, .y = c.size[1] - h, .w = step - 8.0, .h = h }, u*.theme.accent, u*.theme.radius * 0.5);
+    }
+    u.caption("Press and draw the bars.");
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

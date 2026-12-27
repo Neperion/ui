@@ -1,0 +1,30 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static width: f32 = 0.4;
+
+block := proc(u: *mut ui.Ui, name: *str, box: ui.Box) {
+    b := box;
+    b.fill = u*.theme.selection;
+    b.radius = u*.theme.radius;
+    b.padding = ui.Insets.all(10.0);
+    u.box(b, proc() { u.label(f"{name*}") });
+};
+
+describe := proc(u: *mut ui.Ui) {
+    u.row(.{ .width = .grow, .gap = 8.0 }, proc() {
+        block(u, "fit"&, .{ });
+        block(u, "grow"&, .{ .width = .grow });
+        block(u, "fixed"&, .{ .width = .{ .fixed = 80.0 } });
+    });
+    u.row(.{ .width = .grow, .gap = 8.0 }, proc() {
+        block(u, "percent"&, .{ .width = .{ .percent = width } });
+        block(u, "the rest"&, .{ .width = .grow });
+    });
+    _ = u.slider("percent"&, width mut&, 0.2, 0.7);
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

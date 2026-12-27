@@ -1,0 +1,29 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+a := std.heap.allocator;
+Task := struct { text: String, done: bool = false };
+static tasks: List(Task) = .{ };
+static next: String = .{ .text = ""mut& };
+
+describe := proc(u: *mut ui.Ui) {
+    u.heading("To do");
+    entered := u.text_field_with("Next"&, next mut&, .{ .hint = "Something to do, then Enter"& });
+    if entered and next.text.len > 0 {
+        _ = tasks mut&.append(a, .{ .text = next });
+        next = .{ };
+    }
+    left: usize = 0;
+    u.scroll("tasks"&, .{ .width = .grow, .height = .grow, .gap = 6.0 }, proc() {
+        for t: in tasks.elems, i: usize in 0.. {
+            u.scope(u64.from(i), proc() { _ = u.checkbox(f"{t*.text.text*}", t*.done mut&) });
+            if !t*.done { left += 1 }
+        }
+    });
+    u.caption(f"{left} left");
+};
+
+main := proc() -> i32 { return stage.run(describe&) };

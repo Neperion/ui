@@ -1,0 +1,17 @@
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+stage := import("stage.nox");
+export { describe }
+
+static name: String = .{ .text = ""mut& };
+static greeted: bool = false;
+
+describe := proc(u: *mut ui.Ui) {
+    u.heading("Hello");
+    _ = u.text_field_with("Name"&, name mut&, .{ .hint = "Who are you?"& });
+    if u.button_primary("Say hello") { greeted = true }
+    if greeted { u.label(f"Hello, {name.text*}!") }
+};
+
+main := proc() -> i32 { return stage.run(describe&) };
