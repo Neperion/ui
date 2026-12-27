@@ -1,7 +1,8 @@
 // The website (site/build.sh) in Chrome: every page loads without an error
 // or a dead link and fits a phone's width, every demo in it runs, a changed
 // demo is built and takes its place, a mistake is told with its line, and
-// the look goes from the home page's panel to the page.
+// the look goes from the home page's panel to the page. The reference finds
+// a name, and two of the tutorials' programs are used as their text says.
 //
 //   PLAYWRIGHT=.../playwright-core/index.mjs CHROME=/usr/bin/google-chrome node tests/page/site.mjs _site
 import http from 'node:http';
@@ -82,6 +83,43 @@ for (const name of pages) {
   // the third paint is a third of the way across, near the panel's top
   for (let y = 5; y < 90 && await paint() === before; y += 10) { await page.mouse.click(panel.x + panel.width * 0.33, panel.y + y); await page.waitForTimeout(120); }
   check('the panel changes the page', await paint() !== before);
+}
+
+{
+  const page = await open('reference/index.html', 1280), find = page.locator('.find input');
+  await find.fill('dropdown');
+  await page.waitForTimeout(100);
+  const seen = await page.locator('.index a:visible').allTextContents();
+  check('the reference finds a name', seen.length > 0 && seen.every(n => /dropdown/i.test(n)), seen.join(' '));
+}
+{
+  // `step` of a tutorial, and what its program tells a screen reader
+  const use = async (name, step) => {
+    const page = await open(`tutorials/${name}.html`, 1280), app = page.locator('.demo').nth(step - 1).locator('.app');
+    await app.scrollIntoViewIfNeeded();
+    await app.locator('canvas').waitFor({ state: 'attached' });
+    await page.waitForTimeout(500);
+    const box = await app.boundingBox();
+    return {
+      page, app,
+      at: async (x, y) => { await page.mouse.move(box.x + x, box.y + y); await page.waitForTimeout(60); await page.mouse.click(box.x + x, box.y + y); await page.waitForTimeout(150); },
+      key: async k => { await page.keyboard.press(k); await page.waitForTimeout(100); },
+    };
+  };
+  const todo = await use('a-to-do-list', 4);
+  await todo.at(150, 60);
+  for (const task of ['Buy bread', 'Call home', 'Call home']) { await todo.page.keyboard.type(task); await todo.key('Enter'); }
+  await todo.app.locator('[role=checkbox][aria-label="Call home"]').nth(1).evaluate(e => e.click());
+  await todo.page.waitForTimeout(200);
+  const ticked = await todo.app.locator('[role=checkbox]').evaluateAll(all => all.map(e => e.getAttribute('aria-checked')).join());
+  check('the to-do list ticks the right one of two alike', ticked === 'false,false,true', ticked);
+  const stars = await use('a-widget-of-your-own', 5), value = () => stars.app.locator('[role=slider]').first().getAttribute('aria-valuenow');
+  await stars.at(150, 250);
+  check('a click on the fourth star gives four', await value() === '4', await value());
+  await stars.key('ArrowLeft');
+  check('the left arrow takes one back', await value() === '3', await value());
+  const marked = await stars.page.locator('.demo').nth(4).locator('.new').count();
+  check('the lines new in a step are marked', marked > 0);
 }
 
 await browser.close();

@@ -36,7 +36,6 @@ export {
 Ui := core.Ui;
 Tree := access.Tree;
 Node := access.Node;
-Role := access.Role;
 Rect := types.Rect;
 Allocator := std.mem.Allocator;
 NO_NODE := access.NO_NODE;

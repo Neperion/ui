@@ -40,12 +40,15 @@ Shown := struct {
     seen: bool = true,
 };
 
+// The system windows of a Ui's pop-ups, beside its `main` window.
 PopupWindows := struct {
-    a: Allocator,
     main: *mut media.Window,
+    // Internal.
+    a: Allocator,
     shown: List(Shown) = .{ },
 };
 
+// None open yet. `main` must stay where it is as long as this is used.
 PopupWindows.new := proc(a: Allocator, main: *mut media.Window) -> Self {
     return .{ .a = a, .main = main };
 };

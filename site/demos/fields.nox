@@ -4,8 +4,8 @@ ui := import("ui");
 stage := import("stage.nox");
 export { describe }
 
-static name: String = .{ .text = ""mut& };
-static secret: String = .{ .text = ""mut& };
+static name: String = .{ };
+static secret: String = .{ };
 
 describe := proc(u: *mut ui.Ui) {
     _ = u.text_field_with("Name"&, name mut&, .{ .hint = "Your name"& });

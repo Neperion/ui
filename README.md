@@ -7,7 +7,10 @@ same on every system, in Nox down to the pixels: no Qt, GTK, Dear ImGui
 or browser DOM underneath.
 
 [neperion.github.io/ui](https://neperion.github.io/ui/) has every widget
-running beside its code, which you can change in the page.
+running beside its code, which you can change in the page,
+[tutorials](https://neperion.github.io/ui/tutorials/) that make small programs
+step by step, and a [reference](https://neperion.github.io/ui/reference/) of
+every name.
 
 It is **immediate mode**: the program describes its whole UI every frame
 from its own data, and a widget that answers says so where it is called.

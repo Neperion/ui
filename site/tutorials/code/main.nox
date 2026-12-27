@@ -1,0 +1,52 @@
+// A window that shows what app.nox describes.
+std := import("std.nox");
+using std.prelude;
+media := import("media");
+ui := import("ui");
+app := import("app.nox");
+
+main := proc() -> Result(media.MediaError) {
+    a := std.heap.allocator;
+    win := try media.Window.open(.{ .title = "ui"&, .size = [460, 420], .scaled = true });
+    defer win mut&.close();
+    u := ui.Ui.new(a, ui.Theme.light());
+    defer u mut&.drop();
+    u mut&.use_window(win mut&);        // the clipboard, the pointer's shape
+    pixels: List(u32) = .{ };
+    defer pixels mut&.drop(a);
+    events: [64]media.Event = undefined;
+    drawn := false;
+
+    while true {
+        got := win mut&.poll(events mut&[..]);
+        for e: in got {
+            if e* == .quit { return .ok }
+        }
+        // nothing happened and nothing moves: the last picture still holds
+        if got.len == 0 and drawn and !u&.busy() {
+            _ = std.time.sleep(std.Stream.blocking(), 8_000_000);
+            continue;
+        }
+        drawn = true;
+
+        // describe the frame
+        size := win&.size();
+        page := ui.Box{
+            .width = .grow,
+            .height = .grow,
+            .padding = ui.Insets.all(20.0),
+            .gap = 10.0,
+            .fill = u.theme.panel,
+        };
+        u.scale = win&.scale();
+        u mut&.begin(size, got);
+        u mut&.box(page, proc() { app.describe(u mut&) });
+        list := u mut&.end();
+
+        // draw it, and show it
+        count := usize.from(size[0]) * usize.from(size[1]);
+        if pixels mut&.resize(a, count) == .err { panic("out of memory") }
+        ui.render(list, u.fonts mut&, pixels.elems, size[0], size[1]);
+        win mut&.present(pixels.elems, size[0], size[1]);
+    }
+};

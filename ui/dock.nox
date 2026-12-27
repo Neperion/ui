@@ -91,20 +91,25 @@ Change := struct {
     slot: u32 = 0,                  // (.tabs: before tab `slot`)
 };
 
+// A layout of panes: which groups of tabs there are, how they split the room,
+// what floats. The program keeps it, and `Ui.dock` shows it.
 Dock := struct {
+    changed: bool = false,          // the layout changed in the last frame (save it)
+    // Internal.
     a: Allocator,
     panes: List(DockPane) = .{ },
     nodes: List(DockNode) = .{ },
     root: u32 = NONE,
     floats: List(DockFloat) = .{ },
-    changed: bool = false,          // the layout changed in the last frame (save it)
     change: Change = .{ },
 };
 
+// An empty one: `add` its panes, then `place` them.
 Dock.new := proc(a: Allocator) -> Self {
     return .{ .a = a };
 };
 
+// Frees it.
 Dock.drop := proc(this: *mut Self) {
     for p: in this*.panes.elems { p*.title mut&.drop(this*.a) }
     this*.panes mut&.drop(this*.a);
@@ -213,6 +218,7 @@ new_node := proc(this: *mut Dock, n: DockNode) -> u32 {
 
 // Puts a pane that is nowhere as a tab of the first group (made when
 // there is none).
+// Internal.
 Dock.put_somewhere := proc(this: *mut Self, pane: u32) {
     if this*.root == NONE {
         this*.root = new_node(this, .{ });
@@ -224,6 +230,7 @@ Dock.put_somewhere := proc(this: *mut Self, pane: u32) {
 
 // Takes the pane out of its group (a group left empty goes, its sibling
 // taking the split's place) or out of the floats.
+// Internal.
 Dock.take := proc(this: *mut Self, pane: u32) {
     _ = take_from(this, pane);
 };
@@ -268,6 +275,7 @@ take_from := proc(this: *mut Dock, pane: u32) -> [2]u32 {
 
 // Puts a pane that is nowhere by group `node`: as its tab before `slot`, or
 // splitting it, the pane's part taking `share`.
+// Internal.
 Dock.put := proc(this: *mut Self, pane: u32, node: u32, side: Side, slot: u32, share: f32) {
     this*.changed = true;
     nd := this*.nodes.elems[usize.from(node)]*;
@@ -309,6 +317,7 @@ Dock.put := proc(this: *mut Self, pane: u32, node: u32, side: Side, slot: u32, s
 };
 
 // (a full group: the pane floats instead)
+// Internal.
 Dock.put_somewhere_else := proc(this: *mut Self, pane: u32) {
     oom(this*.floats mut&.append(this*.a, .{ .pane = pane, .rect = .{ .x = 40.0, .y = 40.0, .w = 320.0, .h = 240.0 } }));
 };

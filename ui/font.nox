@@ -80,6 +80,7 @@ BitmapFont := struct {
     line_height: f32,
 };
 
+// The glyph of a character, the question mark's when it has none.
 BitmapFont.glyph := proc(this: *Self, code: u32) -> BitmapGlyph {
     c := code if code < u32.truncate(u64.from(this*.glyphs.len)) else u32.from('?');
     g := this*.glyphs[usize.from(c)]*;
@@ -192,18 +193,25 @@ GlyphImage := struct {
     color: bool = false,    // 4 bytes a pixel (red, green, blue, opacity; not premultiplied), not coverage
 };
 
-// The fonts a Ui measures with and a renderer draws with.
+// A value for one of a variable font's axes:
+// `.{ .axis = "wght"&, .value = 600.0 }`.
 Variation := text.Variation;
+
+// One of a variable font's axes: its tag, and the values it goes between.
 Axis := text.Axis;
 
+// The fonts a Ui measures with and a renderer draws with: `regular` and
+// `bold`, which the widgets use, and any number added beside them. A `Font`
+// names one of them.
 Fonts := struct {
     regular: Face,
     bold: Face,
     more: List(Face) = .{ },    // Font.face n is more[n]
-    atlas: text.Atlas,
-    a: Allocator,
     scale: f32 = 1.0,       // device pixels a layout pixel: glyphs are drawn this much bigger
     text_scale: f32 = 1.0,  // the user's text size (`set_text_scale`): every face this much bigger
+    // Internal.
+    atlas: text.Atlas,
+    a: Allocator,
     serial: u64,            // tells these fonts from others' (`key`)
     fallbacks: *mut Fallbacks,
 };
@@ -248,6 +256,7 @@ Fonts.add_bitmap := proc(this: *mut Self, b: *BitmapFont, px: f32) -> Result(tex
     return this.add_face(Face.bitmap(b, px, 0));
 };
 
+// Internal.
 Fonts.add_face := proc(this: *mut Self, face: Face) -> Result(text.TextError, Font) {
     n := this*.more.elems.len;
     if n >= 0xfff0 { return .out_of_memory }
@@ -268,6 +277,7 @@ Fonts.load := proc(a: Allocator, regular: *[]u8, bold: *[]u8, px: f32) -> Result
     return Self{ .regular = Face.new(r, px, 0).with(fb), .bold = Face.new(b, px, 1).with(fb), .atlas = atlas, .a = a, .serial = serials, .fallbacks = fb };
 };
 
+// Frees the glyphs drawn so far. The fonts' own bytes are the caller's.
 Fonts.drop := proc(this: *mut Self) {
     this*.atlas mut&.drop(this*.a);
     this*.more mut&.drop(this*.a);
@@ -398,6 +408,7 @@ resize := proc(face: *mut Face, times: f32) {
     face*.fallbacks = fallbacks;
 };
 
+// Internal.
 Fonts.face_mut := proc(this: *mut Self, f: Font) -> *mut Face {
     switch f {
         .regular do { return this*.regular mut& }
@@ -409,6 +420,7 @@ Fonts.face_mut := proc(this: *mut Self, f: Font) -> *mut Face {
     }
 };
 
+// Internal.
 Fonts.get := proc(this: *Self, f: Font) -> *Face {
     switch f {
         .regular do { return this*.regular& }
@@ -422,6 +434,7 @@ Fonts.get := proc(this: *Self, f: Font) -> *Face {
 
 // A number for one face's glyphs at the present scale, the same while they
 // are: for a renderer keeping glyphs of its own.
+// Internal.
 Fonts.key := proc(this: *Self, f: Font) -> u64 {
     face := this.get(f);
     return this*.serial << 40 ^ u64.from(face*.id) << 32 ^ u64.from(u32.bitcast(face*.px * this*.scale));
@@ -439,6 +452,7 @@ Fonts.glyph := proc(this: *mut Self, f: Font, prev: u32, code: u32, color: types
     }
 };
 
+// Internal.
 Fonts.outline_glyph := proc(this: *mut Self, face: *Face, font: *text.Font, prev: u32, code: u32, color: types.Color) -> GlyphImage {
     gid := font.glyph_index(code);
     px := face*.px * this*.scale;
@@ -465,6 +479,7 @@ empty_glyph := proc(advance: f32, kern: f32) -> GlyphImage {
 
 // Glyph `gid` of `font` at `px` device pixels, from the atlas (the colour
 // atlas when the font has colour glyphs and this one has a colour form).
+// Internal.
 Fonts.drawn := proc(this: *mut Self, font: *text.Font, id: u32, gid: u32, px: f32, kern: f32, colored: bool, color: types.Color) -> GlyphImage {
     advance := font.advance(gid) * font.scale(px);
     if colored {
@@ -503,6 +518,7 @@ Fonts.drawn := proc(this: *mut Self, font: *text.Font, id: u32, gid: u32, px: f3
 // A picture font's glyph at the face's size: scaled from the picture
 // (bilinear, as a game's renderer samples it) into the atlas the first
 // time. Picture fonts have no kerning.
+// Internal.
 Fonts.bitmap_glyph := proc(this: *mut Self, face: *Face, b: *BitmapFont, code: u32) -> GlyphImage {
     g := b.glyph(code);
     k := face*.px * this*.scale / b*.px;

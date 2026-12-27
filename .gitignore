@@ -2,3 +2,6 @@ examples/web/*.wasm
 _site/
 site/demos/all.nox
 site/demos/build.nox
+site/demos/*_[0-9].nox
+site/tutorials/code/app.nox
+site/tutorials/code/build.nox

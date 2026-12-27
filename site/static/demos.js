@@ -92,6 +92,11 @@ class Demo {
     this.pointed = '';
     this.serial = 0;
     this.addEditor();
+    // a tutorial's step shows what is new in it, two lines of what was there above
+    // (the first few in a row, rather than a line on its own further up)
+    const runs = [...this.pre.querySelectorAll('.new')];
+    const fresh = runs.find(r => r.style.getPropertyValue('--count') > 2) ?? runs[0];
+    if (fresh) this.pre.scrollTop = Math.max(0, fresh.style.getPropertyValue('--line') - 2) * parseFloat(getComputedStyle(this.pre).lineHeight);
     near(element, () => this.start());
     look.changed(l => { if (this.app.running) wear(this.app.running.program.exports, l); });
   }
@@ -173,6 +178,7 @@ class Demo {
 
   changed() {
     this.back.hidden = this.text === this.first.code;
+    this.pre.classList.toggle('changed', !this.back.hidden);      // (the marks of a tutorial's new lines are for its own)
     this.paint();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.build(), 400);
@@ -223,6 +229,10 @@ class Demo {
 }
 
 // --------------------------------------------------------------- the pages
+
+// the page this is, in view in the list of its section
+const side = document.querySelector('.side ul'), entry = side?.querySelector('.here');
+if (entry) side.scrollTo(entry.offsetLeft - side.offsetLeft - 40, entry.offsetTop - side.offsetTop - side.clientHeight / 2);
 
 const all = [...document.querySelectorAll('.demo')].map(e => new Demo(e));
 

@@ -1,0 +1,8 @@
+ok   both are to do
+ok   the field is empty again
+ok   ticking one leaves one
+ok   Done shows what is done
+ok   and nothing else
+ok   it can be removed
+ok   the other one stays
+all 7 checks pass

@@ -47,7 +47,10 @@ rgba := proc(hex: u32) -> Color {
     return .{ .r = u8.truncate(hex >> 24), .g = u8.truncate(hex >> 16), .b = u8.truncate(hex >> 8), .a = u8.truncate(hex) };
 };
 
+// No colour at all: nothing is drawn.
 CLEAR := Color{ .r = 0, .g = 0, .b = 0, .a = 0 };
+
+// Opaque white.
 WHITE := Color{ .r = 255, .g = 255, .b = 255, .a = 255 };
 
 // The same colour with its opacity multiplied by `k` (0 to 1).
@@ -78,6 +81,7 @@ Rect := struct {
     h: f32 = 0.0,
 };
 
+// Whether the point is in it.
 Rect.contains := proc(self: Self, x: f32, y: f32) -> bool {
     return x >= self.x and y >= self.y and x < self.x + self.w and y < self.y + self.h;
 };
@@ -99,10 +103,12 @@ Insets := struct {
     bottom: f32 = 0.0,
 };
 
+// The same on all four sides.
 Insets.all := proc(v: f32) -> Self {
     return .{ .left = v, .top = v, .right = v, .bottom = v };
 };
 
+// `x` on the left and right, `y` at the top and bottom.
 Insets.xy := proc(x: f32, y: f32) -> Self {
     return .{ .left = x, .top = y, .right = x, .bottom = y };
 };
@@ -204,6 +210,8 @@ Shadow := struct {
     spread: f32 = 0.0,
 };
 
+// A rectangle: filled, with a border, round corners, a gradient or a blur (a
+// shadow).
 RectCmd := struct {
     rect: Rect,
     fill: Color,
@@ -273,6 +281,9 @@ Cmd := union {
     path: PathCmd,
 };
 
+// What `Ui.end` returns: the commands that draw the frame, in order, and the
+// texts, points and pictures they name. It is the Ui's, and good until the
+// next `begin`.
 DrawList := struct {
     cmds: *[]Cmd,
     text: *[]u8,

@@ -141,6 +141,7 @@ Ui.caption := proc(this: *mut Self, f: Format) {
     _ = text_leaf(this, f, .regular, this*.theme.text_dim, .{ }, false);
 };
 
+// A title, in the bold font.
 Ui.heading := proc(this: *mut Self, f: Format) {
     i := text_leaf(this, f, .bold, this*.theme.text, .{ }, false);
     this.describe(i, .{ .role = .heading });
@@ -224,6 +225,8 @@ Ui.button_primary := proc(this: *mut Self, f: Format) -> bool {
     return this.button_styled(f, this*.theme.primary);
 };
 
+// A button in a style of its own: `u.button_styled("Delete", red)`, where `red`
+// is a `ButtonStyle` (the theme's `button`, changed, say).
 Ui.button_styled := proc(this: *mut Self, f: Format, style: ButtonStyle) -> bool {
     (start:, len:) = this.keep_format(f);
     id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);

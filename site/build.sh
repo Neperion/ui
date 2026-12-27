@@ -13,7 +13,12 @@ media=${MEDIA:-../media}
 nox=${NOX:-../nox}
 bin=$nox/bin/nox
 rm -rf "$out"
-"$bin" run site/gen/site.nox -O safe -- --media "$media" --nox "$nox" --www ../noxlang --out "$out"
+"$bin" run site/gen/site.nox -O safe -- --media "$media" --nox "$nox" --www ../noxlang --out "$out" \
+    --commit "$(git rev-parse HEAD)"
+# the files of the tutorials that run outside a page
+tutorial=site/tutorials/code
+"$bin" check $tutorial/main.nox
+"$bin" run $tutorial/test.nox | diff $tutorial/test.txt -
 page="--target wasm32-freestanding -O small"
 "$bin" build site/demos/all.nox $page -o "$out/demos.wasm"
 "$bin" build site/demos/panel.nox $page -o "$out/panel.wasm"
