@@ -33,6 +33,16 @@ export {
 
 MAX_SETTLE := 30;           // frames `settle` waits at most for the Ui to stop changing
 
+// A program's UI driven by a test, with no window: it finds widgets as a
+// screen reader does, by what they are and what they are called, clicks
+// them, types in them, and counts the checks that failed.
+//
+//     u := ui.Ui.new(allocator, ui.Theme.dark());
+//     d := ui.Driver.new(u mut&, [800, 600], usize.from(app mut&), describe&);
+//     _ = d mut&.type_into(.text_field, "Name"&, "Ada"&);
+//     _ = d mut&.click(.button, "Save"&);
+//     d mut&.check(d&.has(.label, "Saved"&), "it says so"&);
+//     std.os.exit(0 if d&.done() else 1);
 Driver := struct {
     u: *mut Ui,
     size: [2]u32,
@@ -309,6 +319,7 @@ Driver.dump := proc(this: *Self, a: Allocator) -> *mut str {
     return s mut&.to_owned_str(a).ok orelse panic("ui: out of memory");
 };
 
+// Prints the tree (`dump`), to see what a test could find.
 Driver.print_tree := proc(this: *Self) {
     a := this*.u*.a;
     text := this.dump(a);

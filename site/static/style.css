@@ -64,6 +64,10 @@ pre.code { position: relative; margin: 0; background: var(--paper); border: 2px 
 .demo textarea::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 .demo pre.code:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
 .mark { width: calc(100% + 2.4rem); height: 1.6em; margin: calc(var(--line) * 1.6em) -1.2rem 0; background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.demo pre.code > .new { width: calc(100% + 2.4rem); height: calc(var(--count) * 1.6em); margin: calc(var(--line) * 1.6em) -1.2rem 0; background: color-mix(in srgb, var(--second) 45%, transparent); box-shadow: inset 5px 0 0 var(--accent); }
+.tutorials .with-side { gap: 2rem; }
+.tutorials .demo { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+.changed .new { display: none; }
 .said { position: absolute; inset: auto 10px 10px; padding: .6rem .9rem; font: .85rem/1.45 var(--mono); white-space: pre-wrap; overflow: auto; max-height: 45%; background: var(--ink); color: var(--paper); border-radius: var(--corners); }
 .back { position: absolute; top: 8px; right: 8px; font: 700 .85rem var(--sans); padding: .45rem .8rem; background: var(--ink); color: var(--paper); border: 0; border-radius: var(--corners); cursor: pointer; }
 [hidden] { display: none !important; }
@@ -88,8 +92,26 @@ pre.code { position: relative; margin: 0; background: var(--paper); border: 2px 
 .doc .table, .doc table { display: block; overflow-x: auto; }
 table { border-collapse: collapse; margin: 0 0 1.4rem; font-size: .97rem; }
 th, td { text-align: left; vertical-align: top; padding: .5rem .9rem .5rem 0; border-bottom: 1.5px solid color-mix(in srgb, var(--ink) 30%, transparent); }
+.reference .doc h2 { font-size: 1.35rem; margin: 2.6em 0 .5em; }
+.reference .doc h3 { font-size: 1.2rem; margin: 2em 0 .5em; }
+.reference .doc :is(h2, h3) { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.reference .doc :is(h2, h3) > code { background: none; padding: 0; font-size: 1em; font-weight: 700; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.source:is(a), .from { font: 500 .9rem var(--sans); letter-spacing: 0; }
+.doc a.source { text-decoration: underline; }
+.doc pre.sig { border-width: 0 0 0 5px; border-radius: 0 var(--corners) var(--corners) 0; padding: .7rem 1rem; margin-bottom: .8rem; }
+.sig a, a.ty { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--ink) 40%, transparent); }
+.index { list-style: none; padding: 0; margin: 0 0 1.6rem; line-height: 1.9; }
+.doc .index li { max-width: none; padding-left: 1.4rem; text-indent: -1.4rem; margin: 0; }
+.doc .index code { background: none; padding: 0; text-indent: 0; }
+.index a { margin-right: .5rem; text-decoration: none; }
+.index a:hover, .names a:hover { text-decoration: underline; }
+.names td:first-child { font-weight: 700; padding-right: 1.6rem; }
+.names td p { margin: 0; }
+.find { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; font-weight: 700; }
+.find input { flex: 1 1 16rem; max-width: 26rem; font: 500 1rem var(--sans); color: var(--ink); background: var(--paper); border: 2px solid var(--edge); border-radius: var(--corners); padding: .6rem .8rem; }
+.find input::placeholder { color: var(--dim); }
 .next { margin-top: 2.5rem; }
-pre .buttons, pre.code > .buttons { position: absolute; top: 6px; right: 6px; }
+pre.code > .code-buttons { position: absolute; top: 6px; right: 6px; }
 pre.code button { display: inline-grid; place-items: center; width: 2.2rem; height: 2.2rem; padding: 0; color: var(--ink); background: var(--paper); border: 0; border-radius: var(--corners); cursor: pointer; }
 pre.code button svg { width: 16px; height: 16px; }
 
@@ -106,7 +128,7 @@ footer p { margin: 0 0 .5rem; max-width: none; }
 footer a { display: inline-block; margin-right: 1.4rem; padding-block: .25rem; }
 
 @media (max-width: 860px) {
-  .hero, .demo, .with-side { grid-template-columns: minmax(0, 1fr); }
+  .hero, .demo, .tutorials .demo, .with-side { grid-template-columns: minmax(0, 1fr); }
   .hero { padding-top: 1rem; }
   .demo .app { order: -1; }
   .demo .source { max-height: 24rem; }
@@ -115,6 +137,6 @@ footer a { display: inline-block; margin-right: 1.4rem; padding-block: .25rem; }
   .side ul { position: static; display: flex; overflow-x: auto; }
   .side li { flex: none; }
   .side a { white-space: nowrap; }
-  .top nav { order: 3; flex-basis: 100%; }
+  .top nav { order: 3; flex-basis: 100%; flex-wrap: wrap; white-space: nowrap; }
   .top .end { margin-left: auto; }
 }

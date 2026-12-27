@@ -11,6 +11,7 @@ types := import("ui/types.nox");
 
 tools := import("ui/tools.nox");
 edit := import("ui/edit.nox");
+widgets := import("ui/widgets.nox");
 controls := import("ui/controls.nox");
 paint := import("ui/paint.nox");
 theme := import("ui/theme.nox");
@@ -28,6 +29,8 @@ windows := import("ui/windows.nox");
 
 export {
     Ui,
+    Press,
+    Element,
     Theme,
     ButtonStyle,
     FieldStyle,
@@ -103,6 +106,8 @@ export {
 core := import("ui/core.nox");
 
 Ui := tools.Ui;
+Press := widgets.Press;
+Element := core.Element;
 TextMark := core.TextMark;
 Style := core.Style;
 Span := rich.Span;

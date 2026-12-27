@@ -44,10 +44,12 @@ Ui.use_page_reader := proc(this: *mut Self, win: *mut media.Window) {
     if this*.reader == null { this*.reader = page_reader.attach(this*.a, win) }
 };
 
+// The clipboard of the system, through `win`. The window must stay where it is.
 Clipboard.window := proc(win: *mut media.Window) -> Clipboard {
     return .{ .ctx = usize.from(win), .set = window_set&, .get = window_get& };
 };
 
+// The pointer and the input methods of `win`. The window must stay where it is.
 Host.window := proc(win: *mut media.Window) -> Host {
     return .{
         .ctx = usize.from(win), .set_cursor = window_cursor&, .text_input = window_text_input&, .composition = window_composition&,

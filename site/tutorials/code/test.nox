@@ -1,0 +1,38 @@
+// Uses the to-do list of app.nox as a person would, with no window.
+std := import("std.nox");
+using std.prelude;
+ui := import("ui");
+app := import("app.nox");
+
+show := proc(ctx: usize, u: *mut ui.Ui) {
+    _ = ctx;        // (app.nox keeps its state in statics)
+    u.box(.{ .width = .grow, .height = .grow, .gap = 10.0 }, proc() { app.describe(u) });
+};
+
+main := proc() {
+    u := ui.Ui.new(std.heap.allocator, ui.Theme.light());
+    d := ui.Driver.new(u mut&, [460, 420], 0, show&);
+
+    add := proc(task: *str) {
+        _ = d mut&.type_into(.text_input, "Next"&, task);
+        d mut&.press_key(.enter);
+    };
+    add("Buy bread"&);
+    add("Call home"&);
+    d mut&.check(d&.has(.label, "2 left"&), "both are to do"&);
+    d mut&.check(d&.value_is(.text_input, "Next"&, ""&), "the field is empty again"&);
+
+    _ = d mut&.click(.check_box, "Buy bread"&);
+    d mut&.check(d&.has(.label, "1 left"&), "ticking one leaves one"&);
+
+    _ = d mut&.click(.tab, "Done"&);
+    d mut&.check(d&.has(.check_box, "Buy bread"&), "Done shows what is done"&);
+    d mut&.check(!d&.has(.check_box, "Call home"&), "and nothing else"&);
+
+    _ = d mut&.click(.button, "Remove"&);
+    d mut&.check(!d&.has(.check_box, "Buy bread"&), "it can be removed"&);
+    _ = d mut&.click(.tab, "All"&);
+    d mut&.check(d&.has(.check_box, "Call home"&), "the other one stays"&);
+
+    std.os.exit(0 if d&.done() else 1);
+};

@@ -45,6 +45,8 @@ Ui := core.Ui;
 Rect := types.Rect;
 Allocator := std.mem.Allocator;
 NONE := core.NONE;
+
+// In place of a node: there is none.
 NO_NODE: u32 = 0xffff_ffff;
 
 // What a node is, as screen readers know them (AccessKit's roles, the
@@ -91,6 +93,8 @@ Role := union.open(u8) {
     alert: = 38,
 };
 
+// Whether something that is switched on and off is on (`none`: it isn't such a
+// thing; `mixed`: some of what it stands for is).
 Toggle := union.open(u8) { none: = 0, off: = 1, on: = 2, mixed: = 3 };
 
 // What a node can be asked to do.
@@ -105,6 +109,7 @@ Actions := struct {
     show_menu: bool = false,        // its context menu
 };
 
+// What a reader can ask of a node (`Actions` says what a node takes).
 Action := union.open(u8) {
     click: = 0,
     focus: = 1,
@@ -200,12 +205,14 @@ Tree := struct {
     frame: u64 = 0,                 // the Ui's frame it was built in
 };
 
+// Internal.
 Tree.drop := proc(this: *mut Self, a: Allocator) {
     this*.nodes mut&.drop(a);
     this*.kids mut&.drop(a);
     this*.text mut&.drop(a);
 };
 
+// Internal.
 Tree.clear := proc(this: *mut Self) {
     this*.nodes mut&.clear();
     this*.kids mut&.clear();
@@ -214,6 +221,7 @@ Tree.clear := proc(this: *mut Self) {
 };
 
 // Makes this tree a copy of `from` (an adapter keeps the last one it told).
+// Internal.
 Tree.copy := proc(this: *mut Self, a: Allocator, from: *Self) {
     this.clear();
     oom(this*.nodes mut&.extend(a, from*.nodes.elems));
@@ -224,18 +232,22 @@ Tree.copy := proc(this: *mut Self, a: Allocator, from: *Self) {
     this*.frame = from*.frame;
 };
 
+// How many nodes it has.
 Tree.len := proc(this: *Self) -> usize {
     return this*.nodes.elems.len;
 };
 
+// Node `i`.
 Tree.node := proc(this: *Self, i: u32) -> *Node {
     return this*.nodes.elems[usize.from(i)];
 };
 
+// The text at `r` (its start and length), as the nodes give theirs.
 Tree.bytes := proc(this: *Self, r: [2]u32) -> *[]u8 {
     return this*.text.elems[usize.from(r[0])..usize.from(r[0] + r[1])];
 };
 
+// What node `i` is called (empty: nothing).
 Tree.name := proc(this: *Self, i: u32) -> *[]u8 {
     return this.bytes(this.node(i)*.name);
 };
@@ -247,14 +259,17 @@ Tree.value := proc(this: *Self, i: u32) -> ?*[]u8 {
     return this.bytes(n*.value);
 };
 
+// More about node `i` than its name: its tooltip, say.
 Tree.description := proc(this: *Self, i: u32) -> *[]u8 {
     return this.bytes(this.node(i)*.description);
 };
 
+// The keys that do what node `i` does.
 Tree.shortcut := proc(this: *Self, i: u32) -> *[]u8 {
     return this.bytes(this.node(i)*.shortcut);
 };
 
+// The nodes in node `i`, in order.
 Tree.children := proc(this: *Self, i: u32) -> *[]u32 {
     n := this.node(i);
     return this*.kids.elems[usize.from(n*.kids)..usize.from(n*.kids + n*.nkids)];
@@ -376,6 +391,7 @@ Ui.name_element := proc(this: *mut Self, i: u32, name: *[]u8) {
 
 // Names element `i` (described already) by bytes `start..start + len` of
 // the frame's text: the text of a label in it, say.
+// Internal.
 Ui.name_range := proc(this: *mut Self, i: u32, start: u32, len: u32) {
     if this.about_of(i)? => f: {
         f*.name = [start, len];
@@ -391,6 +407,7 @@ Ui.labelled_by := proc(this: *mut Self, i: u32, j: u32) {
 
 // Element `i`'s value (described already) is bytes `start..start + len`
 // of the frame's text.
+// Internal.
 Ui.value_range := proc(this: *mut Self, i: u32, start: u32, len: u32) {
     if this.about_of(i)? => f: {
         f*.value = [start, len];
@@ -398,11 +415,13 @@ Ui.value_range := proc(this: *mut Self, i: u32, start: u32, len: u32) {
     }
 };
 
+// Internal.
 Ui.description_range := proc(this: *mut Self, i: u32, start: u32, len: u32) {
     if this.about_of(i)? => f: { f*.description = [start, len] }
 };
 
 // What element `i` was described as (null: it wasn't).
+// Internal.
 Ui.about_of := proc(this: *Self, i: u32) -> ?*mut Info {
     e := this.element(i);
     if e*.info == NONE { return null }
@@ -433,6 +452,7 @@ Ui.request := proc(this: *mut Self, r: Request) {
 
 // At `begin`: the requests become this frame's; focus moves at once, and
 // expand, collapse and a click on what is already that way are dropped.
+// Internal.
 Ui.take_requests := proc(this: *mut Self) {
     if this*.reader? => r: { r.take*(r.ctx, this) }
     this*.asked mut&.clear();
@@ -512,6 +532,7 @@ Ui.asked_text := proc(this: *Self, id: u64) -> ?*[]u8 {
 };
 
 // Whether a tree is wanted this frame: something listens, or `access_on`.
+// Internal.
 Ui.wants_tree := proc(this: *Self) -> bool {
     if this*.access_on { return true }
     if this*.reader? => r: { return r.listening*(r.ctx) }

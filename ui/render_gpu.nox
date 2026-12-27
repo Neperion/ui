@@ -120,9 +120,10 @@ is_srgb := proc(f: gpu.TextureFormat) -> bool {
 
 // Draws Ui frames into textures of one format.
 Renderer := struct {
-    a: Allocator,
     device: gpu.Device,
     format: gpu.TextureFormat,
+    // Internal.
+    a: Allocator,
     pipeline: gpu.RenderPipeline,
     view: gpu.Buffer,                   // the target's size, for the shader
     atlas: gpu.Texture,
@@ -240,6 +241,7 @@ points_buffer := proc(device: gpu.Device, capacity: usize) -> gpu.Buffer {
 };
 
 // The bind group of the target's size, the glyphs and the points.
+// Internal.
 Renderer.main_group := proc(this: *mut Self) -> gpu.BindGroup {
     if this*.group? => g: { return g }
     g := this*.device.bind_group("ui"&, this*.group_layout, [
@@ -272,6 +274,7 @@ Renderer.show := proc(this: *mut Self, id: ImageId, view: ?gpu.TextureView) {
 };
 
 // The picture slot of `id`, made if it isn't there yet.
+// Internal.
 Renderer.picture := proc(this: *mut Self, id: ImageId) -> *mut Picture {
     while this*.pictures.elems.len < usize.from(id) { oom(this*.pictures mut&.append(this*.a, .{ })) }
     return this*.pictures.elems[usize.from(id) - 1];
@@ -291,6 +294,7 @@ Renderer.release := proc(this: *mut Self, id: ImageId) {
 
 // Picture `id`'s bind group, its pixels sent now if they changed. Null
 // when it has none.
+// Internal.
 Renderer.picture_group := proc(this: *mut Self, images: *[]Image, id: ImageId) -> ?gpu.BindGroup {
     if id == 0 { return null }
     if usize.from(id) <= this*.pictures.elems.len {
@@ -327,6 +331,7 @@ Renderer.picture_group := proc(this: *mut Self, images: *[]Image, id: ImageId) -
     return p*.group;
 };
 
+// Lets go of its textures and buffers.
 Renderer.drop := proc(this: *mut Self) {
     a := this*.a;
     if this*.instances? => b: { b.destroy(); b.drop() }
@@ -448,6 +453,7 @@ Renderer.forget_glyphs := proc(this: *mut Self) {
     this*.color_shelf = .{ };
 };
 
+// Internal.
 Renderer.build := proc(this: *mut Self, list: DrawList, fonts: *mut Fonts, width: u32, height: u32) {
     this*.quads mut&.clear();
     this*.spans mut&.clear();
@@ -470,6 +476,7 @@ Renderer.build := proc(this: *mut Self, list: DrawList, fonts: *mut Fonts, width
     }
 };
 
+// Internal.
 Renderer.clip := proc(this: *mut Self, clip: Area) {
     n := this*.spans.elems.len;
     if n > 0 and this*.spans.elems[n - 1]*.count == 0 {
@@ -479,6 +486,7 @@ Renderer.clip := proc(this: *mut Self, clip: Area) {
     oom(this*.spans mut&.append(this*.a, .{ .first = u32.truncate(this*.quads.elems.len), .count = 0, .clip = clip }));
 };
 
+// Internal.
 Renderer.add := proc(this: *mut Self, quad: Quad) {
     oom(this*.quads mut&.append(this*.a, quad));
     this*.spans.elems[this*.spans.elems.len - 1]*.count += 1;
@@ -486,6 +494,7 @@ Renderer.add := proc(this: *mut Self, quad: Quad) {
 
 // The next quads show picture `id`: a span of their own when the last one
 // shows another.
+// Internal.
 Renderer.use_image := proc(this: *mut Self, id: ImageId) {
     last := this*.spans.elems[this*.spans.elems.len - 1];
     if last*.image == id or last*.image == 0 or last*.count == 0 {
@@ -496,6 +505,7 @@ Renderer.use_image := proc(this: *mut Self, id: ImageId) {
     oom(this*.spans mut&.append(this*.a, .{ .first = u32.truncate(this*.quads.elems.len), .count = 0, .clip = clip, .image = id }));
 };
 
+// Internal.
 Renderer.rect := proc(this: *mut Self, rc: RectCmd) {
     box := Area.of(rc.rect);
     if box.empty() { return }
@@ -527,6 +537,7 @@ Renderer.rect := proc(this: *mut Self, rc: RectCmd) {
     });
 };
 
+// Internal.
 Renderer.image := proc(this: *mut Self, images: *[]Image, ic: ImageCmd) {
     if ic.image == 0 or ic.rect.w <= 0.0 or ic.rect.h <= 0.0 or ic.tint.a == 0 { return }
     shown := usize.from(ic.image) <= this*.pictures.elems.len and this*.pictures.elems[usize.from(ic.image) - 1]*.shown;
@@ -552,6 +563,7 @@ Renderer.image := proc(this: *mut Self, images: *[]Image, ic: ImageCmd) {
     });
 };
 
+// Internal.
 Renderer.path := proc(this: *mut Self, points: *[][2]f32, pc: PathCmd) {
     if pc.count == 0 { return }
     pts := points[usize.from(pc.start)..usize.from(pc.start + pc.count)];
@@ -594,6 +606,7 @@ Renderer.path := proc(this: *mut Self, points: *[][2]f32, pc: PathCmd) {
     }
 };
 
+// Internal.
 Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextCmd) {
     if tc.color.a == 0 { return }
     bytes := text[usize.from(tc.start)..usize.from(tc.start + tc.len)];
@@ -638,6 +651,7 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
 
 SHAPED: u32 = 0x8000_0000;
 
+// Internal.
 Renderer.put := proc(this: *mut Self, face: u64, code: u32, g: fonts_mod.GlyphImage, gx: i32, gy: i32, color: u32) {
     if g.w == 0 or g.h == 0 { return }
     slot := this.glyph(face, code, g)? orelse return;
@@ -655,6 +669,7 @@ Renderer.put := proc(this: *mut Self, face: u64, code: u32, g: fonts_mod.GlyphIm
 
 // Where glyph `code` of face `face` is in the atlas; put there now if it
 // isn't yet. Null when the atlas is full.
+// Internal.
 Renderer.glyph := proc(this: *mut Self, face: u64, code: u32, g: fonts_mod.GlyphImage) -> ?Slot {
     key := mix(face, code);
     if this*.slots&.get(key)? => s: {

@@ -75,6 +75,14 @@ TabStyle := struct {
     padding: Insets = .{ .left = 14.0, .top = 7.0, .right = 14.0, .bottom = 7.0 },
 };
 
+// How everything looks: the colours and measures the widgets share, and a
+// style for each kind of widget. `Theme.dark()` and `Theme.light()` are
+// complete ones, to change from:
+//
+//     theme := ui.Theme.light();
+//     theme.accent = ui.rgb(0xd2411b);
+//     theme.radius = 10.0;
+//     u.theme = theme;
 Theme := struct {
     background: Color,      // the window
     panel: Color,           // boxes on the background
@@ -147,6 +155,7 @@ Words.write := proc(this: *Self, a: Allocator, out: *mut String) -> Result(Alloc
     return .ok;
 };
 
+// Light text on dark greys, blue for what is selected: ui's usual look.
 Theme.dark := proc() -> Self {
     accent := rgb(0x5b8def);
     return .{
@@ -218,6 +227,7 @@ Theme.high_contrast := proc() -> Self {
     };
 };
 
+// Dark text on white and light greys.
 Theme.light := proc() -> Self {
     accent := rgb(0x2f6fdf);
     return .{
@@ -275,6 +285,9 @@ ThemeError := union {
     bad_base: u32,              // `base` is not dark or light
 };
 
+// A theme from the text of a theme file: `key = value` lines, over the dark
+// theme or, with `base = light`, the light one. Keys are the fields' names
+// (`accent`, `button.radius`), and `Theme.write` writes every one of them.
 Theme.read := proc(text: *[]u8) -> Result(ThemeError, Self) {
     // `base` first, wherever it is, so that the rest changes it
     t := Self.dark();

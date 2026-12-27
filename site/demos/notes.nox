@@ -4,7 +4,7 @@ ui := import("ui");
 stage := import("stage.nox");
 export { describe }
 
-static notes: String = .{ .text = ""mut& };
+static notes: String = .{ };
 static begun: bool = false;
 
 describe := proc(u: *mut ui.Ui) {

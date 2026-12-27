@@ -139,6 +139,7 @@ Deco := struct {
     over: bool = false,         // drawn after the children
 };
 
+// What an element does with the pointer.
 Interact := union {
     none:,
     click:,                     // takes clicks and hovering
@@ -146,23 +147,29 @@ Interact := union {
     block:,                     // a floating box: nothing under it is hovered
 };
 
+// A box of the frame being described, or a text in one: what a widget is
+// made of (`Ui.open`, `Ui.leaf`). A program changes its `box`, its colours
+// mostly, before the next element is added.
 Element := struct {
     id: u64,
+    box: Box,
+    text: TextRun = .{ },
+    has_text: bool = false,
+    interact: Interact = .none,
+    cursor: media.Cursor = .arrow,  // the pointer's shape over it (when it takes clicks)
+    dim: bool = false,          // disabled (`Ui.enabled`): drawn faded, takes no input
+    alpha: f32 = 1.0,           // how opaque it and what is in it are (a pop-up coming in)
+    lift: f32 = 0.0,            // a floating box: moved down by this much (coming in)
+    // Internal.
     parent: u32,
     first: u32 = NONE,
     last: u32 = NONE,
     next: u32 = NONE,
     children: u32 = 0,
     floats: u32 = 0,            // children that float
-    box: Box,
-    text: TextRun = .{ },
-    has_text: bool = false,
-    interact: Interact = .none,
     context: bool = false,      // has a context menu (`Ui.context_menu`)
     painted: bool = false,      // has paints (`Ui.paint`)
     popup: u64 = 0,             // the pop-up it is in (0: none)
-    cursor: media.Cursor = .arrow,  // the pointer's shape over it (when it takes clicks)
-    dim: bool = false,          // disabled (`Ui.enabled`): drawn faded, takes no input
     takes_focus: bool = false,  // focusable (`Ui.focusable`)
     info: u32 = NONE,           // what it is, for screen readers (`Ui.describe`): Ui.infos's
     drop_kind: u64 = 0,         // takes drops of this kind (`Ui.drop_target`; 0: none)
@@ -179,8 +186,6 @@ Element := struct {
     scroll_y: f32 = 0.0,
     scroll_x: f32 = 0.0,
     grid: u32 = NONE,           // a grid's column widths, then row heights, in Ui.grid_sizes
-    alpha: f32 = 1.0,           // how opaque it and what is in it are (a pop-up coming in)
-    lift: f32 = 0.0,            // a floating box: moved down by this much (coming in)
 };
 
 // What the Ui keeps for an id from one frame to the next.
@@ -286,6 +291,7 @@ stick_arrow := proc(s: [2]f32, was: media.Key) -> media.Key {
 };
 
 // An arrow from a gamepad: now, and again while it is held.
+// Internal.
 Ui.pad_key := proc(this: *mut Self, k: media.Key) {
     push_key(this*.input mut&, k);
     this*.input.from_pad = true;
@@ -302,18 +308,50 @@ Ui.pressed_key := proc(this: *Self, enter: bool) -> bool {
 
 // Said by the widget with the focus when it uses the arrows itself (a text
 // field across, a list up and down): those don't move the focus then.
+// Internal.
 Ui.keep_arrows := proc(this: *mut Self, across: bool, down: bool) {
     if across { this*.arrows_kept[0] = true }
     if down { this*.arrows_kept[1] = true }
 };
 
+// A user interface in one window: what the frame being described is made
+// of, the input it got, and what widgets keep from frame to frame.
+//
+//     u := ui.Ui.new(allocator, ui.Theme.dark());
+//     defer u mut&.drop();
+//     ...each frame:
+//     u mut&.begin(win&.size(), events);
+//     if u mut&.button("Save") { save() }
+//     list := u mut&.end();
+//     ui.render(list, u.fonts mut&, pixels, width, height);
+//
+// Its widgets are methods. A program sets the fields below as it likes,
+// between frames.
 Ui := struct {
     a: Allocator,
     fonts: Fonts,
     theme: Theme,
     words: Words = .{ },                // the words ui shows of its own
+    scale: f32 = 1.0,                   // device pixels a layout pixel (a high DPI screen: 1.5, 2)
     size: [2]f32 = [0.0, 0.0],
     frame: u64 = 0,
+    now: f64 = 0.0,                     // the clock at `begin`
+    clock: *proc() -> f64 = media_lib.seconds&,     // seconds; a test gives one of its own
+    changed: bool = true,               // something changed: draw again
+    motion: bool = true,                // false: what moves goes there at once (the user asks for less motion; tests)
+    touch_scroll: bool = false,         // a drag on a scroll area's empty room scrolls it, and a quick one flings it (a touch screen)
+    follow_look: bool = true,           // `.appearance` events change the text size, the motion and the contrast
+    look: media.Appearance = .{ },      // the last one followed
+    cursor: media.Cursor = .arrow,      // the pointer's shape this frame asks for (after `end`)
+    text_input: ?media.TextInput = null, // where text is typed, in device pixels (after `end`); null: no text widget has the keyboard
+    clipboard: ?Clipboard = null,       // null: copies stay inside the Ui
+    host: ?Host = null,                 // null: the program reads `cursor` and `text_input` itself
+    access_on: bool = false,            // build the tree each frame even with no reader (tests)
+    access_tree: access.Tree = .{ },    // the last frame's (when built)
+    popup_windows: bool = false,        // menus, lists and tooltips get windows of their own (`PopupWindows` opens them)
+    windows: List(Viewport) = .{ },     // this frame's: their draw lists' commands are after the window's
+    chosen: ?bool = null,               // this frame, a file dialog closed: with files (true) or none
+    // Internal.
     elements: List(Element) = .{ },
     stack: List(u32) = .{ },            // the open elements, the root first
     text: List(u8) = .{ },
@@ -344,10 +382,7 @@ Ui := struct {
     focusables: List(u64) = .{ },
     focus_elems: List(u32) = .{ },      // their elements (for the arrows)
     arrows_kept: [2]bool = [false, false],  // the widget with the focus uses the arrows: across, up and down
-    changed: bool = true,               // something changed: draw again
     salt: u64 = 0,                      // mixed into ids (`Ui.scope`)
-    scale: f32 = 1.0,                   // device pixels a layout pixel (a high DPI screen: 1.5, 2)
-    clipboard: ?Clipboard = null,       // null: copies stay inside the Ui
     copied: String = .{ },              // the last copy or paste
     floating: List(u32) = .{ },         // floating boxes, drawn after the rest
     in_float: bool = false,             // drawing them
@@ -359,9 +394,6 @@ Ui := struct {
     popup: u64 = 0,                     // the pop-up being described (0: none)
     popup_closed: bool = false,         // a pop-up closed this frame
     // the window's pointer and input methods
-    host: ?Host = null,                 // null: the program reads `cursor` and `text_input` itself
-    cursor: media.Cursor = .arrow,      // the pointer's shape this frame asks for (after `end`)
-    text_input: ?media.TextInput = null, // where text is typed, in device pixels (after `end`); null: no text widget has the keyboard
     shown_cursor: media.Cursor = .arrow,    // what the host was last told
     shown_input: ?media.TextInput = null,
     host_told: bool = false,
@@ -375,8 +407,6 @@ Ui := struct {
     select_from: [2]usize = [0, 0],     // the word or line first selected (drags by words or lines)
     lines: List(Line) = .{ },           // a text widget's lines, while it is described
     // time
-    clock: *proc() -> f64 = media_lib.seconds&,     // seconds; a test gives one of its own
-    now: f64 = 0.0,                     // the clock at `begin`
     wake_at: f64 = 0.0,                 // when the Ui wants a frame by itself (0: never): `busy` turns true then
     // disabled widgets, modal dialogs
     disabled: u32 = 0,                  // `Ui.enabled(false, ...)` around what is being described
@@ -396,10 +426,8 @@ Ui := struct {
     toasts: List(Toast) = .{ },
     toast_ids: u64 = 0,
     // motion
-    motion: bool = true,                // false: what moves goes there at once (the user asks for less motion; tests)
     opacity: f32 = 1.0,                 // drawing an element this opaque (Element.alpha)
     // scrolling
-    touch_scroll: bool = false,         // a drag on a scroll area's empty room scrolls it, and a quick one flings it (a touch screen)
     reveal: bool = false,               // the focus moved by a key: scroll it into view
     last_mouse: [2]f32 = [0.0, 0.0],    // the pointer the frame before
     last_now: f64 = 0.0,                // the clock the frame before
@@ -413,10 +441,8 @@ Ui := struct {
     menus: Menu = .{ },                 // the menus' keyboard
     // accessibility (ui/access.nox)
     reader: ?access.Reader = null,      // the platform's adapter (`Ui.use_window` sets one)
-    access_on: bool = false,            // build the tree each frame even with no reader (tests)
     describing: bool = false,           // a tree is built this frame: widgets describe themselves
     infos: List(access.Info) = .{ },    // the elements' descriptions
-    access_tree: access.Tree = .{ },    // the last frame's (when built)
     window_name: List(u8) = .{ },       // the window's name (`Ui.name_window`)
     requests: List(access.Asked) = .{ },    // a reader's, for the next frame
     request_text: List(u8) = .{ },
@@ -424,20 +450,15 @@ Ui := struct {
     asked_bytes: List(u8) = .{ },
     tree_level: u16 = 0,                // trees (`Ui.tree`) around what is being described
     // the system's look (`follow_look`)
-    follow_look: bool = true,           // `.appearance` events change the text size, the motion and the contrast
-    look: media.Appearance = .{ },      // the last one followed
     own_theme: ?Theme = null,           // the program's theme, while high contrast stands in for it
     window_active: bool = true,         // the window has the keyboard (its `.focus` events)
     // drag and drop (ui/drag.nox)
     drag: Drag = .{ },                  // what is being dragged (or pressed, about to be)
     drag_over: u64 = 0,                 // the drop target under the pointer that takes it (last frame's boxes)
     dropped: bool = false,              // it was let go this frame, over `drag_over` (when not 0)
-    chosen: ?bool = null,               // this frame, a file dialog closed: with files (true) or none
     last_widget: u32 = NONE,            // the element of the widget described last (`Ui.widget`)
     inspect: Inspect = .{ },            // the inspector's (ui/inspect.nox)
     // pop-ups in windows of their own (`popup_windows`)
-    popup_windows: bool = false,        // menus, lists and tooltips get windows of their own (`PopupWindows` opens them)
-    windows: List(Viewport) = .{ },     // this frame's: their draw lists' commands are after the window's
     window_elems: List(u32) = .{ },
     offset: [2]f32 = [0.0, 0.0],        // drawing one: its corner (layout pixels)
     main_cmds: usize = 0,               // the window's own draw commands (the first ones)
@@ -610,10 +631,13 @@ Clipboard := struct {
     get: *proc(ctx: usize, a: Allocator) -> ?*mut str,
 };
 
+// A Ui with the built-in fonts and this theme. It allocates with `a`, and
+// needs a `drop` in the end.
 Ui.new := proc(a: Allocator, theme: Theme) -> Self {
     return .{ .a = a, .fonts = Fonts.builtin(a), .theme = theme };
 };
 
+// Frees what the Ui holds, its fonts and pictures too.
 Ui.drop := proc(this: *mut Self) {
     a := this*.a;
     this*.elements mut&.drop(a);
@@ -721,11 +745,13 @@ Ui.id_next := proc(this: *Self) -> u64 {
     return hash_u64(p*.id ^ this*.salt, u64.from(p*.children) + 0x9e3779b9);
 };
 
+// Internal.
 Ui.top := proc(this: *Self) -> u32 {
     return this*.stack.elems[this*.stack.elems.len - 1]*;
 };
 
 // This frame's memory of an id (a copy: write it back with `remember`).
+// Internal.
 Ui.recall := proc(this: *mut Self, id: u64) -> Memory {
     if this*.memory&.get(id)? => m: {
         return m;
@@ -733,6 +759,7 @@ Ui.recall := proc(this: *mut Self, id: u64) -> Memory {
     return .{ };
 };
 
+// Internal.
 Ui.remember := proc(this: *mut Self, id: u64, m: Memory) {
     copy := m;
     copy.seen = this*.frame;
@@ -1283,6 +1310,7 @@ Ui.add_blank_image := proc(this: *mut Self, width: u32, height: u32) -> types.Im
     return this.keep_image(width, height, pixels);
 };
 
+// Internal.
 Ui.keep_image := proc(this: *mut Self, width: u32, height: u32, pixels: *mut []u32) -> types.ImageId {
     this*.changed = true;
     for im: in this*.images.elems, i: usize in 0.. {
@@ -1522,6 +1550,7 @@ show_lit := proc(this: *mut Ui) {
 // ---------------------------------------------------------------- drag and drop
 
 // Forgets what is dragged.
+// Internal.
 Ui.drag_clear := proc(this: *mut Self) {
     label := this*.drag.label;
     label mut&.clear();
@@ -1577,6 +1606,7 @@ show_drag := proc(this: *mut Ui) {
 
 // Whether the pop-up `id` is open at `depth` (0: opened from outside any
 // pop-up); it stays open while a frame asks this.
+// Internal.
 Ui.popup_is_open := proc(this: *mut Self, depth: usize, id: u64) -> bool {
     if depth < this*.popups.elems.len {
         p := this*.popups.elems[depth];
@@ -1589,6 +1619,7 @@ Ui.popup_is_open := proc(this: *mut Self, depth: usize, id: u64) -> bool {
 };
 
 // Whether the pop-up `id` is open, at any depth.
+// Internal.
 Ui.popup_open := proc(this: *Self, id: u64) -> bool {
     for p: in this*.popups.elems {
         if p*.id == id { return true }
@@ -1597,6 +1628,7 @@ Ui.popup_open := proc(this: *Self, id: u64) -> bool {
 };
 
 // Opens the pop-up `id` at `depth`, closing the ones open there and beyond.
+// Internal.
 Ui.open_popup := proc(this: *mut Self, depth: usize, id: u64) {
     this.close_popups(depth);
     if depth + 1 < MAX_MENU_DEPTH { this*.menus.lit[depth + 1] = -1 }     // (the keys light its first item)
@@ -1606,6 +1638,7 @@ Ui.open_popup := proc(this: *mut Self, depth: usize, id: u64) {
 };
 
 // Closes the pop-ups open at `depth` and beyond (0: all of them).
+// Internal.
 Ui.close_popups := proc(this: *mut Self, depth: usize) {
     if depth < this*.popups.elems.len {
         this*.popups mut&.truncate(depth);
@@ -1690,6 +1723,7 @@ Ui.open := proc(this: *mut Self, id: u64, box: Box) -> u32 {
     return index;
 };
 
+// Closes the box that `open` opened last.
 Ui.close := proc(this: *mut Self) {
     assert(this*.stack.elems.len > 1);
     _ = this*.stack mut&.pop();
@@ -1702,6 +1736,8 @@ Ui.leaf := proc(this: *mut Self, id: u64, box: Box) -> u32 {
     return i;
 };
 
+// Element `i` of this frame, to change what a widget made (its box, say):
+// used before the next element is added, which may move it.
 Ui.element := proc(this: *Self, i: u32) -> *mut Element {
     return this*.elements.elems[usize.from(i)];
 };
@@ -1729,6 +1765,8 @@ sink := proc(ctx: usize, bytes: *[]u8) -> bool {
     return s*.list.extend(s*.a, bytes) == .ok;
 };
 
+// The bytes of a text of this frame.
+// Internal.
 Ui.text_of := proc(this: *Self, run: TextRun) -> *[]u8 {
     return this*.text.elems[usize.from(run.start)..usize.from(run.start + run.len)];
 };
@@ -1753,6 +1791,7 @@ Ui.color_text := proc(this: *mut Self, i: u32, marks: *[]TextMark) {
     e*.text.nmarks = u32.from(marks.len);
 };
 
+// Internal.
 Ui.deco := proc(this: *mut Self, d: Deco) {
     oom(this*.decos mut&.append(this*.a, d));
 };
@@ -1764,6 +1803,7 @@ Ui.hovering := proc(this: *Self, id: u64) -> bool {
 
 // Where the element showing `text` was in the frame just ended (for tests
 // and tools that drive a UI from outside).
+// Internal.
 Ui.rect_of_text := proc(this: *Self, text: *str) -> ?Rect {
     for e: in this*.elements.elems {
         if e*.has_text and this.text_of(e*.text).eq(text) {
@@ -1958,6 +1998,7 @@ clampf := proc(v: f32, lo: f32, hi: f32) -> f32 {
     return v;
 };
 
+// Internal.
 Ui.layout := proc(this: *mut Self) {
     es := this*.elements.elems;
     n := es.len;
@@ -2444,6 +2485,7 @@ bar_rects := proc(rect: Rect, content: f32, at: f32, width: f32, across: bool) -
 // drag do to the scroll area `id` (its Memory `m`, from the frame before):
 // moves `m.scroll` and `m.scroll_x`, by `line` a notch of the wheel, and
 // keeps them inside the content. Every box that scrolls calls it.
+// Internal.
 Ui.scroll_input := proc(this: *mut Self, id: u64, m: *mut Memory, line: f32) {
     input := this*.input&;
     view := m*.rect;
@@ -2908,6 +2950,7 @@ place_floats := proc(this: *mut Ui, e: *mut Element) {
 // Adds a draw command, from layout pixels to device pixels. (A path's
 // points are the last `count` of `points`, in layout pixels: they are
 // scaled here.)
+// Internal.
 Ui.cmd := proc(this: *mut Self, c: Cmd) {
     k := this*.scale;
     out := c;
@@ -3029,6 +3072,7 @@ Ui.set_fonts := proc(this: *mut Self, fonts: Fonts) {
     this*.md_for = 0;
 };
 
+// Internal.
 Ui.draw := proc(this: *mut Self) {
     full := Rect{ .x = 0.0, .y = 0.0, .w = this*.size[0], .h = this*.size[1] };
     this*.floating mut&.clear();

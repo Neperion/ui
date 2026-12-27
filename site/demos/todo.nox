@@ -7,7 +7,7 @@ export { describe }
 a := std.heap.allocator;
 Task := struct { text: String, done: bool = false };
 static tasks: List(Task) = .{ };
-static next: String = .{ .text = ""mut& };
+static next: String = .{ };
 
 describe := proc(u: *mut ui.Ui) {
     u.heading("To do");
