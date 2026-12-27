@@ -49,7 +49,7 @@ The look comes from a typed theme struct.
 | Rich text: stretches in fonts, sizes and colours of their own, underlined, struck through, highlighted, links that take clicks, wrapped together (`Ui.rich_open`, `Ui.span`, `Ui.rich_close`); faux italics for families without one (`Fonts.slanted`) | works |
 | Markdown (`Ui.markdown`): headings, emphasis, code, code blocks, links (inline, references, `<autolinks>`, bare ones), lists inside lists, tasks, quotes, tables, rules | works |
 | ui's own words (a text field's menu, `Ui.confirm`) from a table the program replaces, in code or from a file (`Words.read`) | works |
-| Screen readers: every widget says its role, name, value and states, and takes what a reader asks (press, toggle, set a value or a text, pick, open, focus); UI Automation on Windows (Narrator, NVDA, JAWS), AT-SPI on Linux (Orca), NSAccessibility on macOS (VoiceOver), ARIA in a page | works (Windows: checked with UI Automation's client on a PC; Linux: a real AT-SPI registry and Orca's speech log; page: Chrome's accessibility tree); macOS: builds for arm64 and x86-64, not yet run on a Mac |
+| Screen readers: every widget says its role, name, value and states, and takes what a reader asks (press, toggle, set a value or a text, pick, open, focus); UI Automation on Windows (Narrator, NVDA, JAWS), AT-SPI on Linux (Orca), NSAccessibility on macOS (VoiceOver), ARIA in a page | works (Windows: checked with UI Automation's client on a PC; Linux: a real AT-SPI registry and Orca's speech log; page: Chrome's accessibility tree); macOS: runs on an Apple silicon Mac, not yet listened to with VoiceOver; x86-64 built only |
 | The system's look settings: text size, high contrast, less motion (`Ui.use_look`, followed by itself after `use_window`) | works |
 | Drag and drop between any two elements (a kind and a value carried; targets that light up or show where it goes; Escape gives up), files and text dropped from other programs on the box under the pointer, the system's file dialogs and links (`Ui.choose_file`, `Ui.open_link`) | works |
 | Docking: panes as tabs in groups split by bars; tabs dragged onto other tabs, a group's edges or its middle, or anywhere else to float; the layout written to text and read back (`Dock`, `Ui.dock`) | works |
@@ -307,7 +307,8 @@ UI Automation on Windows (Narrator, NVDA, JAWS, and test tools that drive
 a program by its controls), AT-SPI on Linux (Orca, Accerciser, dogtail),
 NSAccessibility on macOS (VoiceOver, Voice Control, Accessibility
 Inspector; roles as browsers give them, status notices read out as
-announcements; it builds, but no one has run it on a Mac yet).
+announcements; the examples run on a Mac, but no one has listened to
+them with VoiceOver yet).
 Each widget says what it is: a role, a name (a button's text, the label
 before a field), a value, its states (checked, open, selected, disabled),
 its place in a list, a tooltip as its description, a menu item's keys.
