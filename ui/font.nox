@@ -292,7 +292,7 @@ Fonts.drop := proc(this: *mut Self) {
 Fonts.add_fallback := proc(this: *mut Self, bytes: *[]u8, index: u32 = 0, kind: text.FontKind = .any) -> Result(text.TextError) {
     f := try text.Font.parse_index(bytes, index);
     fb := this*.fallbacks;
-    if fb*.fonts mut&.insert(fb*.a, fb*.given, .{ .path = std.mem.empty(u8), .index = index, .kind = kind, .bytes = bytes, .font = f, .tried = true, .color = text.has_color(f&) }) == .err {
+    if fb*.fonts mut&.insert(fb*.a, fb*.given, .{ .path = std.mem.empty(u8), .index = index, .kind = kind, .font = f, .tried = true, .color = text.has_color(f&) }) == .err {
         return .out_of_memory;
     }
     fb*.given += 1;
@@ -626,7 +626,7 @@ Fallback := struct {
     path: *mut []u8,        // empty: given as bytes
     index: u32,
     kind: text.FontKind,
-    bytes: *[]u8,           // read from `path` when first wanted
+    mapped: std.fs.Mapped = .{ .bytes = std.mem.empty(u8) },    // the file at `path`, when first wanted
     font: ?text.Font = null,
     tried: bool = false,    // read (or failed to)
     color: bool = false,
@@ -643,7 +643,7 @@ Fallbacks.drop := proc(this: *mut Self) {
     for f: in this*.fonts.elems {
         if f*.path.len > 0 {
             a.free(f*.path);
-            if f*.bytes.len > 0 { a.free(f*.bytes) }
+            f*.mapped.unmap();
         }
     }
     this*.fonts mut&.drop(a);
@@ -704,10 +704,9 @@ Fallbacks.has := proc(this: *mut Self, i: usize, code: u32) -> bool {
         f*.tried = true;
         if builtin.target.arch != .wasm32 {
             s := std.Stream.blocking();
-            read := std.fs.read_file(s, this*.a, f*.path);
-            if read == .ok {
-                f*.bytes = read.ok;
-                parsed := text.Font.parse_index(f*.bytes, f*.index);
+            if map_font(s, f*.path).ok => mapped: {
+                f*.mapped = mapped;
+                parsed := text.Font.parse_index(mapped.bytes, f*.index);
                 if parsed == .ok {
                     font := parsed.ok;
                     f*.font = font;
@@ -720,6 +719,14 @@ Fallbacks.has := proc(this: *mut Self, i: usize, code: u32) -> bool {
     return font&.glyph_index(code) != 0;
 };
 
+// A font file mapped into memory, so that only the parts used are read:
+// Apple's emoji are 190 MB.
+map_font := proc(s: std.Stream, path: *[]u8) -> Result(std.Error, std.fs.Mapped) {
+    file := try std.fs.File.open(s, path);
+    defer file.close(s);
+    return try file.map(s);
+};
+
 // Finds the system's fallback fonts (once).
 Fallbacks.look := proc(this: *mut Self) {
     this*.looked = true;
@@ -727,7 +734,7 @@ Fallbacks.look := proc(this: *mut Self) {
         s := std.Stream.blocking();
         system := text.system_fonts(s, this*.a).ok orelse return;
         for f: in system.list.elems {
-            if this*.fonts mut&.append(this*.a, .{ .path = f*.path, .index = f*.index, .kind = f*.kind, .bytes = std.mem.empty(u8) }) == .err {
+            if this*.fonts mut&.append(this*.a, .{ .path = f*.path, .index = f*.index, .kind = f*.kind }) == .err {
                 this*.a.free(f*.path);
             }
         }
