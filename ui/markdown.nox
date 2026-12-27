@@ -920,6 +920,7 @@ inline := proc(c: *mut Ctx, t: *[]u8, font: Font, wrap: bool, b: Box) -> bool {
             opener := toks.elems[o];
             (url:, after:) = link_after(c, t, i + 1, t[label_start(toks.elems, o, t)..i]);
             if opener*.active and after > 0 {
+                image := opener*.image;         // (`append` may move the tokens)
                 n := u32.from(urls.elems.len + 1);
                 oom(urls mut&.append(a, url));
                 opener*.kind = .open;
@@ -928,7 +929,7 @@ inline := proc(c: *mut Ctx, t: *[]u8, font: Font, wrap: bool, b: Box) -> bool {
                 emphasis(toks.elems, o + 1, pairs mut&, a);
                 for k: in o + 1..toks.elems.len { if toks.elems[k]*.kind == .delim { toks.elems[k]*.done = true } }
                 // no links inside links
-                if !opener*.image {
+                if !image {
                     for k: in brackets.elems { toks.elems[k*]*.active = false }
                 }
                 i = after;
