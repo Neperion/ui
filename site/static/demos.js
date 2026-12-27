@@ -26,6 +26,9 @@ async function run(at, module, prepare = () => {}) {
   at.running = null;
   at.replaceChildren(box);
   await media.start(program);
+  // a finger's drag up or down scrolls the page, except in the demos that
+  // are about dragging that way (data-touch)
+  if (at.closest('[data-touch]')) for (const canvas of box.querySelectorAll('canvas')) canvas.style.touchAction = 'none';
   // out of view, it draws nothing
   const seen = new IntersectionObserver(entries => { entries.at(-1).isIntersecting ? media.resume() : media.pause(); }, { rootMargin: '100px' });
   seen.observe(box);

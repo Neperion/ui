@@ -16,7 +16,8 @@ to `nox` in its folder `core`. The variables `MEDIA` and `NOX` give other
 places for the first two.
 
 - `content/`: the pages. The first line is the title. `<div data-demo="lamp">`
-  puts `demos/lamp.nox` there, running beside its code.
+  puts `demos/lamp.nox` there, running beside its code. With `data-touch`, a
+  finger's drag up or down goes to the program and doesn't scroll the page.
 - `demos/`: the programs. Each starts and ends with the same lines, which the
   pages leave out. `stage.nox` is their window, `look.nox` and `paints.nox`
   their look (and the pages'), and `panel.nox` the panel on the home page.

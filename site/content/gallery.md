@@ -67,7 +67,7 @@ A box fits its content, grows into the room left, or takes a fixed size or a sha
 
 ### Lists
 
-<div data-demo="list" style="--height: 17rem"></div>
+<div data-demo="list" data-touch style="--height: 17rem"></div>
 
 ### Tables
 
@@ -85,13 +85,13 @@ A shortcut written in a menu works while the menu is closed.
 
 Drag a name to another place.
 
-<div data-demo="drag" style="--height: 14rem"></div>
+<div data-demo="drag" data-touch style="--height: 14rem"></div>
 
 ## Drawing
 
 ### A canvas
 
-<div data-demo="chart" style="--height: 16rem"></div>
+<div data-demo="chart" data-touch style="--height: 16rem"></div>
 
 ### Markdown
 
