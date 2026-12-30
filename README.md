@@ -921,7 +921,7 @@ nox run tests/driver_test.nox     # the test driver on two examples
 nox run tests/batch_test.nox      # the worker example: its limits, stopping and going on, real pictures, its window
 nox run tests/gallery_test.nox    # the widget gallery and the inspector, through the driver (and pictures)
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
-nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
+nox run tests/render_test.nox     # the demo drawn into ui-builtin.png and ui-truetype.png, in the directory after -- (or the system's for temporary files)
 nox test tests/speed_test.nox     # how long a frame takes (with -O fast and --bench)
 nox run tests/readme.nox          # the program of Getting started, built and run
 nox run tests/render_gpu_test.nox # the GPU's pictures against the processor's

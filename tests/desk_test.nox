@@ -5,7 +5,7 @@
 // dropped from another program and chosen in a file dialog. Writes a
 // picture.
 //
-//     nox run tests/desk_test.nox [-- out-directory]    (default /tmp)
+//     nox run tests/desk_test.nox [-- out-directory]    (default: the system's for temporary files)
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
@@ -154,7 +154,7 @@ main := proc() -> Result(Error) {
     a := std.heap.allocator;
     s := std.Stream.blocking();
     args := std.process.args();
-    dir := args[1]* if args.len > 1 else "/tmp"&;
+    dir := args[1]* if args.len > 1 else std.fs.temp_dir();
     pixels := try a.alloc(u32, W * H);
     defer a.free(pixels);
     run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .t = desk.Desk.new(a) };

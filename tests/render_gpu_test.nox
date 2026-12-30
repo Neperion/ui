@@ -5,7 +5,7 @@
 // at scale 1 and 2, and again after its picture changed. Writes the GPU's
 // pictures as PNG files.
 //
-//     nox run tests/render_gpu_test.nox [-- out-directory]   (default /tmp)
+//     nox run tests/render_gpu_test.nox [-- out-directory]   (default: the system's for temporary files)
 //
 // In a browser (WebGPU), with gpu's runner, without the TrueType fonts
 // and the files:
@@ -214,6 +214,7 @@ run := proc() -> Result(Error, usize) {
     s := std.Stream.blocking();
     dir: *[]u8 = "/tmp"&;
     if !web {
+        dir = std.fs.temp_dir();
         args := std.process.args();
         if args.len > 1 { dir = args[1]* }
     }

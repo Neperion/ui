@@ -2,7 +2,7 @@
 // with the built-in font, once with TrueType fonts read by media.text (the
 // Go fonts of media's tests, at 15 pixels).
 //
-//     nox run tests/render_test.nox [-- out-directory]    (default /tmp)
+//     nox run tests/render_test.nox [-- out-directory]    (default: the system's for temporary files)
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
@@ -53,7 +53,7 @@ main := proc() -> Result(Error) {
     a := std.heap.allocator;
     s := std.Stream.blocking();
     args := std.process.args();
-    dir := args[1]* if args.len > 1 else "/tmp"&;
+    dir := args[1]* if args.len > 1 else std.fs.temp_dir();
     pixels := try a.alloc(u32, W * H * 4);
     defer a.free(pixels);
 
