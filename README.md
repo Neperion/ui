@@ -31,6 +31,7 @@ The look comes from a typed theme struct.
 | Drawing on the GPU (gpu: Vulkan, Direct3D 12, Metal, OpenGL, a page's WebGPU), the same picture as the processor's | works (checked on Linux with Mesa's Vulkan and OpenGL on the processor, in Chrome's WebGPU) |
 | Pictures (`Ui.add_image`, a `media.image` picture), scaled, tinted, rounded, part of one; 18 built-in icons drawn as lines at any size, icon buttons; a canvas to draw lines, shapes, circles, arcs, pictures and text in; soft shadows and gradients on any box | works |
 | A texture of the program's in place of a picture on the GPU (a game's view in a panel: `Renderer.show`) | works |
+| Lines broken where Unicode's rules allow it, in any script (Japanese has no spaces, `well-known` breaks after its hyphen, `10 000 €` nowhere it shouldn't); a word too wide for its box is cut between two characters; texts measured once, however many frames show them | works |
 | Fonts: a built-in Inter at 14 px (no file needed), or any TrueType or OpenType font at any size, through media.text and a glyph atlas | works |
 | More fonts and sizes beside the widgets' two (`Fonts.add`, `Font.face`), and picture fonts: glyphs drawn beforehand into a coverage picture, as games ship them, scaled to any size (`BitmapFont`, `Fonts.add_bitmap`) | works |
 | High-DPI screens: layout in layout pixels, drawing at `scale` device pixels each, following the screen's (the media library's `.scale` events) | works |
@@ -283,6 +284,26 @@ semibold := try u*.fonts mut&.vary(noto, [ui.Variation{ .axis = "wght"&, .value 
 u*.fonts mut&.set_variations(noto, [ui.Variation{ .axis = "wdth"&, .value = width }]&);   // drawn again only when it moved
 axis := u*.fonts&.axis(noto, 0)?;       // .tag, .min, .default, .max
 ```
+
+### Lines
+
+A paragraph is broken into lines where Unicode's rules allow it
+(`std.unicode.line_breaks`): at spaces, after a hyphen, between two
+characters of Japanese or Chinese (but not before a closing bracket or a
+full stop), and not inside a number or before the `!` of `Bonjour !`
+written with a no-break space. The spaces a line is broken at take no
+room.
+
+A word stays whole while its box, or a neighbour that can give room, has
+space for it. In a box too narrow for it, such as an address in a side
+panel, it is cut between two characters, never through an accented letter
+or an emoji. A box is therefore no narrower by itself than its text's
+longest word, up to 20 times the font's size, and shrinks to 4 times when
+the window leaves no more. `min_width` says otherwise.
+
+A text is measured the first frame it is there; after that it costs a
+lookup for each paragraph, so a page of text, or a long note in a text
+area, costs about the same as a page of buttons.
 
 ### Rich text and markdown
 
@@ -825,19 +846,18 @@ makes it, and the inspector (F12).
 ## Speed
 
 A frame of 1920x1080 described, laid out and drawn on the processor, on one
-core of a 2.1 GHz Xeon (`nox test -O fast tests/speed_test.nox --bench`):
+core of a 2.3 GHz Xeon (`nox test -O fast tests/speed_test.nox --bench`):
 
 | Frame | Time |
 |---|---|
-| Every widget (the gallery) | 8.7 ms |
-| A thousand widgets, in a hundred rows | 5.4 ms |
-| A list of a million rows | 2.3 ms |
-| A hundred wrapped paragraphs, 20,000 characters | 133 ms |
+| Every widget (the gallery) | 6.1 ms |
+| A thousand widgets, in a hundred rows | 3.1 ms |
+| A list of a million rows | 1.8 ms |
+| A hundred wrapped paragraphs, 20,000 characters | 5.2 ms |
 
 A program that waits for events while `Ui.busy` is false, as the one above,
-takes no time while nothing happens. Text that is wrapped is measured again
-each frame, which is why a long page is slow; that is being changed. A
-`Ui.text_area` lays out the lines in view only.
+takes no time while nothing happens. A text is measured once, and again only
+when it or its width changes. A `Ui.text_area` lays out the lines in view only.
 
 ## Limits
 
@@ -874,6 +894,7 @@ of memory": the widgets have no way to say so.
 - `ui/inspect.nox`: `Ui.inspector`.
 - `ui/driver.nox`: `Driver`, the test driver.
 - `ui/theme.nox`: `Theme`, the widget styles, the dark and light themes, theme files; `Words`.
+- `ui/texts.nox`: the texts of the last frames, measured and broken into lines.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
 - `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels: boxes, text, pictures, lines and shapes.
 - `ui_gpu.nox`, `ui/render_gpu.nox`, `ui/render_gpu.wgsl`: draws a draw list with the GPU (gpu).
@@ -907,6 +928,7 @@ nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, repl
 nox run tests/order_test.nox      # events that come together do what they do one at a time: named cases and random sessions
 nox run tests/ids_test.nox        # names that are there twice, labels that change, items that come and go, the mistakes ui tells of
 nox test -O safe tests/sessions_test.nox    # every example used at random, thousands of frames: no panic, no memory left behind
+nox run tests/wrap_test.nox       # where lines end: words, hyphens, Japanese, words cut, random texts against measuring each piece
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
 nox run tests/edit_test.nox       # text fields and areas: characters, words, clicks, undo, passwords, lines, input methods, the pointer
 nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock

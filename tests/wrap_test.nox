@@ -1,0 +1,337 @@
+// Text in lines: where they break (Unicode's rules, long words cut), the
+// same lines as measuring every piece finds, and what is measured once
+// staying right when texts, widths and fonts change.
+//
+//     nox run tests/wrap_test.nox
+std := import("std.nox");
+using std.prelude;
+unicode := std.unicode;
+ui := import("../ui.nox");
+media := import("media");
+
+static failed: u32 = 0;
+
+check := proc(ok: bool, what: *str) {
+    if ok { println(f"ok   {what*}") } else {
+        println(f"FAIL {what*}");
+        failed += 1;
+    }
+};
+
+none: [0]media.Event = [];
+
+// One text in a box, laid out: the lines it is drawn in, as text.
+Drawn := struct {
+    a: Allocator,
+    lines: List(*str) = .{ },
+    x: List(f32) = .{ },
+    width: f32 = 0.0,       // the element's
+    height: f32 = 0.0,
+};
+
+Drawn.drop := proc(this: *mut Self) {
+    this*.lines mut&.drop(this*.a);
+    this*.x mut&.drop(this*.a);
+};
+
+draw := proc(u: *mut ui.Ui, text: *str, width: f32, out: *mut Drawn) {
+    out*.lines mut&.clear();
+    out*.x mut&.clear();
+    u.begin([2000, 2000], none&[..]);
+    _ = u.open(1, .{ .width = .{ .fixed = width }, .direction = .column });
+    u.paragraph(f"{text*}");
+    u.close();
+    list := u.end();
+    for c: in list.cmds {
+        t := c*.text orelse continue;
+        s := usize.from(t.start);
+        _ = out*.lines mut&.append(out*.a, (*str).from_unchecked(list.text[s..s + usize.from(t.len)]));
+        _ = out*.x mut&.append(out*.a, t.x);
+    }
+    e := u.element(2);
+    out*.width = e*.w;
+    out*.height = e*.h;
+};
+
+same := proc(got: *Drawn, want: *[]*str, what: *str) {
+    ok := got*.lines.elems.len == want.len;
+    if ok {
+        for l: in got*.lines.elems, w: in want {
+            if !l*.eq(w*) { ok = false }
+        }
+    }
+    check(ok, what);
+    if !ok {
+        for l: in got*.lines.elems { println(f"       '{l**}'") }
+    }
+};
+
+// The lines by measuring each piece by itself (`measure(from, to)`): slow
+// and plain. Empty lines are left out, as nothing is drawn for them.
+plainly := proc(a: Allocator, measure: proc(usize, usize) -> f32, text: *str, width: f32, out: *mut List(*str)) -> usize {
+    out.clear();
+    total: usize = 0;
+    base: usize = 0;            // where the part starts
+    with parts := text.split("\n"&) while parts mut&.next()? => part: {
+        start: usize = 0;
+        fits: ?[2]usize = null;
+        line := proc(s: usize, e: usize) {
+            total += 1;
+            if e > s { _ = out.append(a, (*str).from_unchecked(part[s..e])) }
+        };
+        defer base += part.len + 1;
+        if part.len == 0 {
+            total += 1;
+            continue;
+        }
+        with it := unicode.line_breaks(part) while it mut&.next()? => b: {
+            end := start + (*str).from_unchecked(part[start..b.at]).trim_end(" "&).len;
+            if end == 0 and b.at < part.len { continue }
+            while true {
+                if measure(base + start, base + end) <= width + 0.01 {
+                    fits = [end, b.at];
+                    break;
+                }
+                if fits? => f: {
+                    line(start, f[0]);
+                    start = f[1];
+                    fits = null;
+                    end = start + (*str).from_unchecked(part[start..b.at]).trim_end(" "&).len;
+                    continue;
+                }
+                // cut the word
+                cut := unicode.grapheme_end(part, start);
+                while cut < end {
+                    next := unicode.grapheme_end(part, cut);
+                    if measure(base + start, base + next) > width + 0.01 { break }
+                    cut = next;
+                }
+                if cut >= end {
+                    fits = [end, b.at];
+                    break;
+                }
+                line(start, start + (*str).from_unchecked(part[start..cut]).trim_end(" "&).len);
+                while cut < end and part[cut]* == ' ' { cut += 1 }
+                start = cut;
+            }
+        }
+        if fits? => f: { line(start, f[0]) }
+    }
+    return total;
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    u.fonts.fallbacks*.system = false;
+    p := u mut&;
+    d := Drawn{ .a = a };
+    defer d mut&.drop();
+    face := p*.fonts&.get(.regular);
+    em := face*.px;
+
+    // ---- where lines break
+    draw(p, "These are   well-known words, aren't they?"&, 90.0, d mut&);
+    same(d&, ["These are"&, "well-known"&, "words, aren't"&, "they?"&]&, "at spaces (which aren't drawn), after hyphens, not before a comma"&);
+    draw(p, "これは「長い」日本語の文章です。"&, em * 5.0, d mut&);
+    whole := true;
+    for l: in d.lines.elems {
+        for no: in ["」"&, "。"&] {
+            if l*.starts_with(no) { whole = false }
+        }
+        if l*.ends_with("「"&) { whole = false }
+    }
+    check(d.lines.elems.len > 2 and whole, "Japanese breaks between characters, no line starts with 」 or 。 or ends with 「"&);
+    draw(p, "one\ntwo\n\nfour"&, 300.0, d mut&);
+    check(d.lines.elems.len == 3 and d.height == 4.0 * face*.line_height, "a line for each line break, an empty one too"&);
+
+    // ---- words too long
+    address := "https://example.com/aVeryLongAddressWithoutAnyPlaceToBreakIt/0123456789abcdefghijklmnopqrstuvwxyz0123456789/index.html"&;
+    draw(p, address, 100.0, d mut&);
+    joined: List(u8) = .{ };
+    defer joined mut&.drop(a);
+    widest: f32 = 0.0;
+    for l: in d.lines.elems {
+        _ = joined mut&.extend(a, l*);
+        w := face.measure(l*);
+        if w > widest { widest = w }
+    }
+    check(joined.elems.eq(address) and widest <= 100.01, f"an address is cut to fit ({d.lines.elems.len} lines, the widest {widest})".allocate(a).ok orelse ""&);
+    p.begin([400, 300], none&[..]);
+    row := p.open(1, .{ .direction = .row, .width = .{ .fixed = 200.0 } });
+    p.paragraph("internationalization of words");
+    p.paragraph("and more words, short ones that can give it room");
+    p.close();
+    _ = p.end();
+    first := p.element(row)*.first;
+    long := face.measure("internationalization"&);
+    check(p.element(first)*.w >= long and p.element(first + 1)*.w < 100.0, "a word stays whole while the text beside it has room to give"&);
+
+    // ---- the lines that measuring each piece finds, over random texts
+    words := ["a"&, "to"&, "AV"&, "wrap"&, "Te"&, "well-"&, "(box)"&, "5,000.50"&, "$"&, "\"quote\""&, "長い"&, "。"&, "「文"&, "é"&, "😀"&, "internationally"&, "0123456789012345678901234567890"&, "/"&, "x,"&];
+    x := std.random.Xoshiro256.new(7);
+    r := x mut&.random();
+    want: List(*str) = .{ };
+    defer want mut&.drop(a);
+    text: String = .{ };
+    defer text mut&.drop(a);
+    different: u32 = 0;
+    for n: in 0..4000 {
+        text mut&.clear();
+        for _ in 0..r.below(usize, 24) + 1 {
+            _ = text mut&.append(a, words[r.below(usize, words.len)]);
+            k := r.below(usize, 12);
+            if k < 7 { _ = text mut&.append(a, " "&) } else if k == 7 { _ = text mut&.append(a, "  "&) } else if k == 8 { _ = text mut&.append(a, "\n"&) }
+        }
+        width := f32.from(r.below(usize, 300) + 8) + 0.37;
+        draw(p, text.text, width, d mut&);
+        total := plainly(a, proc(s: usize, e: usize) -> f32 { return face.measure(text.text[s..e]) }, text.text, d.width, want mut&);     // (a box is no narrower than a few letters)
+        ok := want.elems.len == d.lines.elems.len and d.height == f32.from(total) * face*.line_height;
+        if ok {
+            for l: in want.elems, g: in d.lines.elems {
+                if !l*.eq(g*) { ok = false }
+            }
+        }
+        if !ok {
+            different += 1;
+            if different < 4 {
+                println(f"       '{text.text}' at {width}:");
+                for l: in want.elems { println(f"         want '{l**}'") }
+                for l: in d.lines.elems { println(f"         got  '{l**}'") }
+            }
+        }
+    }
+    check(different == 0, "4,000 random texts break where measuring each piece breaks them"&);
+
+    // ---- the same of rich text: each stretch of a font by itself
+    bold := p*.fonts&.get(.bold);
+    different = 0;
+    bolds: List(bool) = .{ };           // each byte's
+    defer bolds mut&.drop(a);
+    for n: in 0..2000 {
+        text mut&.clear();
+        bolds mut&.clear();
+        p.begin([2000, 2000], none&[..]);
+        i := p.open(1, .{ .width = .{ .fixed = f32.from(r.below(usize, 300) + 60) + 0.37 }, .direction = .column }) + 1;
+        p.rich_open(.{ }, true);
+        for _ in 0..r.below(usize, 20) + 1 {
+            w := words[r.below(usize, words.len)];
+            gap := " "& if r.below(usize, 3) > 0 else "\n"& if r.below(usize, 6) == 0 else ""&;
+            b := r.below(usize, 3) == 0;
+            color := ui.rgb(u32.truncate(r.next()) & 0xffffff);
+            p.span(f"{w*}{gap*}", .{ .font = .bold if b else .regular, .color = color });
+            _ = text mut&.append(a, w);
+            _ = text mut&.append(a, gap);
+            _ = bolds mut&.append_n(a, b, w.len + gap.len);
+        }
+        _ = p.rich_close();
+        p.close();
+        list := p.end();
+        measure := proc(s: usize, e: usize) -> f32 {
+            sum: f32 = 0.0;
+            from := s;
+            while from < e {
+                to := from;
+                while to < e and bolds.elems[to]* == bolds.elems[from]* { to += 1 }
+                sum += (bold if bolds.elems[from]* else face).measure(text.text[from..to]);
+                from = to;
+            }
+            return sum;
+        };
+        _ = plainly(a, measure, text.text, p.element(i)*.w, want mut&);
+        // each command is in its line, where the measure of what is before it puts it
+        k: usize = 0;
+        at: usize = 0;          // the byte of its line it starts at
+        ok := true;
+        x0: f32 = 0.0;
+        for c: in list.cmds {
+            t := c*.text orelse continue;
+            if k >= want.elems.len {
+                ok = false;
+                break;
+            }
+            line := want.elems[k]*;
+            from := usize.from(line.ptr) - usize.from(text.text.ptr);
+            got := list.text[usize.from(t.start)..usize.from(t.start + t.len)];
+            if at == 0 { x0 = t.x }
+            one := unicode.grapheme_end(got, 0);
+            off := t.x - x0 - (measure(from, from + at + one) - measure(from + at, from + at + one));     // (kerning over a change of colour)
+            if at + got.len > line.len or !line[at..at + got.len].eq(got) or off > 0.02 or off < -0.02 {
+                ok = false;
+                break;
+            }
+            at += got.len;
+            if at == line.len {
+                at = 0;
+                k += 1;
+            }
+        }
+        if !ok or k != want.elems.len {
+            different += 1;
+            if different < 4 { println(f"       '{text.text}' at {p.element(i)*.w}, line {k}, byte {at}") }
+        }
+    }
+    check(different == 0, "2,000 random rich texts too, their stretches side by side"&);
+
+    // ---- marks and joined letters: every character is on a line, in order
+    hard := ["e\u{301}"&, "سلام"&, "שלום"&, "ไทย"&, "👩\u{200d}👧"&, "🇫🇷"&, "क्षि"&, "word"&];
+    lost: u32 = 0;
+    for _ in 0..1000 {
+        text mut&.clear();
+        for _ in 0..r.below(usize, 12) + 1 {
+            _ = text mut&.append(a, hard[r.below(usize, hard.len)]);
+            if r.below(usize, 3) > 0 { _ = text mut&.append(a, " "&) }
+        }
+        draw(p, text.text, f32.from(r.below(usize, 200) + 5), d mut&);
+        joined mut&.clear();
+        for l: in d.lines.elems { _ = joined mut&.extend(a, l*) }
+        k: usize = 0;
+        for b: in text.text {
+            if b* != ' ' { while k < joined.elems.len and joined.elems[k]* == ' ' { k += 1 } if k >= joined.elems.len or joined.elems[k]* != b* {
+                lost += 1;
+                break;
+            } k += 1 }
+        }
+    }
+    check(lost == 0, "nothing is lost of texts with marks, joined letters and emoji"&);
+
+    // ---- measured once, and right all the same
+    p.begin([800, 600], none&[..]);
+    for w: in [80.0, 200.0, 80.0, 140.0], i: in 0.. {
+        _ = p.open(10 + i, .{ .width = .{ .fixed = f32.from(w) }, .direction = .column });
+        p.paragraph("The same words in boxes of other widths");
+        p.close();
+    }
+    _ = p.end();
+    h := proc(i: u32) -> f32 {
+        return p.element(p.element(i)*.first)*.h;
+    };
+    check(h(1) == h(5) and h(1) > h(7) and h(7) > h(3), f"one text at three widths ({h(1)}, {h(7)}, {h(3)})".allocate(a).ok orelse ""&);
+    draw(p, "The same words in boxes of other widths"&, 140.0, d mut&);
+    before := d.height;
+    p*.fonts mut&.set_text_scale(2.0);
+    draw(p, "The same words in boxes of other widths"&, 140.0, d mut&);
+    check(d.height > before * 2.0, "a bigger text size measures it again"&);
+    p*.fonts mut&.set_text_scale(1.0);
+    draw(p, "The same words in boxes of other widths"&, 140.0, d mut&);
+    check(d.height == before, "and back"&);
+
+    // a counter for an hour: what is gone is forgotten
+    for i: in 0..100_000 {
+        p.begin([800, 600], none&[..]);
+        p.paragraph(f"Frame {i} of many, with a text that no other frame has");
+        p.label("and one that they all have");
+        _ = p.end();
+    }
+    t := p*.texts&;
+    kept := t*.bytes.capacity + t*.paragraphs.capacity * 100 + t*.places.capacity * 20 + t*.lines.capacity * 28;
+    check(kept < 1 << 20, f"100,000 frames of new text keep {kept / 1024} KB".allocate(a).ok orelse ""&);
+
+    if failed > 0 {
+        println(f"{failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

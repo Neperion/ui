@@ -1,0 +1,472 @@
+// Texts measured once. A paragraph is measured the first frame it is
+// there, and broken into lines the first time it has a width; the frames
+// after find what was found. It is known by its bytes and fonts, so the
+// same words keep their measure whoever shows them, and an edit measures
+// the paragraph it is in.
+//
+// Lines end where Unicode's rules let them (`std.unicode.line_breaks`),
+// and in a word alone too wide for the line, between two characters.
+std := import("std.nox");
+using std.prelude;
+unicode := std.unicode;
+fonts_mod := import("font.nox");
+types := import("types.nox");
+Fonts := fonts_mod.Fonts;
+Font := types.Font;
+
+export {
+    Texts,
+    Paragraph,
+    Look,
+    Line,
+    trimmed,
+}
+
+// One paragraph: a text up to a '\n' or its end. Lists of `Texts` hold the
+// parts, from each number here.
+Paragraph := struct {
+    key: u64,
+    frame: u64,             // the last frame that had it
+    font: u64,              // its first look's font (`Fonts.key`)
+    start: u32,             // its bytes
+    len: u32,
+    looks: u32,             // where its font or look changes
+    nlooks: u32,
+    places: u32,            // where a line may end
+    nplaces: u32,
+    lines: u32 = 0,         // its lines at `wrapped`
+    nlines: u32 = 0,
+    wrapped: f32 = -1.0,    // the width they were broken for (-1: none yet)
+    wrap: bool,             // false: one line, whatever the width
+    width: f32 = 0.0,       // on one line
+    least: f32 = 0.0,       // its widest word
+};
+
+// Where a rich text's look changes: from byte `at` of the paragraph on it
+// is in `font`.
+Look := struct {
+    at: u32,
+    font: Font,
+    key: u64 = 0,           // the font's (`Fonts.key`)
+    left: f32 = 0.0,        // the pen there, from the paragraph's start
+};
+
+// A place where a line may end: before the spaces from `end` to `at`,
+// where the next line starts.
+Place := struct {
+    end: u32,
+    at: u32,
+    right: f32,             // the pen at `end`
+    left: f32,              // the pen at `at`
+    must: bool,
+};
+
+// A line of a paragraph.
+Line := struct {
+    start: u32,             // its first byte in the paragraph
+    end: u32,               // and its end, without the spaces it was broken at
+    next: u32,              // where the next line starts
+    left: f32,              // the pen at its start, from the paragraph's
+    width: f32,
+    height: f32,
+    baseline: f32,          // below its top
+};
+
+Texts := struct {
+    paragraphs: List(Paragraph) = .{ },
+    bytes: List(u8) = .{ },
+    looks: List(Look) = .{ },
+    places: List(Place) = .{ },
+    lines: List(Line) = .{ },
+    // a hash table: a paragraph's number + 1 (0: empty), a power of two of them
+    table: List(u32) = .{ },
+    used: usize = 0,                            // bytes kept for the paragraphs of this frame
+    // scratch
+    cuts: List(fonts_mod.Cut) = .{ },
+};
+
+Texts.drop := proc(this: *mut Self, a: Allocator) {
+    this*.paragraphs mut&.drop(a);
+    this*.bytes mut&.drop(a);
+    this*.looks mut&.drop(a);
+    this*.places mut&.drop(a);
+    this*.lines mut&.drop(a);
+    this*.table mut&.drop(a);
+    this*.cuts mut&.drop(a);
+    this* = undefined;
+};
+
+oom := proc(r: Result(std.mem.AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+number := proc(n: usize) -> u32 { return u32.truncate(u64.from(n)) };
+
+// ---------------------------------------------------------------- finding
+
+// The number of a paragraph, measured now if it wasn't. `looks`: where its
+// look changes (none: all of it in `font`). The number is good until the
+// next `tidy`.
+Texts.paragraph := proc(this: *mut Self, a: Allocator, fonts: *Fonts, bytes: *[]u8, font: Font, looks: *[]Look, wrap: bool, frame: u64) -> usize {
+    first := fonts.key(font);
+    key := std.hash.bytes(bytes) ^ std.hash.mix(first + u64.from(wrap));
+    for l: in looks { key = std.hash.mix(key ^ fonts.key(l*.font) ^ u64.from(l*.at) << 24) }
+    if (this*.paragraphs.elems.len + 1) * 2 > this*.table.elems.len { this.bigger_table(a) }
+    last := this*.table.elems.len - 1;
+    slot := usize.truncate(key) & last;
+    while this*.table.elems[slot]* != 0 {
+        i := usize.from(this*.table.elems[slot]*) - 1;
+        p := this*.paragraphs.elems[i];
+        if p*.key == key and p*.font == first and p*.wrap == wrap and this.same(p, fonts, bytes, looks) {
+            if p*.frame != frame {
+                p*.frame = frame;
+                this*.used += size_of(p);
+            }
+            return i;
+        }
+        slot = (slot + 1) & last;
+    }
+    i := this*.paragraphs.elems.len;
+    p := Paragraph{
+        .key = key,
+        .frame = frame,
+        .font = first,
+        .wrap = wrap,
+        .start = number(this*.bytes.elems.len),
+        .len = number(bytes.len),
+        .looks = number(this*.looks.elems.len),
+        .nlooks = number(looks.len),
+        .places = number(this*.places.elems.len),
+        .nplaces = 0,
+    };
+    oom(this*.bytes mut&.extend(a, bytes));
+    for l: in looks { oom(this*.looks mut&.append(a, .{ .at = l*.at, .font = l*.font, .key = fonts.key(l*.font) })) }
+    this.measure(a, fonts, p mut&, font);
+    this*.used += size_of(p&);
+    oom(this*.paragraphs mut&.append(a, p));
+    this*.table.elems[slot]* = number(i + 1);
+    return i;
+};
+
+Texts.same := proc(this: *Self, p: *Paragraph, fonts: *Fonts, bytes: *[]u8, looks: *[]Look) -> bool {
+    if usize.from(p*.len) != bytes.len or usize.from(p*.nlooks) != looks.len or !this.bytes_of(p).eq(bytes) { return false }
+    for l: in looks, k: in this.looks_of(p) {
+        if l*.at != k*.at or fonts.key(l*.font) != k*.key { return false }
+    }
+    return true;
+};
+
+Texts.bytes_of := proc(this: *Self, p: *Paragraph) -> *mut []u8 {
+    return this*.bytes.elems[usize.from(p*.start)..usize.from(p*.start + p*.len)];
+};
+
+Texts.looks_of := proc(this: *Self, p: *Paragraph) -> *mut []Look {
+    return this*.looks.elems[usize.from(p*.looks)..usize.from(p*.looks + p*.nlooks)];
+};
+
+Texts.places_of := proc(this: *Self, p: *Paragraph) -> *mut []Place {
+    return this*.places.elems[usize.from(p*.places)..usize.from(p*.places + p*.nplaces)];
+};
+
+// About the memory a paragraph takes.
+size_of := proc(p: *Paragraph) -> usize {
+    return Paragraph.size + usize.from(p*.len) + usize.from(p*.nlooks) * Look.size + usize.from(p*.nplaces) * Place.size + usize.from(p*.nlines) * Line.size;
+};
+
+Texts.bigger_table := proc(this: *mut Self, a: Allocator) {
+    size: usize = 64;
+    while size < this*.paragraphs.elems.len * 4 { size *= 2 }
+    this*.table mut&.clear();
+    oom(this*.table mut&.append_n(a, 0, size));
+    for p: in this*.paragraphs.elems, i: in 0.. {
+        slot := usize.truncate(p*.key) & (size - 1);
+        while this*.table.elems[slot]* != 0 { slot = (slot + 1) & (size - 1) }
+        this*.table.elems[slot]* = number(i + 1);
+    }
+};
+
+// What may be kept of texts that are gone, however few are there.
+ROOM: usize = 1 << 18;
+
+// Before frame `frame`: forgets the texts that the last one didn't have,
+// once they take most of the memory (text scrolled out of view and back is
+// seldom measured again).
+Texts.tidy := proc(this: *mut Self, a: Allocator, frame: u64) {
+    kept := this*.bytes.elems.len + this*.paragraphs.elems.len * Paragraph.size + this*.looks.elems.len * Look.size + this*.places.elems.len * Place.size + this*.lines.elems.len * Line.size;
+    used := this*.used;
+    this*.used = 0;
+    if kept < ROOM or kept < used * 4 { return }
+    new := Self{ .cuts = this*.cuts };
+    for p: in this*.paragraphs.elems {
+        if p*.frame + 1 < frame { continue }
+        q := p*;
+        q.start = number(new.bytes.elems.len);
+        q.looks = number(new.looks.elems.len);
+        q.places = number(new.places.elems.len);
+        q.lines = number(new.lines.elems.len);
+        oom(new.bytes mut&.extend(a, this.bytes_of(p)));
+        oom(new.looks mut&.extend(a, this.looks_of(p)));
+        oom(new.places mut&.extend(a, this.places_of(p)));
+        oom(new.lines mut&.extend(a, this.lines_of(p)));
+        oom(new.paragraphs mut&.append(a, q));
+    }
+    this*.cuts = .{ };
+    this.drop(a);
+    this* = new;
+    this.bigger_table(a);
+};
+
+// ---------------------------------------------------------------- measuring
+
+// How long the space, tab or line break is that `bytes` end with (0: they
+// end with something else). Lines hide the ones they end with.
+trailing_space := proc(bytes: *[]u8) -> usize {
+    n := bytes.len;
+    if n == 0 { return 0 }
+    b := bytes[n - 1]*;
+    if b == ' ' or b >= '\t' and b <= '\r' { return 1 }
+    if b < 0x80 or n < 2 { return 0 }
+    if b == 0x85 and bytes[n - 2]* == 0xc2 { return 2 }                 // U+0085, a line break
+    if n < 3 { return 0 }
+    x := bytes[n - 3]*;
+    y := bytes[n - 2]*;
+    if x == 0xe2 and y == 0x80 and (b <= 0x8a and b != 0x87 or b == 0xa8 or b == 0xa9) { return 3 }     // U+2000 to U+200A, U+2028, U+2029
+    if x == 0xe3 and y == 0x80 and b == 0x80 { return 3 }               // U+3000, as wide as an ideograph
+    return 0;
+};
+
+// Where `bytes` end without the spaces at their end.
+trimmed := proc(bytes: *[]u8) -> usize {
+    n := bytes.len;
+    while true {
+        k := trailing_space(bytes[0..n]);
+        if k == 0 { return n }
+        n -= k;
+    }
+};
+
+// Finds where lines may end, and the pen there and where looks change.
+Texts.measure := proc(this: *mut Self, a: Allocator, fonts: *Fonts, p: *mut Paragraph, font: Font) {
+    bytes := this.bytes_of(p);
+    from: usize = 0;
+    if p*.wrap {
+        with it := unicode.line_breaks(bytes) while it mut&.next()? => b: {
+            // (a line of spaces alone is no line)
+            end := from + trimmed(bytes[from..b.at]);
+            if end == 0 and b.at < bytes.len { continue }
+            oom(this*.places mut&.append(a, .{ .end = number(end), .at = number(b.at), .right = 0.0, .left = 0.0, .must = b.must }));
+            from = b.at;
+        }
+    }
+    if this*.places.elems.len == usize.from(p*.places) {
+        oom(this*.places mut&.append(a, .{ .end = p*.len, .at = p*.len, .right = 0.0, .left = 0.0, .must = true }));
+    }
+    p*.nplaces = number(this*.places.elems.len) - p*.places;
+    places := this.places_of(p);
+    looks := this.looks_of(p);
+    // the bytes to know the pen at, in their order
+    cuts := this*.cuts mut&;
+    cuts.clear();
+    k: usize = 0;
+    for b: in places {
+        for at: in [b*.end, b*.at] {
+            while k < looks.len and looks[k]*.at < at {
+                oom(cuts.append(a, .{ .at = looks[k]*.at }));
+                k += 1;
+            }
+            if cuts*.elems.len == 0 or cuts*.elems[cuts*.elems.len - 1]*.at != at { oom(cuts.append(a, .{ .at = at })) }
+        }
+    }
+    _ = this.pens(fonts, p, font, 0, p*.len, cuts*.elems);
+    k = 0;
+    for b: in places {
+        while cuts*.elems[k]*.at < b*.end { k += 1 }
+        b*.right = cuts*.elems[k]*.right;
+        while cuts*.elems[k]*.at < b*.at { k += 1 }
+        b*.left = cuts*.elems[k]*.left;
+    }
+    k = 0;
+    for l: in looks {
+        while cuts*.elems[k]*.at < l*.at { k += 1 }
+        l*.left = cuts*.elems[k]*.left;
+    }
+    p*.width = places[places.len - 1]*.right;
+    left: f32 = 0.0;
+    for b: in places {
+        if b*.right - left > p*.least { p*.least = b*.right - left }
+        left = b*.left;
+    }
+};
+
+// The pen at the places `cuts` of the bytes from `start` to `end`, and how
+// wide they are: each stretch of one font by itself, as it is drawn.
+Texts.pens := proc(this: *Self, fonts: *Fonts, p: *Paragraph, font: Font, start: u32, end: u32, cuts: *mut []fonts_mod.Cut) -> f32 {
+    bytes := this.bytes_of(p);
+    looks := this.looks_of(p);
+    f := font;
+    key := p*.font;
+    k: usize = 0;               // the next look
+    while k < looks.len and looks[k]*.at <= start {
+        f = looks[k]*.font;
+        key = looks[k]*.key;
+        k += 1;
+    }
+    x: f32 = 0.0;
+    done: usize = 0;
+    i := start;
+    while i < end {
+        while k < looks.len and looks[k]*.key == key { k += 1 }
+        to := looks[k]*.at if k < looks.len and looks[k]*.at < end else end;
+        upto := done;
+        while upto < cuts.len and cuts[upto]*.at <= to { upto += 1 }
+        w := fonts.get(f).pens(bytes[usize.from(i)..usize.from(to)], i, cuts[done..upto]);
+        for c: in cuts[done..upto] {
+            c*.left += x;
+            c*.right += x;
+        }
+        x += w;
+        done = upto;
+        i = to;
+        if to < end {
+            f = looks[k]*.font;
+            key = looks[k]*.key;
+        }
+    }
+    return x;
+};
+
+// The pen at byte `at` of the paragraph, where its look changes.
+Texts.pen_at := proc(this: *Self, p: *Paragraph, at: u32) -> f32 {
+    looks := this.looks_of(p);
+    lo: usize = 0;
+    hi := looks.len;
+    while lo < hi {
+        mid := (lo + hi) / 2;
+        if looks[mid]*.at < at { lo = mid + 1 } else { hi = mid }
+    }
+    return looks[lo]*.left if lo < looks.len else p*.width;
+};
+
+// ---------------------------------------------------------------- lines
+
+// Lines a hair too wide fit: a box as wide as its text can come out a
+// rounding narrower.
+SLACK: f32 = 0.01;
+
+Texts.lines_of := proc(this: *Self, p: *Paragraph) -> *mut []Line {
+    return this*.lines.elems[usize.from(p*.lines)..usize.from(p*.lines + p*.nlines)];
+};
+
+// Paragraph `i`'s lines, no wider than `width` (good until the next call).
+Texts.wrapped := proc(this: *mut Self, a: Allocator, fonts: *Fonts, i: usize, font: Font, width: f32) -> *[]Line {
+    p := this*.paragraphs.elems[i];
+    if p*.nlines > 0 and (p*.wrapped == width or !p*.wrap) { return this.lines_of(p) }
+    this*.used -= size_of(p);
+    p*.wrapped = width;
+    p*.lines = number(this*.lines.elems.len);
+    p*.nlines = 0;
+    places := this.places_of(p);
+    start: u32 = 0;                 // the line's first byte,
+    left: f32 = 0.0;                //   and the pen there
+    fits: ?usize = null;            // the last place that fits
+    k: usize = 0;
+    while k < places.len {
+        b := places[k];
+        if !p*.wrap or b*.right - left <= width + SLACK {
+            fits = k;
+            if b*.must {
+                this.line(a, fonts, p, font, .{ .start = start, .end = b*.end, .next = b*.at, .left = left, .width = b*.right - left, .height = 0.0, .baseline = 0.0 });
+                start = b*.at;
+                left = b*.left;
+                fits = null;
+            }
+            k += 1;
+        } else if fits? => last: {
+            c := places[last];
+            this.line(a, fonts, p, font, .{ .start = start, .end = c*.end, .next = c*.at, .left = left, .width = c*.right - left, .height = 0.0, .baseline = 0.0 });
+            start = c*.at;
+            left = c*.left;
+            fits = null;
+        } else {
+            // a word alone is too wide
+            c := this.cut_word(a, fonts, p, font, start, b*.end, width);
+            if c.at >= b*.end {
+                this.line(a, fonts, p, font, .{ .start = start, .end = b*.end, .next = b*.at, .left = left, .width = b*.right - left, .height = 0.0, .baseline = 0.0 });
+                start = b*.at;
+                left = b*.left;
+                k += 1;
+            } else {
+                this.line(a, fonts, p, font, .{ .start = start, .end = c.end, .next = c.at, .left = left, .width = c.right, .height = 0.0, .baseline = 0.0 });
+                start = c.at;
+                left += c.left;
+            }
+        }
+    }
+    this*.used += size_of(p);
+    return this.lines_of(p);
+};
+
+// One more line: as high as its highest font, their baselines lined up.
+Texts.line := proc(this: *mut Self, a: Allocator, fonts: *Fonts, p: *mut Paragraph, font: Font, l: Line) {
+    line := l;
+    above: f32 = 0.0;
+    below: f32 = 0.0;
+    f := font;
+    looks := this.looks_of(p);
+    k: usize = 0;
+    while k < looks.len and looks[k]*.at <= l.start {
+        f = looks[k]*.font;
+        k += 1;
+    }
+    while true {
+        face := fonts.get(f);
+        up := baseline_in(face);
+        if up > above { above = up }
+        if face*.line_height - up > below { below = face*.line_height - up }
+        if k >= looks.len or looks[k]*.at >= l.end { break }
+        f = looks[k]*.font;
+        k += 1;
+    }
+    line.height = above + below;
+    line.baseline = above;
+    oom(this*.lines mut&.append(a, line));
+    p*.nlines += 1;
+};
+
+// Where a face's baseline is below the top of its line.
+baseline_in := proc(f: *fonts_mod.Face) -> f32 {
+    return (f*.line_height - (f*.ascent + f*.descent)) / 2.0 + f*.ascent;
+};
+
+// The place to cut what is between bytes `start` and `end`, where no line
+// may end: after the most characters that fit in `width`, one at least.
+// (The pens are from `start`.)
+Texts.cut_word := proc(this: *mut Self, a: Allocator, fonts: *Fonts, p: *Paragraph, font: Font, start: u32, end: u32, width: f32) -> Place {
+    bytes := this.bytes_of(p)[0..usize.from(end)];
+    // about twice as many characters as fit, more when they are thin
+    count := usize.from(4.0 * width / fonts.get(font)*.px) + 8;
+    while true {
+        this*.cuts mut&.clear();
+        at := usize.from(start);
+        while this*.cuts.elems.len < count and at < bytes.len {
+            at = unicode.grapheme_end(bytes, at);
+            oom(this*.cuts mut&.append(a, .{ .at = number(at) }));
+        }
+        w := this.pens(fonts, p, font, start, number(at), this*.cuts.elems);
+        if at < bytes.len and w <= width + SLACK {
+            count *= 4;
+            continue;
+        }
+        cuts := this*.cuts.elems;
+        k: usize = 0;
+        while k + 1 < cuts.len and cuts[k + 1]*.right <= width + SLACK { k += 1 }
+        // (no spaces at the line's end, or at the start of the next)
+        space := proc(i: usize) -> bool {
+            return trailing_space(bytes[0..usize.from(cuts[i]*.at)]) > 0;
+        };
+        last := k;
+        while last > 0 and space(last) { last -= 1 }
+        while k + 1 < cuts.len and space(k + 1) { k += 1 }
+        return .{ .end = cuts[last]*.at, .at = cuts[k]*.at, .right = cuts[last]*.right, .left = cuts[k]*.left, .must = false };
+    }
+};

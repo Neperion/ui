@@ -82,7 +82,7 @@ jobs:
           run() { echo "== $*"; "$@" || failed="$failed
           $*"; }
           # (none of these opens a window)
-          for t in layout input order ids tools edit controls look reach fonts rich access desk driver batch gallery draw render; do
+          for t in layout input order ids wrap tools edit controls look reach fonts rich access desk driver batch gallery draw render; do
             run nox run tests/${t}_test.nox
           done
           run nox test -O safe tests/sessions_test.nox

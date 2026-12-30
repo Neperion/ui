@@ -218,12 +218,12 @@ main := proc() -> i32 {
     r.idle();
     narrow := r*.u&.rect_of_text(TEXT)? orelse panic("no paragraph");
     r.check(narrow.h > tall, f"narrower, taller: {narrow.h} > {tall}");
-    // the least it can be: its widest word
+    // narrower than a word: words are cut, no less than four letters or so
     r*.st.width = 10.0;
     r.idle();
     r.idle();
     least := r*.u&.rect_of_text(TEXT)? orelse panic("no paragraph");
-    r.check(least.w >= big.measure("some"&) - 0.01, f"no narrower than its widest word ({least.w})");
+    r.check(least.w < big.measure("some"&) and near(least.w, 4.0 * regular*.px), f"narrower than a word, words are cut ({least.w})");
     r*.st.width = 380.0;
     r.idle();
     r.idle();

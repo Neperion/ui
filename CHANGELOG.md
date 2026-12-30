@@ -10,6 +10,10 @@ which may break code. What does is marked **breaking** here.
   between two frames are two clicks.
 - **Widgets with the same name each get their own id** (breaking for a
   widget of your own that relied on two calls giving the same one).
+- **Texts are measured once**, not each frame: a hundred wrapped paragraphs
+  took 112 ms a frame to lay out and take 0.01.
+- Lines end where Unicode allows it (UAX #14): after a hyphen, between
+  Japanese or Chinese characters, not before a comma.
 - A dock layout read from a file that isn't one is refused
   (`Dock.read`): some crashed when they were shown.
 - A button in a floating pane can make the `Dock` anew.

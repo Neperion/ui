@@ -14,6 +14,8 @@ theme_mod := import("theme.nox");
 access := import("access.nox");
 Names := import("names.nox").Names;
 media := import("media");
+texts_mod := import("texts.nox");
+Texts := texts_mod.Texts;
 media_lib := import("media");
 
 Color := types.Color;
@@ -56,7 +58,7 @@ export {
     FILES_KIND,
     DRAG_START,
     NO_MODS,
-    break_lines,
+    break_text,
     hash_bytes,
     hash_u64,
 }
@@ -75,7 +77,13 @@ TextRun := struct {
     nmarks: u32 = 0,            // `nmarks` of them (`Ui.color_text`)
     styles: u32 = 0,            // rich text (`Ui.rich_open`): its looks, the frame's
     nstyles: u32 = 0,           //   `styles` from `styles`, `nstyles` of them (0: plain)
+    measured: u32 = 0,          // its paragraphs, once the layout measured it: the frame's
+    nmeasured: u32 = 0,         //   `measured` from `measured`, `nmeasured` of them
 };
+
+// A paragraph of an element's text: its number in `Ui.texts`, and the byte
+// of the text it starts at.
+Measured := struct { paragraph: usize, at: u32, font: Font };
 
 // Where an element's text changes colour: from byte `at` of it on, `color`.
 TextMark := struct { at: u32, color: Color };
@@ -178,7 +186,8 @@ Element := struct {
     drop_kind: u64 = 0,         // takes drops of this kind (`Ui.drop_target`; 0: none)
     own_window: u8 = 0,         // a floating box drawn in a window of its own (`Ui.popup_windows`): 1 a pop-up, 2 a tooltip
     // the layout's results
-    min_w: f32 = 0.0,
+    min_w: f32 = 0.0,           // the least, its words whole
+    cut_w: f32 = 0.0,           // and when that is too much: with its words cut
     min_h: f32 = 0.0,
     w: f32 = 0.0,
     h: f32 = 0.0,
@@ -202,6 +211,7 @@ Memory := struct {
     cursor: usize = 0,          // a text field's cursor (a byte offset)
     anchor: usize = 0,          // where its selection starts (the cursor: none)
     goal: f32 = -1.0,           // a text area's caret: how far across Up and Down keep it (-1: where it is)
+    late: bool = false,         //   at a place where a line ends and the next starts: at the end
     text_scroll: f32 = 0.0,     // a text field's text, shifted left
     had_focus: bool = false,    // it had the keyboard last frame
     open: bool = false,         // a tree node's
@@ -499,6 +509,9 @@ Ui := struct {
     arrows_kept: [2]bool = [false, false],  // the widget with the focus uses the arrows: across, up and down
     salt: u64 = 0,                      // mixed into ids (`Ui.scope`)
     names: Names = .{ },                // how many widgets have each name
+    texts: Texts = .{ },                // the texts of the last frames, measured
+    measured: List(Measured) = .{ },    // this frame's, by element (`TextRun.measured`)
+    looks: List(texts_mod.Look) = .{ }, // (scratch)
     // in debug builds
     opened: Names = .{ },               // how many elements have each id
     focus_first: u64 = 0,               // the widget with the keyboard: the id of the first of its name,
@@ -800,6 +813,9 @@ Ui.drop := proc(this: *mut Self) {
     this*.queue mut&.drop(a);
     this*.input.typed mut&.drop(a);
     this*.names mut&.drop(a);
+    this*.texts mut&.drop(a);
+    this*.measured mut&.drop(a);
+    this*.looks mut&.drop(a);
     this*.opened mut&.drop(a);
     this*.focus_name mut&.drop(a);
     this*.told mut&.drop(a);
@@ -963,6 +979,8 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.elements mut&.clear();
     this*.stack mut&.clear();
     this*.text mut&.clear();
+    this*.texts mut&.tidy(this*.a, this*.frame);
+    this*.measured mut&.clear();
     this*.marks mut&.clear();
     this*.styles mut&.clear();
     this*.making = .{ };
@@ -2041,85 +2059,100 @@ Ui.rect_of_text := proc(this: *Self, text: *str) -> ?Rect {
 
 // ---------------------------------------------------------------- layout
 
-line_height := proc(this: *Ui, f: Font) -> f32 {
-    return this*.fonts&.get(f)*.line_height;
-};
-
-// The widest word of a text (what it can't be narrower than when wrapped).
-widest_word := proc(this: *Ui, run: TextRun) -> f32 {
-    text := this.text_of(run);
-    widest: f32 = 0.0;
+// Finds (or measures) the paragraphs of an element's text: how wide it is
+// on one line, its widest word, and the least it fits in with words cut. A
+// text that doesn't wrap is one line, a rich one a line for each paragraph.
+measure_text := proc(this: *mut Ui, run: *mut TextRun) -> (f32, f32, f32) {
+    text := this.text_of(run*);
+    run*.measured = u32.from(this*.measured.elems.len);
+    width: f32 = 0.0;
+    least: f32 = 0.0;
+    lines := run*.wrap or run*.nstyles > 0;
     start: usize = 0;
-    for i: in 0..=text.len {
-        if i == text.len or text[i]* == ' ' or text[i]* == '\n' {
-            w := run_width(this, run, start, i);
-            if w > widest { widest = w }
-            start = i + 1;
+    mark: usize = 0;            // the next look: of a rich text, or a colour
+    marks: usize = usize.from(run*.nstyles if run*.nstyles > 0 else run*.nmarks);
+    font := run*.font;
+    while true {
+        end := text.len;
+        if lines {
+            if text[start..].index_of_scalar('\n')? => n: { end = start + n }
         }
+        // the looks in it, from its start
+        this*.looks mut&.clear();
+        first := font;
+        while mark < marks {
+            (at:, f:) = look_of(this, run*, mark);
+            if usize.from(at) >= end and at > 0 { break }
+            font = f;
+            if usize.from(at) <= start { first = f } else { oom(this*.looks mut&.append(this*.a, .{ .at = at - u32.from(start), .font = f })) }
+            mark += 1;
+        }
+        i := this*.texts mut&.paragraph(this*.a, this*.fonts&, text[start..end], first, this*.looks.elems, run*.wrap, this*.frame);
+        oom(this*.measured mut&.append(this*.a, .{ .paragraph = i, .at = u32.from(start), .font = first }));
+        p := this*.texts.paragraphs.elems[i];
+        if p*.width > width { width = p*.width }
+        if p*.least > least { least = p*.least }
+        if end >= text.len { break }
+        start = end + 1;
     }
-    return widest;
+    run*.nmeasured = u32.from(this*.measured.elems.len) - run*.measured;
+    if !run*.wrap { return (width, width, width) }
+    px := this*.fonts&.get(run*.font)*.px;
+    return (width, smaller(least, LONGEST_WORD * px), smaller(least, CUT_WORD * px));
 };
 
-// How wide a text is unwrapped: a rich text's widest line.
-content_width := proc(this: *Ui, run: TextRun) -> f32 {
-    text := this.text_of(run);
-    if run.nstyles == 0 { return this*.fonts&.get(run.font).measure(text) }
-    widest: f32 = 0.0;
+// Where a text's look number `i` starts, and its font.
+look_of := proc(this: *Ui, run: TextRun, i: usize) -> (u32, Font) {
+    if run.nstyles == 0 { return (this*.marks.elems[usize.from(run.marks) + i]*.at, run.font) }
+    m := this*.styles.elems[usize.from(run.styles) + i];
+    return (m*.at, m*.style.font? orelse run.font);
+};
+
+// Words stay whole while the boxes have room for them, and are cut before
+// a text is drawn past its box. In font sizes: what is longer than a word
+// can be (an address) and may be cut before other boxes give room, and the
+// least that is left of a word.
+LONGEST_WORD: f32 = 20.0;
+CUT_WORD: f32 = 4.0;
+
+smaller := proc(a: f32, b: f32) -> f32 { return a if a < b else b };
+
+// Paragraph `m`'s lines at `width`.
+lines_at := proc(this: *mut Ui, m: Measured, width: f32) -> *[]texts_mod.Line {
+    return this*.texts mut&.wrapped(this*.a, this*.fonts&, m.paragraph, m.font, width);
+};
+
+// The lines of `text` in one font, broken to fit `width`: calls `line` for
+// each, with its first byte, its end and where the next one starts.
+break_text := proc(this: *mut Ui, text: *[]u8, font: Font, width: f32, line: proc(usize, usize, usize)) {
+    none: [0]texts_mod.Look = undefined;
     start: usize = 0;
-    for i: in 0..=text.len {
-        if i == text.len or text[i]* == '\n' {
-            w := run_width(this, run, start, i);
-            if w > widest { widest = w }
-            start = i + 1;
+    while true {
+        end := text.len;
+        if text[start..].index_of_scalar('\n')? => n: { end = start + n }
+        i := this*.texts mut&.paragraph(this*.a, this*.fonts&, text[start..end], font, none&[..], true, this*.frame);
+        for l: in this*.texts mut&.wrapped(this*.a, this*.fonts&, i, font, width) {
+            line(start + usize.from(l*.start), start + usize.from(l*.end), start + usize.from(l*.next));
         }
-    }
-    return widest;
-};
-
-// Lines of `text` broken to fit `width`: calls `line(start, end)` for each.
-// Breaks at spaces and at '\n'; a word wider than the width is a line of
-// its own.
-break_lines := proc(font: *fonts_mod.Face, text: *[]u8, width: f32, line: proc(usize, usize)) {
-    break_by(text, width, proc(s: usize, e: usize) -> f32 { return font.measure(text[s..e]) }, line);
-};
-
-// As `break_lines`, measuring with `measure(start, end)`.
-break_by := proc(text: *[]u8, width: f32, measure: proc(usize, usize) -> f32, line: proc(usize, usize)) {
-    start: usize = 0;
-    while start <= text.len {
-        // the longest piece from start that fits, ending before a space
-        end := start;
-        fit := start;
-        found := false;
-        i := start;
-        while i <= text.len {
-            if i == text.len or text[i]* == ' ' or text[i]* == '\n' {
-                if !found or measure(start, i) <= width {
-                    fit = i;
-                    found = true;
-                } else {
-                    break;
-                }
-                if i == text.len or text[i]* == '\n' { break }
-            }
-            i += 1;
-        }
-        end = fit;
-        line(start, end);
         if end >= text.len { break }
         start = end + 1;
     }
 };
 
-count_lines := proc(this: *Ui, run: TextRun, width: f32) -> u32 {
-    n: u32 = 0;
-    break_lines(this*.fonts&.get(run.font), this.text_of(run), width, proc(s: usize, e: usize) { n += 1 });
-    return n;
+measured_of := proc(this: *Ui, run: TextRun) -> *[]Measured {
+    return this*.measured.elems[usize.from(run.measured)..usize.from(run.measured + run.nmeasured)];
+};
+
+// How tall an element's text is at `width`.
+text_height := proc(this: *mut Ui, run: TextRun, width: f32) -> f32 {
+    total: f32 = 0.0;
+    for m: in measured_of(this, run) {
+        for l: in lines_at(this, m*, width) { total += l*.height }
+    }
+    return total;
 };
 
 // ---------------------------------------------------------------- rich text
-
-UNBOUNDED: f32 = 1.0e30;
 
 styles_of := proc(this: *Ui, run: TextRun) -> *[]StyleMark {
     return this*.styles.elems[usize.from(run.styles)..usize.from(run.styles + run.nstyles)];
@@ -2154,65 +2187,6 @@ font_stretch := proc(this: *Ui, run: TextRun, marks: *[]StyleMark, at: usize, e:
     return (f, e);
 };
 
-// How wide bytes `s` to `e` of an element's text are (a rich text's in
-// each stretch's font).
-run_width := proc(this: *Ui, run: TextRun, s: usize, e: usize) -> f32 {
-    text := this.text_of(run);
-    if run.nstyles == 0 { return this*.fonts&.get(run.font).measure(text[s..e]) }
-    marks := styles_of(this, run);
-    total: f32 = 0.0;
-    a := s;
-    while a < e {
-        (f:, b:) = font_stretch(this, run, marks, a, e);
-        total += this*.fonts&.get(f).measure(text[a..b]);
-        a = b;
-    }
-    return total;
-};
-
-// Where a face's baseline is below the top of its line.
-baseline_in := proc(f: *fonts_mod.Face) -> f32 {
-    return (f*.line_height - (f*.ascent + f*.descent)) / 2.0 + f*.ascent;
-};
-
-// The height of a line of bytes `s` to `e`, and where its baseline is
-// below its top: the tallest of its fonts', baselines lined up.
-line_box := proc(this: *Ui, run: TextRun, s: usize, e: usize) -> (f32, f32) {
-    if run.nstyles == 0 {
-        f := this*.fonts&.get(run.font);
-        return (f*.line_height, baseline_in(f));
-    }
-    marks := styles_of(this, run);
-    above: f32 = 0.0;
-    below: f32 = 0.0;
-    a := s;
-    while true {
-        (f:, b:) = font_stretch(this, run, marks, a, e);
-        face := this*.fonts&.get(f);
-        up := baseline_in(face);
-        if up > above { above = up }
-        if face*.line_height - up > below { below = face*.line_height - up }
-        a = b;
-        if a >= e { break }
-    }
-    return (above + below, above);
-};
-
-// How tall an element's text is at `width` (its lines').
-text_height := proc(this: *Ui, run: TextRun, width: f32) -> f32 {
-    if run.nstyles == 0 {
-        lines: u32 = 1;
-        if run.wrap { lines = count_lines(this, run, width) }
-        return line_height(this, run.font) * f32.from(lines);
-    }
-    total: f32 = 0.0;
-    break_by(this.text_of(run), width if run.wrap else UNBOUNDED, proc(s: usize, e: usize) -> f32 { return run_width(this, run, s, e) }, proc(s: usize, e: usize) {
-        (h:, _) = line_box(this, run, s, e);
-        total += h;
-    });
-    return total;
-};
-
 sum_or_max := proc(main: bool, total: f32, v: f32) -> f32 {
     if main { return total + v }
     return v if v > total else total;
@@ -2235,17 +2209,15 @@ Ui.layout := proc(this: *mut Self) {
         b := e*.box;
         content: f32 = 0.0;
         least: f32 = 0.0;
+        cut: f32 = 0.0;
         if e*.has_text {
-            content = content_width(this, e*.text);
-            least = widest_word(this, e*.text) if e*.text.wrap else content;
+            (content, least, cut) = measure_text(this, e*.text mut&);
         }
         row := b.direction == .row;
         flow := e*.children - e*.floats;
         gaps := b.gap * f32.from(flow - 1) if row and flow > 1 else 0.0;
         if b.direction == .grid {
-            (gw:, gl:) = grid_widths(this, e);
-            content = gw;
-            least = gl;
+            (content, least, cut) = grid_widths(this, e);
             gaps = 0.0;
         } else {
             with c := e*.first while c != NONE {
@@ -2254,6 +2226,7 @@ Ui.layout := proc(this: *mut Self) {
                     content = sum_or_max(row, content, ch*.w);
                     // a wrapping row is as narrow as its widest child
                     least = sum_or_max(row and !b.wrap, least, ch*.min_w);
+                    cut = sum_or_max(row and !b.wrap, cut, ch*.cut_w);
                 }
                 c = ch*.next;
             }
@@ -2261,23 +2234,26 @@ Ui.layout := proc(this: *mut Self) {
         pad := b.padding.left + b.padding.right;
         content += gaps + pad;
         least += (0.0 if b.wrap else gaps) + pad;
-        if b.clip or b.scroll or b.scroll_x { least = pad }
+        cut += (0.0 if b.wrap else gaps) + pad;
+        if b.clip or b.scroll or b.scroll_x {
+            least = pad;
+            cut = pad;
+        }
         switch b.width {
             .fixed => px: do {
                 e*.w = px;
                 e*.min_w = px;
+                e*.cut_w = px;
             }
-            .fit do {
+            .fit, .grow do {
                 e*.w = clampf(content, b.min_width, b.max_width);
                 e*.min_w = clampf(least, b.min_width, b.max_width);
-            }
-            .grow do {
-                e*.w = clampf(content, b.min_width, b.max_width);
-                e*.min_w = clampf(least, b.min_width, b.max_width);
+                e*.cut_w = clampf(cut, b.min_width, b.max_width);
             }
             .percent do {
                 e*.w = 0.0;
                 e*.min_w = b.min_width;
+                e*.cut_w = b.min_width;
             }
         }
     }
@@ -2382,6 +2358,12 @@ flow_from := proc(es: *mut []Element, c: u32) -> u32 {
     return at;
 };
 
+// The least a child can be along one axis: with `cut`, its words cut.
+least_of := proc(e: *Element, horizontal: bool, cut: bool) -> f32 {
+    if !horizontal { return e*.min_h }
+    return e*.cut_w if cut else e*.min_w;
+};
+
 // Sizes the children of `e` along one axis (x when `horizontal`): along the
 // direction of `e`, they share its inner size; across, they take all of it
 // when they grow, and no more than it.
@@ -2414,7 +2396,7 @@ fit_children := proc(this: *mut Ui, e: *mut Element, horizontal: bool) {
         with c := flow_from(es, e*.first) while c != NONE {
             ch := es[usize.from(c)];
             size := ch*.box.width if horizontal else ch*.box.height;
-            least := ch*.min_w if horizontal else ch*.min_h;
+            least := ch*.cut_w if horizontal else ch*.min_h;
             most := ch*.box.max_width if horizontal else ch*.box.max_height;
             v := ch*.w if horizontal else ch*.h;
             if size == .grow and !(!horizontal and ch*.box.aspect > 0.0) { v = clampf(inner, least, most) }
@@ -2482,46 +2464,49 @@ fit_children := proc(this: *mut Ui, e: *mut Element, horizontal: bool) {
     } else if left < 0.0 and !scrolls {
         // too little room: the widest children shrink first, toward their
         // minimum, so they end the same size where their minimums allow
-        rounds: u32 = 0;
-        while left < -0.01 and rounds < 64 {
-            rounds += 1;
-            largest: f32 = -1.0;
-            second: f32 = -1.0;
-            count: u32 = 0;
-            with c := flow_from(es, e*.first) while c != NONE {
-                ch := es[usize.from(c)];
-                size := ch*.box.width if horizontal else ch*.box.height;
-                v := ch*.w if horizontal else ch*.h;
-                least := ch*.min_w if horizontal else ch*.min_h;
-                if size != .fixed and v > least + 0.001 {
-                    if v > largest + 0.001 {
-                        second = largest;
-                        largest = v;
-                        count = 1;
-                    } else if v >= largest - 0.001 {
-                        count += 1;
-                    } else if v > second {
-                        second = v;
+        shrink := proc(cut: bool) {
+            rounds: u32 = 0;
+            while left < -0.01 and rounds < 64 {
+                rounds += 1;
+                largest: f32 = -1.0;
+                second: f32 = -1.0;
+                count: u32 = 0;
+                with c := flow_from(es, e*.first) while c != NONE {
+                    ch := es[usize.from(c)];
+                    size := ch*.box.width if horizontal else ch*.box.height;
+                    v := ch*.w if horizontal else ch*.h;
+                    if size != .fixed and v > least_of(ch, horizontal, cut) + 0.001 {
+                        if v > largest + 0.001 {
+                            second = largest;
+                            largest = v;
+                            count = 1;
+                        } else if v >= largest - 0.001 {
+                            count += 1;
+                        } else if v > second {
+                            second = v;
+                        }
                     }
+                    c = flow_from(es, ch*.next);
                 }
-                c = flow_from(es, ch*.next);
-            }
-            if count == 0 { break }
-            step := -left / f32.from(count);
-            if second >= 0.0 and largest - second < step { step = largest - second }
-            with c := flow_from(es, e*.first) while c != NONE {
-                ch := es[usize.from(c)];
-                size := ch*.box.width if horizontal else ch*.box.height;
-                v := ch*.w if horizontal else ch*.h;
-                least := ch*.min_w if horizontal else ch*.min_h;
-                if size != .fixed and v > least + 0.001 and v >= largest - 0.001 {
-                    shrunk := v - step if v - step > least else least;
-                    left += v - shrunk;
-                    if horizontal { ch*.w = shrunk } else { ch*.h = shrunk }
+                if count == 0 { break }
+                step := -left / f32.from(count);
+                if second >= 0.0 and largest - second < step { step = largest - second }
+                with c := flow_from(es, e*.first) while c != NONE {
+                    ch := es[usize.from(c)];
+                    size := ch*.box.width if horizontal else ch*.box.height;
+                    v := ch*.w if horizontal else ch*.h;
+                    least := least_of(ch, horizontal, cut);
+                    if size != .fixed and v > least + 0.001 and v >= largest - 0.001 {
+                        shrunk := v - step if v - step > least else least;
+                        left += v - shrunk;
+                        if horizontal { ch*.w = shrunk } else { ch*.h = shrunk }
+                    }
+                    c = flow_from(es, ch*.next);
                 }
-                c = flow_from(es, ch*.next);
             }
-        }
+        };
+        shrink(false);
+        if horizontal and left < -0.01 { shrink(true) }
     }
 };
 
@@ -2894,7 +2879,7 @@ grid_columns := proc(e: *Element) -> usize {
 // The width a grid's content needs and the least it can take: its
 // columns, each as wide as its widest cell. Keeps room for its column
 // widths and row heights in Ui.grid_sizes.
-grid_widths := proc(this: *mut Ui, e: *mut Element) -> (f32, f32) {
+grid_widths := proc(this: *mut Ui, e: *mut Element) -> (f32, f32, f32) {
     es := this*.elements.elems;
     cols := grid_columns(e);
     flow := usize.from(e*.children - e*.floats);
@@ -2904,14 +2889,17 @@ grid_widths := proc(this: *mut Ui, e: *mut Element) -> (f32, f32) {
     sizes := this*.grid_sizes.elems[usize.from(e*.grid)..];
     content: f32 = 0.0;
     least: f32 = 0.0;
+    cut: f32 = 0.0;
     for j: in 0..cols {
         most: f32 = 0.0;
         low: f32 = 0.0;
+        lowest: f32 = 0.0;
         with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
             ch := es[usize.from(c)];
             if k % cols == j {
                 if ch*.w > most { most = ch*.w }
                 if ch*.min_w > low { low = ch*.min_w }
+                if ch*.cut_w > lowest { lowest = ch*.cut_w }
             }
             k += 1;
             c = flow_from(es, ch*.next);
@@ -2919,9 +2907,10 @@ grid_widths := proc(this: *mut Ui, e: *mut Element) -> (f32, f32) {
         sizes[j]* = most;
         content += most;
         least += low;
+        cut += lowest;
     }
     g := e*.box.gap * f32.from(cols - 1);
-    return (content + g, least + g);
+    return (content + g, least + g, cut + g);
 };
 
 // A grid's content height and the least it can take: its rows, each as
@@ -3008,29 +2997,34 @@ fit_grid := proc(this: *mut Ui, e: *mut Element, horizontal: bool, inner: f32, s
         }
     } else if left < 0.0 and !scrolls {
         // shrink every line by its share of what it can give
-        give: f32 = 0.0;
-        lows: [64]f32 = undefined;
-        for j: in 0..n {
-            low: f32 = 0.0;
-            with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
-                ch := es[usize.from(c)];
-                if slot(k) == j {
-                    v := ch*.min_w if horizontal else ch*.min_h;
-                    if v > low { low = v }
-                }
-                k += 1;
-                c = flow_from(es, ch*.next);
-            }
-            if j < 64 { lows[j] = low }
-            give += sizes[j]* - low;
-        }
-        if give > 0.0 {
-            k := -left / give;
-            if k > 1.0 { k = 1.0 }
+        shrink := proc(cut: bool) {
+            give: f32 = 0.0;
+            lows: [64]f32 = undefined;
             for j: in 0..n {
-                if j < 64 { sizes[j]* -= (sizes[j]* - lows[j]) * k }
+                low: f32 = 0.0;
+                with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
+                    ch := es[usize.from(c)];
+                    if (k % cols if horizontal else k / cols) == j {
+                        v := least_of(ch, horizontal, cut);
+                        if v > low { low = v }
+                    }
+                    k += 1;
+                    c = flow_from(es, ch*.next);
+                }
+                if j < 64 { lows[j] = low }
+                give += sizes[j]* - low;
             }
-        }
+            if give > 0.0 {
+                k := -left / give;
+                if k > 1.0 { k = 1.0 }
+                for j: in 0..n {
+                    if j < 64 { sizes[j]* -= (sizes[j]* - lows[j]) * k }
+                }
+                left += give * k;
+            }
+        };
+        shrink(false);
+        if horizontal and left < -0.01 { shrink(true) }
     }
     with c := flow_from(es, e*.first), k: usize = 0 while c != NONE {
         ch := es[usize.from(c)];
@@ -3096,7 +3090,7 @@ fit_wrapped := proc(this: *mut Ui, e: *mut Element, horizontal: bool, inner: f32
         with c := flow_from(es, e*.first) while c != NONE {
             ch := es[usize.from(c)];
             if ch*.box.width.percent => p: { ch*.w = inner * p }
-            if ch*.w > inner and ch*.box.width != .fixed { ch*.w = inner if inner > ch*.min_w else ch*.min_w }
+            if ch*.w > inner and ch*.box.width != .fixed { ch*.w = inner if inner > ch*.cut_w else ch*.cut_w }
             c = flow_from(es, ch*.next);
         }
     }
@@ -3549,80 +3543,80 @@ draw_paints := proc(this: *mut Ui, index: u32, over: bool) {
 draw_text := proc(this: *mut Ui, e: *mut Element, clip: Rect) {
     b := e*.box;
     run := e*.text;
-    if run.nstyles > 0 {
-        draw_rich(this, e, clip);
-        return;
-    }
-    font := this*.fonts&.get(run.font);
     inner_w := e*.w - b.padding.left - b.padding.right;
     inner_h := e*.h - b.padding.top - b.padding.bottom;
-    lh := font*.line_height;
-    text := this.text_of(run);
-    lines: u32 = 1;
-    if run.wrap { lines = count_lines(this, run, inner_w) }
-    y := e*.y + b.padding.top + offset_for(b.align_y, inner_h - lh * f32.from(lines));
-    // the baseline sits in the middle of the line's height
-    base_off := (lh - (font*.ascent + font*.descent)) / 2.0 + font*.ascent;
-    if !run.wrap {
-        w := font.measure(text);
-        x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - w) - run.dx;
-        text_cmds(this, run, font, x, y + base_off, 0, text.len);
-        return;
+    y := e*.y + b.padding.top + offset_for(b.align_y, inner_h - text_height(this, run, inner_w));
+    for m: in measured_of(this, run) {
+        for l: in lines_at(this, m*, inner_w) {
+            x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - l*.width) - run.dx;
+            if y + l*.height > clip.y and y < clip.y + clip.h {
+                if run.nstyles > 0 {
+                    rich_line(this, e, m*, l*, x, y, clip);
+                } else {
+                    text_cmds(this, run, m*, l*, x, y + l*.baseline);
+                }
+            }
+            y += l*.height;
+        }
     }
-    line_y := y;
-    break_lines(font, text, inner_w, proc(s: usize, end: usize) {
-        w := font.measure(text[s..end]);
-        x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - w);
-        text_cmds(this, run, font, x, line_y + base_off, s, end);
-        line_y += lh;
-    });
 };
 
-// Bytes `s` to `end` of a run's text from `x` on its baseline: a command
-// for each stretch of one colour (its marks').
-text_cmds := proc(this: *mut Ui, run: TextRun, font: *fonts_mod.Face, x: f32, baseline: f32, s: usize, end: usize) {
-    text := this.text_of(run);
-    marks := this*.marks.elems[usize.from(run.marks)..usize.from(run.marks + run.nmarks)];
+// A line of a run's text from `x` on its baseline: a command for each
+// stretch of one colour (its marks').
+text_cmds := proc(this: *mut Ui, run: TextRun, m: Measured, l: texts_mod.Line, x: f32, baseline: f32) {
+    s := m.at + l.start;
+    end := m.at + l.end;
     color := run.color;
     from := s;
-    for m: in marks {
-        at := usize.from(m*.at);
-        if at > from and at < end {
-            this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline, .start = run.start + u32.from(from), .len = u32.from(at - from), .font = run.font, .color = color, .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
-            from = at;
+    left: f32 = 0.0;            // the pen at `from`
+    marks := this*.marks.elems[usize.from(run.marks)..usize.from(run.marks + run.nmarks)];
+    k := passed(marks, s);
+    if k > 0 { color = marks[k - 1]*.color }
+    while from < end {
+        to := marks[k]*.at if k < marks.len and marks[k]*.at < end else end;
+        if to > from {
+            this.cmd(.{ .text = .{ .x = x + left, .baseline = baseline, .start = run.start + from, .len = to - from, .font = run.font, .color = color, .line_x = x, .line_start = run.start + s, .line_len = end - s } });
         }
-        if at <= from { color = m*.color }
-    }
-    if end > from {
-        this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline, .start = run.start + u32.from(from), .len = u32.from(end - from), .font = run.font, .color = color, .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
+        if to == end { break }
+        from = to;
+        left = pen_in(this, m, l, to);
+        color = marks[k]*.color;
+        k += 1;
     }
 };
 
-// A rich text: line by line, each line's stretches in their looks.
-draw_rich := proc(this: *mut Ui, e: *mut Element, clip: Rect) {
-    b := e*.box;
-    run := e*.text;
-    inner_w := e*.w - b.padding.left - b.padding.right;
-    inner_h := e*.h - b.padding.top - b.padding.bottom;
-    width := inner_w if run.wrap else UNBOUNDED;
-    y := e*.y + b.padding.top + offset_for(b.align_y, inner_h - text_height(this, run, width));
-    break_by(this.text_of(run), width, proc(s: usize, end: usize) -> f32 { return run_width(this, run, s, end) }, proc(s: usize, end: usize) {
-        (h:, up:) = line_box(this, run, s, end);
-        x := e*.x + b.padding.left + offset_for(b.align_x, inner_w - run_width(this, run, s, end));
-        rich_line(this, e, s, end, x, y, h, up, clip);
-        y += h;
-    });
+// How many of `marks` are at byte `at` or before it.
+with T: type {
+    passed := proc(marks: *[]T, at: u32) -> usize {
+        lo: usize = 0;
+        hi := marks.len;
+        while lo < hi {
+            mid := (lo + hi) / 2;
+            if marks[mid]*.at <= at { lo = mid + 1 } else { hi = mid }
+        }
+        return lo;
+    };
+}
+
+// How far from the start of its line byte `at` of the text is, where its
+// look changes.
+pen_in := proc(this: *Ui, m: Measured, l: texts_mod.Line, at: u32) -> f32 {
+    if at >= m.at + l.end { return l.width }
+    if at <= m.at + l.start { return 0.0 }
+    return this*.texts&.pen_at(this*.texts.paragraphs.elems[m.paragraph], at - m.at) - l.left;
 };
 
-// Bytes `s` to `end` of a rich text, a line from (`x`, `top`), `h` tall,
-// its baseline `up` below the top: backgrounds, then text (a command for
-// each stretch of one look, shaped with the rest of its font's stretch),
-// then underlines, lines through and where links take clicks.
-rich_line := proc(this: *mut Ui, e: *Element, s: usize, end: usize, x: f32, top: f32, h: f32, up: f32, clip: Rect) {
+// A line of a rich text from (`x`, `top`): backgrounds, then text (a
+// command for each stretch of one look, shaped with the rest of its font's
+// stretch), then underlines, lines through and where links take clicks.
+rich_line := proc(this: *mut Ui, e: *Element, m: Measured, l: texts_mod.Line, x: f32, top: f32, clip: Rect) {
     run := e*.text;
-    text := this.text_of(run);
+    s := usize.from(m.at + l.start);
+    end := usize.from(m.at + l.end);
     marks := styles_of(this, run);
-    baseline := top + up;
+    k := passed(marks, u32.from(s));
+    if k > 0 { marks = marks[k - 1..] }
+    baseline := top + l.baseline;
     for pass: in 0..3 {
         seg_x := x;
         a := s;
@@ -3632,8 +3626,8 @@ rich_line := proc(this: *mut Ui, e: *Element, s: usize, end: usize, x: f32, top:
             p := a;
             while p < fe {
                 (st:, q:) = style_stretch(run, marks, p, fe);
-                px := seg_x + face.measure(text[a..p]);
-                pw := face.measure(text[p..q]);
+                px := x + pen_in(this, m, l, u32.from(p));
+                pw := x + pen_in(this, m, l, u32.from(q)) - px;
                 switch pass {
                     0 do {
                         if st.background.a > 0 {
@@ -3660,7 +3654,7 @@ rich_line := proc(this: *mut Ui, e: *Element, s: usize, end: usize, x: f32, top:
                             this.cmd(.{ .rect = .{ .rect = .{ .x = px, .y = baseline - f32.from(u32.from(face*.ascent * 0.3 + 0.5)), .w = pw, .h = thick }, .fill = color } });
                         }
                         if st.link != 0 {
-                            hit := Rect{ .x = px, .y = top, .w = pw, .h = h }.intersect(clip);
+                            hit := Rect{ .x = px, .y = top, .w = pw, .h = l.height }.intersect(clip);
                             if hit.w > 0.0 and hit.h > 0.0 {
                                 oom(this*.hits mut&.append(this*.a, Hit{ .id = hash_u64(e*.id, u64.from(st.link)), .rect = hit, .interact = .click, .context = false, .on_float = this*.in_float, .popup = e*.popup, .cursor = .hand }));
                             }
@@ -3669,7 +3663,7 @@ rich_line := proc(this: *mut Ui, e: *Element, s: usize, end: usize, x: f32, top:
                 }
                 p = q;
             }
-            seg_x += face.measure(text[a..fe]);
+            seg_x = x + pen_in(this, m, l, u32.from(fe));
             a = fe;
         }
     }
