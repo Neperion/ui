@@ -348,6 +348,20 @@ main := proc() -> i32 {
     if r*.st.md_link? => url: { r.check(url.eq("https://bare.example/x"&), f"the bare link's address: {url}") } else { r.check(false, "no bare link clicked") }
     r.check(r*.st.md_clicks == 3, f"{r*.st.md_clicks} links clicked");
 
+    // text that isn't quite markdown shows as it is
+    r*.st.md = "Empty [] and ![] and [&amp;] stay"&;
+    r.idle();
+    r.check(r.text_cmd("Empty"&) != null, "brackets around nothing are words");
+    r*.st.md = "| One | Two |\n|:|-|\n| x | y |"&;
+    r.idle();
+    r.check(r.text_cmd("| One"&) != null, "a lone : makes no table");
+    r*.st.md = "| One | Two |\n|--|--|\n| x | last\\"&;
+    r.idle();
+    r.check(r.text_cmd("last"&) != null, "a \\ at the end of a row keeps its last cell");
+    r*.st.md = "&nothing; shows as it is"&;
+    r.idle();
+    r.check(r.text_cmd("&nothing;"&) != null, "an entity markdown doesn't know is words");
+
     // ------------------------------------------------ ui's own words
     words_file := "// French\ncut = Couper\ncopy = Copier\nselect_all = Tout sélectionner\ncancel = Annuler\n"&;
     got := ui.Words.read(words_file);

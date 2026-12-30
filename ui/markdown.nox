@@ -654,7 +654,7 @@ cells_of := proc(a: Allocator, line: *[]u8, out: *mut List(*[]u8)) {
     i: usize = 0;
     while i <= s.len {
         if i < s.len and s[i]* == '`' { code = !code }
-        if i < s.len and s[i]* == '\\' {
+        if i + 1 < s.len and s[i]* == '\\' {
             i += 2;
             continue;
         }
@@ -678,7 +678,7 @@ delims_of := proc(a: Allocator, line: *[]u8, out: *mut List(types.Align)) -> boo
         s := cell*;
         if s.len == 0 { return false }
         left := s[0]* == ':';
-        right := s[s.len - 1]* == ':';
+        right := s.len > 1 and s[s.len - 1]* == ':';
         inner := s[(1 if left else 0)..(s.len - 1 if right else s.len)];
         if inner.len == 0 { return false }
         for b: in inner { if b* != '-' { return false } }
@@ -771,7 +771,7 @@ TokKind := union {
 Tok := struct {
     kind: TokKind,
     s: usize = 0,
-    e: usize = 0,
+    e: usize = 0,           // [: where its words start
     lit: ?*str = null,
     ch: u8 = 0,
     n: usize = 0,
@@ -908,7 +908,7 @@ inline := proc(c: *mut Ctx, t: *[]u8, font: Font, wrap: bool, b: Box) -> bool {
             flush(a, toks mut&, from, i);
             img := ch == '!';
             oom(brackets mut&.append(a, toks.elems.len));
-            oom(toks mut&.append(a, Tok{ .kind = .text, .lit = "!["& if img else "["&, .image = img }));
+            oom(toks mut&.append(a, Tok{ .kind = .text, .e = i + (2 if img else 1), .lit = "!["& if img else "["&, .image = img }));
             i += 2 if img else 1;
             from = i;
             continue;
@@ -918,7 +918,7 @@ inline := proc(c: *mut Ctx, t: *[]u8, font: Font, wrap: bool, b: Box) -> bool {
             o := brackets.elems[brackets.elems.len - 1]*;
             brackets mut&.truncate(brackets.elems.len - 1);
             opener := toks.elems[o];
-            (url:, after:) = link_after(c, t, i + 1, t[label_start(toks.elems, o, t)..i]);
+            (url:, after:) = link_after(c, t, i + 1, t[opener*.e..i]);
             if opener*.active and after > 0 {
                 image := opener*.image;         // (`append` may move the tokens)
                 n := u32.from(urls.elems.len + 1);
@@ -978,16 +978,18 @@ inline := proc(c: *mut Ctx, t: *[]u8, font: Font, wrap: bool, b: Box) -> bool {
             while j < t.len and j < i + 10 and t[j]* != ';' { j += 1 }
             if j < t.len and t[j]* == ';' {
                 name := t[i + 1..j];
+                known := false;
                 for k: in 0..ENTITIES.len {
                     if name.eq(ENTITIES[k]) {
                         flush(a, toks mut&, from, i);
                         oom(toks mut&.append(a, Tok{ .kind = .text, .lit = ENTITY_TEXT[k] }));
                         i = j + 1;
                         from = i;
+                        known = true;
                         break;
                     }
                 }
-                if from == i { continue }
+                if known { continue }
             }
         }
         i += 1;
@@ -1073,21 +1075,6 @@ same := proc(a: Font, b: Font) -> bool {
 
 flush := proc(a: Allocator, toks: *mut List(Tok), s: usize, e: usize) {
     if e > s { oom(toks.append(a, Tok{ .kind = .text, .s = s, .e = e })) }
-};
-
-// Where the words of the bracket opened by token `o` start in `t`.
-label_start := proc(toks: *[]Tok, o: usize, t: *[]u8) -> usize {
-    // the token after the opener starts its words; none: the words are empty
-    for k: in o + 1..toks.len {
-        tk := toks[k];
-        switch tk*.kind {
-            .text do { if tk*.lit == null { return tk*.s } }
-            .delim do { return tk*.s }
-            .code do { return tk*.s - 1 }
-            else { }
-        }
-    }
-    return t.len;
 };
 
 // After a ]: (inline link) or [label] or a [label] alone: its address and
