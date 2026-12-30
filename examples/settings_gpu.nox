@@ -1,10 +1,7 @@
-// The demo UI in a window, drawn by the GPU (gpu; media and
-// gpu sit next to ui).
+// The demo UI in a window, drawn by the GPU.
 //
-//     nox run examples/settings_gpu.nox WGPU_FLAGS           (close the window to quit)
-//     nox run examples/settings_gpu.nox WGPU_FLAGS -- 100    (stops after 100 frames)
-//
-// WGPU_FLAGS: wgpu-native's, as in gpu's README.
+//     nox run examples/settings_gpu.nox           (close the window to quit)
+//     nox run examples/settings_gpu.nox -- 100    (stops after 100 frames)
 std := import("std.nox");
 using std.prelude;
 media := import("media");

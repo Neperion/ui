@@ -6,6 +6,7 @@
 //     nox run tests/fonts_test.nox
 std := import("std.nox");
 using std.prelude;
+builtin := import("builtin");
 ui := import("../ui.nox");
 media := import("media");
 media_text := import("media/text.nox");
@@ -243,9 +244,10 @@ main := proc() -> Result(Error, i32) {
         check(f32.from(u32.from(g.w > 10)), 1.0, "H drawn black"&);
     }
 
-    // the system's fallback fonts (Linux with WenQuanYi Zen Hei: CJK)
+    // the system's fallback fonts: Windows and macOS always have Chinese ones,
+    // Linux may (WenQuanYi Zen Hei here)
     wqy := "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"&;
-    if std.fs.exists(s, wqy) {
+    if builtin.target.os != .linux or std.fs.exists(s, wqy) {
         f := ui.Fonts.builtin(a);
         defer f mut&.drop();
         g := f mut&.glyph(.regular, 0, 0x4E2D);

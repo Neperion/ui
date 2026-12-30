@@ -1,0 +1,67 @@
+// The program of the README's Getting started, built and run as a reader
+// would: in a folder of its own, with a build.nox that names ui and media.
+// It runs until its window is closed, so it is stopped after some seconds;
+// without a screen it is only built. Runs `nox`, or the compiler named as
+// the first argument, in ui's folder.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+
+SECONDS := 5;
+
+main := proc() -> Result(std.Error) {
+    a := std.heap.allocator;
+    s := std.Stream.blocking();
+    nox: *[]u8 = "nox"&;
+    args := std.process.args();
+    if args.len > 1 {
+        nox = args[1]*;
+    }
+    page := try (*str).parse(try std.fs.read_file(s, a, "README.md"&));
+    program := between(page, "```nox\nstd :="&, "```"&);
+    pins := try (*str).parse(try std.fs.read_file(s, a, "build.nox"&));
+
+    // the README names the media that ui uses
+    media := between(pins, "    .media = .{"&, "\n    }"&);
+    url := between(media, ".url = \""&, "\""&);
+    if !page.contains(url) {
+        std.panic("README.md names another commit of media than build.nox");
+    }
+
+    buffer: [std.os.path_max + 1]u8 = undefined;
+    here := try std.os.current_dir(buffer mut&);
+    tmp := try std.fs.TempDir.create(s, a, "ui-readme-"&);
+    defer tmp mut&.drop(s, a);
+    file := try tmp&.join(a, "counter.nox"&);
+    try std.fs.write_file(s, file, try f"std :={program}".allocate(a));
+    path := try f"{here#s}".allocate(a);
+    for c: in path.bytes_unchecked() {
+        c* = '/' if c* == '\\' else c*;               // (Windows)
+    }
+    try std.fs.write_file(s, try tmp&.join(a, "build.nox"&), try f"deps := .\{\n    .ui = .\{ .path = \"{path}\" \},\n    .media = .\{{media}\n    \},\n\};\n".allocate(a));
+
+    out := try tmp&.join(a, "counter.exe"&);
+    built := try std.process.run(s, a, [nox, "build"&, file, "-o"&, out]&, .{ });
+    if built.term != .{ .exited = 0 } {
+        eprintln(f"README.md's program doesn't build:\n{built.stderr#s}");
+        std.process.exit(1);
+    }
+    if builtin.target.os == .linux and std.os.getenv("DISPLAY"&) == null and std.os.getenv("WAYLAND_DISPLAY"&) == null {
+        println("README.md's program builds (no screen to run it on)");
+        return .ok;
+    }
+    r := try std.process.run(s, a, [out]&, .{ .timeout = SECONDS * std.time.ns_per_s });
+    if !r.timed_out or r.stderr.len > 0 {
+        eprintln(f"README.md's program ended by itself:\n{r.stdout#s}{r.stderr#s}");
+        std.process.exit(1);
+    }
+    println(f"README.md's program builds, and its window stays open");
+    return .ok;
+};
+
+// What stands between `from` and the next `to`.
+between := proc(text: *str, from: *str, to: *str) -> *str {
+    start := text.index_of(from)? orelse std.panic(f"no {from} in README.md or build.nox");
+    rest := text.part(start + from.len, text.len);
+    return rest.part(0, rest.index_of(to)? orelse rest.len);
+};

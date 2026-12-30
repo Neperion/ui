@@ -291,20 +291,19 @@ Sort := struct {
     descending: bool = false,
 };
 
-MAX_COLUMNS := 32;
-
 // Rows of cells under a row of column names, in a box that scrolls; only
 // the rows in view are described: `cell(row, column)` adds a cell's content.
 // Rows select as a list's do. A click on a column's name sorts by it (a
 // second click the other way), and `sorted` says so; dragging the edge
 // right of a name makes the column wider or narrower.
 Ui.table := proc(this: *mut Self, name: *str, b: Box, columns: *[]Column, count: usize, selected: *mut ?usize, sort: *mut Sort, cell: proc(usize, usize)) -> Pick {
-    assert(columns.len <= MAX_COLUMNS);
     t := this*.theme;
     id := this.id_of(name);
     row_h := this.row_height();
     pick: Pick = .{ };
-    widths: [MAX_COLUMNS]f32 = undefined;
+    // (a cell may have a table of its own, whose widths come after this one's)
+    widths := this*.column_widths.elems.len;
+    defer this*.column_widths mut&.truncate(widths);
     bb := b;
     bb.direction = .column;
     bb.gap = 0.0;
@@ -326,7 +325,7 @@ Ui.table := proc(this: *mut Self, name: *str, b: Box, columns: *[]Column, count:
             m.size = w if w > 32.0 else 32.0;
             this*.changed = true;
         }
-        widths[ci] = m.size;
+        oom(this*.column_widths mut&.append(this*.a, m.size));
         cb: Box = .{
             .width = .grow if c*.grow else .{ .fixed = m.size },
             .height = .grow,
@@ -373,7 +372,7 @@ Ui.table := proc(this: *mut Self, name: *str, b: Box, columns: *[]Column, count:
         row_begin(this, rows mut&, r, selected, .{ }, 0.0);
         for c: in columns, ci: usize in 0.. {
             cell_i := this.open(this.id_next(), .{
-                .width = .grow if c*.grow else .{ .fixed = widths[ci] },
+                .width = .grow if c*.grow else .{ .fixed = this*.column_widths.elems[widths + ci]* },
                 .height = .grow,
                 .direction = .row,
                 .align_y = .center,

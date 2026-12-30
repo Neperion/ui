@@ -5,7 +5,7 @@
 // at scale 1 and 2, and again after its picture changed. Writes the GPU's
 // pictures as PNG files.
 //
-//     nox run tests/render_gpu_test.nox WGPU_FLAGS [-- out-directory]   (default /tmp)
+//     nox run tests/render_gpu_test.nox [-- out-directory]   (default /tmp)
 //
 // In a browser (WebGPU), with gpu's runner, without the TrueType fonts
 // and the files:
@@ -13,8 +13,9 @@
 //     nox build --target wasm32-freestanding -O fast tests/render_gpu_test.nox -o T.wasm --js T.js
 //     node tests/page/render_gpu.mjs NOX.JS T.wasm
 //
-// WGPU_FLAGS: wgpu-native's, as in gpu's README. Without a GPU, Mesa's
-// lavapipe (VK_ICD_FILENAMES=.../lvp_icd.json) runs it on the processor.
+// Without a graphics card, Mesa's lavapipe
+// (VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json) runs it on the
+// processor.
 std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");

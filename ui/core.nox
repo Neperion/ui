@@ -482,6 +482,7 @@ Ui := struct {
     images: List(types.Image) = .{ },   // the pictures (`add_image`): image i at i - 1
     cmds: List(Cmd) = .{ },
     grid_sizes: List(f32) = .{ },       // grids' column widths and row heights (Element.grid)
+    column_widths: List(f32) = .{ },            // of the tables being described
     hits: List(Hit) = .{ },             // this frame's, in draw order
     last_hits: List(Hit) = .{ },        // the frame before's
     memory: HashMap(u64, Memory) = .{ },
@@ -772,6 +773,7 @@ Ui.drop := proc(this: *mut Self) {
     this*.md_url mut&.drop(a);
     this*.decos mut&.drop(a);
     this*.grid_sizes mut&.drop(a);
+    this*.column_widths mut&.drop(a);
     this*.paints mut&.drop(a);
     this*.paint_points mut&.drop(a);
     this*.points mut&.drop(a);
