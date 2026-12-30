@@ -184,8 +184,10 @@ Ui.read_file := proc(this: *Self, i: usize, a: Allocator) -> ?*mut []u8 {
 // Opens the system's dialog to choose a file to open, or where to save;
 // `chosen` says when it closes. False when there is no window or it can't.
 Ui.choose_file := proc(this: *mut Self, dialog: media.FileDialog) -> bool {
-    if this*.host? => h: { return h.choose_file*(h.ctx, dialog) }
-    return false;
+    h := this*.host? orelse return false;
+    if !h.choose_file*(h.ctx, dialog) { return false }
+    this*.share.chooses = true;
+    return true;
 };
 
 // The frame a file dialog closes: the files chosen (`dropped_files`'s

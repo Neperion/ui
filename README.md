@@ -43,6 +43,7 @@ The look comes from a typed theme struct.
 | Motion: hover and press fades, pop-ups, dialogs and tips that fade in, trees and sections that unfold, `Ui.ease` for a program's own; all off with `Ui.motion = false` | works |
 | A style per widget kind (fields, checkboxes, radio buttons, toggles, sliders, tabs, rows) and theme files read when the program runs (`Theme.read`, `Theme.write`) | works |
 | Keyboard and gamepad reach: the arrows move the focus to the nearest widget that way; a gamepad's D-pad and stick do too (repeating while held), A presses, B goes back, the shoulder buttons (and Ctrl+Page Up/Down) switch tabs; trees open and close with the keys | works (gamepads: checked with made-up events) |
+| Over a game, a map or a drawing of the program's own: each event goes to the one it is meant for, a key or a button is let go where it was pressed, and Tab, Space, the arrows and a gamepad stay the program's (`Ui.overlay`, `Ui.unhandled`) | works |
 | Keys in menus: Alt alone or F10 opens the bar, the arrows walk the items and the menus, Enter (or A) picks; the shortcuts that menu items list do what the items do | works |
 | Characters the font hasn't (Chinese, Japanese, Korean, emoji, Greek...) from fallback fonts: the system's, found the first time one is missing, or the program's own (`Fonts.add_fallback`); emoji and other colour glyphs drawn in colour by both renderers | works |
 | Shaping (Arabic joining, marks on letters, emoji sequences, the Indic scripts' conjuncts and reordering) and lines that mix directions (Hebrew, Arabic), in measuring, drawing and text fields | works |
@@ -437,7 +438,7 @@ system's arrow and input methods do as the window likes. Give the Ui its
 window and it uses the window's clipboard, sets the pointer's shape (an
 I-beam over text, left and right arrows over a bar to drag), and turns
 input methods on while a text widget has the keyboard, with their list of
-choices by its caret (off otherwise, so a game's keys stay keys):
+choices by its caret (off otherwise):
 
 ```nox
 u mut&.use_window(win mut&);    // the window must not move
@@ -455,6 +456,53 @@ A program without a `media.Window` can give its own `ui.Clipboard`
 into a one-line field turns line breaks and tabs into spaces. In a page,
 `paste` gives the text of the last paste on the canvas (the media library's
 rule), which is there when Ctrl+V arrives.
+
+### Over a game
+
+A game, a map or a drawing under the Ui wants the clicks beside the panels
+and the keys no field is typing. After `end`, `unhandled` gives the program
+the events that weren't meant for the Ui, in their order:
+
+```nox
+u.overlay = true;                       // the Ui lies over a picture of the program's own
+u mut&.use_window(win mut&);
+
+// every frame
+p.begin(win&.size(), events);
+...
+list := p.end();
+for e: in p.unhandled() { game.handle(e) }
+game.draw(view, w, h);
+ui.render(list, p*.fonts mut&, view, w, h);     // over it (or a Renderer, its last argument null)
+```
+
+- **The pointer** is the Ui's over what it shows: a widget, a box with a
+  fill, a border or a picture. What was pressed in one of the two is let go
+  there, so a slider's drag may end over the game, and a drag of the game's
+  over a button. A box a click should pass (a health bar) is `.through =
+  true`: only the widgets in it take clicks. While the window captures the
+  pointer (`Window.capture`) it is all the game's.
+- **The keyboard** is the Ui's while a text widget has it, or a menu, a
+  list or a dialog is open. A key held in the game when a field opens is
+  let go in the game, and isn't typed. Shortcuts (`u.shortcut`, a menu
+  item's) work, and don't come to the game.
+- **With `overlay`** no background is drawn, and Tab, Space, Enter, the
+  arrows and a gamepad are the game's until a dialog or a menu opens: a
+  pause menu is a `u.dialog`, and a gamepad walks through it. Without
+  `overlay` they move through the widgets, and the program gets the keys no
+  widget used.
+- **To open a field** with the keyboard in it, from the game's own key:
+  `u.focus = u.peek_id("say"&);`. What is typed right after that key is for
+  the field.
+- `p.wants_pointer()` says whether the pointer is the Ui's, for what the game
+  shows under it; `p.wants_keyboard()` whether the keyboard is.
+  `u.cursor_outside` is the pointer's shape over the game.
+- A widget of one's own that uses a key takes it with
+  `u.take_key(.delete)`; with `u.input.key(.delete)`, which only looks, the
+  program gets the key as well. One that types says so each frame
+  (`u.types_here(id)`).
+
+`examples/overlay.nox` is a small game made this way.
 
 ### Screen readers
 
@@ -968,6 +1016,7 @@ of memory": the widgets have no way to say so.
 - `ui/driver.nox`: `Driver`, the test driver.
 - `ui/theme.nox`: `Theme`, the widget styles, the dark and light themes, theme files; `Words`.
 - `ui/texts.nox`: the texts of the last frames, measured and broken into lines.
+- `ui/share.nox`: which events are the Ui's and which the program's.
 - `ui/font.nox`: `Fonts`: the built-in fonts (`fonts/Inter-*-ui.otf`, made by `tools/make_fonts.sh`) or others, through media.text.
 - `ui/render_cpu.nox`: draws a draw list into `0xRRGGBB` pixels: boxes, text, pictures, lines and shapes.
 - `ui_gpu.nox`, `ui/render_gpu.nox`, `ui/render_gpu.wgsl`: draws a draw list with the GPU (gpu).
@@ -984,6 +1033,7 @@ of memory": the widgets have no way to say so.
 - `examples/access_demo.nox`, `examples/access.nox`: a widget of each kind, and a line that says what was done to them, for trying a screen reader (in a window or a page).
 - `examples/desk_demo.nox`, `examples/desk.nox`: docking panes, a playlist to reorder, files to drag onto folders, a box for files from other programs, the file dialogs, the layout saved, in a window.
 - `examples/gallery_demo.nox`, `examples/gallery.nox`: every widget with the call that makes it, and the inspector, in a window (its pop-ups in windows of their own).
+- `examples/overlay.nox`: a small game under a panel, a line to write in and a pause menu, in a window.
 - `examples/batch.nox`, with `examples/batch_work.nox`, `examples/batch_pictures.nox` and `examples/batch_demo.nox`: many pictures made smaller by threads, within a memory budget, while the window answers.
 - `examples/pages.nox`: the nine demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 - `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari, and the variable Noto Sans the Text tab's sliders move (made by `tools/make_page_fonts.py`; OFL).
@@ -1000,6 +1050,7 @@ next to it, at the commit in `build.nox` (the tests read its test fonts):
 nox run tests/layout_test.nox     # sizes, places, wrapping, as numbers
 nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, replayed as events
 nox run tests/order_test.nox      # events that come together do what they do one at a time: named cases and random sessions
+nox run tests/overlay_test.nox    # a game under the Ui gets what is meant for it: drags, keys held, a chat, a gamepad, a dialog
 nox run tests/ids_test.nox        # names that are there twice, labels that change, items that come and go, the mistakes ui tells of
 nox test -O safe tests/sessions_test.nox    # every example used at random, thousands of frames: no panic, no memory left behind
 nox run tests/wrap_test.nox       # where lines end: words, hyphens, Japanese, words cut, random texts against measuring each piece

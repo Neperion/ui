@@ -1,0 +1,415 @@
+// Whose an event is: the Ui's, or the program's own (a game under its
+// panels, a map, a drawing). `Ui.unhandled` gives the program its events.
+//
+// What goes down in one of the two comes up there: a key held in the game
+// when a text field opens is let go in the game, and a slider's drag ends
+// at the slider, wherever the pointer is. The rest goes by where the
+// pointer is, on the boxes the last frame showed, and by what has the
+// keyboard. Whether a widget had a use for a key is known when the frame
+// ends, so that is when the list is made.
+std := import("std.nox");
+using std.prelude;
+core := import("core.nox");
+types := import("types.nox");
+media := import("media");
+Ui := core.Ui;
+Rect := types.Rect;
+
+export {
+    Ui,
+    Share,
+    Whose,
+    Kept,
+    whose,
+    keep,
+    settle_share,
+    takes_all,
+    holds_button,
+    has,
+    decided,
+    came,
+    typing_key,
+}
+
+// Whose an event is.
+Whose := union {
+    ui:,                // the Ui's
+    program:,           // the program's; the Ui doesn't see it
+    both:,              // the program's, and the Ui follows it (the window's size, the pointer off the Ui)
+    ask:,               // a key: the Ui's when a widget used it, else the program's
+    shortcut:,          // a key over a game (`Ui.overlay`): the program's unless a `Ui.shortcut` names it
+    as_pressed:,        // let go in the frame it was pressed in: as its press turns out
+};
+
+// An event that is the program's, or may be.
+Kept := struct {
+    event: media.Event,
+    whose: Whose,
+    used: bool = false,     // a shortcut took it
+};
+
+// What the Ui keeps of the events that aren't its own.
+Share := struct {
+    kept: List(Kept) = .{ },            // this frame's
+    unhandled: List(media.Event) = .{ }, // the program's, when the frame ended
+    mine: List(u64) = .{ },             // what is held down since a press that was the Ui's (`code_of`)
+    theirs: List(u64) = .{ },           // and since one that was the program's
+    shown: List(Rect) = .{ },           // the boxes that show something, but for the ones in another
+    last_shown: List(Rect) = .{ },      // the last frame's: what the pointer is over
+    inside: Rect = .{ .x = 0.0, .y = 0.0, .w = 0.0, .h = 0.0 },     // drawing: the box of `shown` around it
+    through: u32 = 0,                   // drawing: boxes around it that let the pointer through
+    used: bool = false,                 // a widget used this frame's key
+    modal: bool = false,                // a dialog was open in the last frame
+    typed_by: Whose = .both,            // whose the key held down last was: its characters are too (`both`: none is)
+    texts: List(u64) = .{ },            // the frame's text widgets: one that has the keyboard has the letters
+    typing: bool = false,               // a text widget had the keyboard when the frame began
+    away: bool = false,                 // the pointer is the program's, wherever it is: captured, or held down since outside the Ui
+    captured: bool = false,             // the window holds the pointer (`Window.capture`)
+    chooses: bool = false,              // `Ui.choose_file` asked for the file dialog that is open
+};
+
+Share.drop := proc(this: *mut Self, a: Allocator) {
+    this*.kept mut&.drop(a);
+    this*.unhandled mut&.drop(a);
+    this*.mine mut&.drop(a);
+    this*.theirs mut&.drop(a);
+    this*.shown mut&.drop(a);
+    this*.texts mut&.drop(a);
+    this*.last_shown mut&.drop(a);
+};
+
+oom := proc(r: Result(AllocError)) {
+    if r == .err { panic("ui: out of memory") }
+};
+
+// ---------------------------------------------------------------- what is held
+
+KEY: u64 = 1 << 56;
+BUTTON: u64 = 2 << 56;
+PAD_BUTTON: u64 = 3 << 56;
+PAD_AXIS: u64 = 4 << 56;
+FINGER: u64 = 5 << 56;
+PEN: u64 = 6 << 56;
+AT_REST: f32 = 0.25;        // a stick or trigger under this is let go
+
+// What `e` presses, moves or lets go, as a number (0: nothing that is held).
+code_of := proc(e: *media.Event) -> u64 {
+    switch e* {
+        .key => k: do { return KEY | u64.from(media.Key.tag_of(k.key)) }
+        .button => b: do { return BUTTON | u64.from(media.Button.tag_of(b.button)) }
+        .pad_button => b: do { return PAD_BUTTON | u64.from(b.pad) << 8 | u64.from(media.PadButton.tag_of(b.button)) }
+        .pad_axis => x: do { return PAD_AXIS | u64.from(x.pad) << 8 | u64.from(media.PadAxis.tag_of(x.axis)) }
+        .finger => f: do { return FINGER | u64.from(f.id) }
+        .pen => p: do { return PEN | u64.from(p.id) }
+        else { return 0 }
+    }
+};
+
+// Whether `e` presses (true), lets go (false), or neither (null).
+goes_down := proc(e: *media.Event) -> ?bool {
+    switch e* {
+        .key => k: do { return k.down }
+        .button => b: do { return b.down }
+        .pad_button => b: do { return b.down }
+        .pad_axis => x: do { return x.value > AT_REST or x.value < -AT_REST }
+        .finger => f: do {
+            if f.phase == .down { return true }
+            return null if f.phase == .moved else false;
+        }
+        .pen => p: do {
+            if p.phase == .down { return true }
+            return false if p.phase == .up or p.phase == .away else null;
+        }
+        else { return null }
+    }
+};
+
+has := proc(l: *List(u64), code: u64) -> bool {
+    for c: in l*.elems {
+        if c* == code { return true }
+    }
+    return false;
+};
+
+take_out := proc(l: *mut List(u64), code: u64) {
+    with i: usize = 0 while i < l*.elems.len {
+        if l*.elems[i]* == code { _ = l.swap_remove(i) } else { i += 1 }
+    }
+};
+
+// Whether something of this frame pressed `code`, and whose it is isn't
+// known yet.
+undecided := proc(this: *Ui, code: u64) -> bool {
+    for e: in this*.share.kept.elems {
+        if (e*.whose == .ask or e*.whose == .shortcut) and code_of(e*.event&) == code { return true }
+    }
+    return false;
+};
+
+// Remembers whose `e` was when it presses something, until it is let go.
+hold := proc(this: *mut Ui, e: *media.Event, ours: bool) {
+    s := this*.share mut&;
+    code := code_of(e);
+    if code == 0 { return }
+    down := goes_down(e)? orelse return;
+    take_out(s*.mine mut&, code);
+    take_out(s*.theirs mut&, code);
+    if down { oom((s*.mine mut& if ours else s*.theirs mut&).append(this*.a, code)) }
+};
+
+holds_button := proc(l: *List(u64)) -> bool {
+    for c: in l*.elems {
+        if c* >> 56 == BUTTON >> 56 { return true }
+    }
+    return false;
+};
+
+// ---------------------------------------------------------------- whose
+
+// Whether the Ui shows something at `p` (layout pixels), in its last frame.
+over := proc(this: *Ui, p: [2]f32) -> bool {
+    for r: in this*.share.last_shown.elems {
+        if r*.contains(p[0], p[1]) { return true }
+    }
+    for h: in this*.last_hits.elems {
+        if h*.interact != .none and h*.rect.contains(p[0], p[1]) { return true }
+    }
+    return false;
+};
+
+over_drop_target := proc(this: *Ui, p: [2]f32) -> bool {
+    for h: in this*.last_hits.elems {
+        if h*.drop == core.FILES_KIND and h*.rect.contains(p[0], p[1]) { return true }
+    }
+    return false;
+};
+
+over_context := proc(this: *Ui, p: [2]f32) -> bool {
+    for h: in this*.last_hits.elems {
+        if h*.context and h*.rect.contains(p[0], p[1]) { return true }
+    }
+    return false;
+};
+
+// Whether every press, key and turn of the wheel is the Ui's: a pop-up or
+// a dialog is open, something is dragged.
+takes_all := proc(this: *Ui) -> bool {
+    return this*.popups.elems.len > 0 or this*.share.modal or this*.drag.on and !this*.drag.system or this*.inspect.on and this*.inspect.picking;
+};
+
+// Whether a text widget with the keyboard keeps this key, whatever it does
+// with it. The others (F5, Ctrl+S) it leaves to `Ui.shortcut` and the
+// program.
+typing_key := proc(k: media.KeyEvent) -> bool {
+    if k.mods.super { return false }
+    n := media.Key.tag_of(k.key);
+    if n >= 58 and n <= 72 or n >= 104 and n <= 115 or k.key == .menu { return false }      // F1 to F24, Print Screen, Pause
+    if k.mods.ctrl == k.mods.alt { return true }        // (both: AltGr, which types)
+    if k.mods.alt { return false }
+    switch k.key {
+        .a, .c, .v, .x, .y, .z, .left, .right, .up, .down, .home, .end, .backspace, .delete, .enter, .kp_enter do { return true }
+        else { return false }
+    }
+};
+
+// Whose the pointer is, at `p` with nothing of it held.
+pointer_whose := proc(this: *Ui, p: [2]f32) -> Whose {
+    return .ui if takes_all(this) or over(this, p) else .program;
+};
+
+// Whose `e` is, the next event of this frame. `typing`: a text widget has
+// the keyboard.
+whose := proc(this: *Ui, e: *media.Event, typing: bool) -> Whose {
+    s := this*.share&;
+    k := this*.scale;
+    code := code_of(e);
+    mine := code != 0 and has(s*.mine&, code);
+    theirs := code != 0 and has(s*.theirs&, code);
+    captured := s*.captured;
+    switch e* {
+        .motion => m: do {
+            if holds_button(s*.mine&) { return .ui }
+            if captured or holds_button(s*.theirs&) { return .program }
+            return .ui if pointer_whose(this, [m.x / k, m.y / k]) == .ui else .both;
+        }
+        .button => b: do {
+            if !b.down {
+                if mine { return .ui }
+                // (the Ui saw the press too, when it took the keyboard from a widget)
+                return .both if b.button == .left and this*.input.down[0] else .program;
+            }
+            if captured { return .program }
+            p := [b.x / k, b.y / k];
+            if pointer_whose(this, p) == .ui or b.button == .right and over_context(this, p) { return .ui }
+            return .both if b.button == .left and this*.focus != 0 else .program;
+        }
+        .wheel do {
+            if holds_button(s*.mine&) { return .ui }
+            if captured or holds_button(s*.theirs&) { return .program }
+            return pointer_whose(this, this*.input.mouse);
+        }
+        .finger => f: do {
+            if mine { return .ui }
+            return pointer_whose(this, [f.x / k, f.y / k]) if f.phase == .down else .program;
+        }
+        .pen => p: do {
+            if mine { return .ui }
+            if theirs or p.phase == .up or p.phase == .away or p.phase == .near { return .program }
+            return pointer_whose(this, [p.x / k, p.y / k]);
+        }
+        .key => t: do {
+            if !t.down { return .as_pressed if undecided(this, code) else .ui if mine else .both }
+            if takes_all(this) or typing and typing_key(t) {
+                return .program if t.repeat and theirs else .ui;    // (held since it was the program's)
+            }
+            if core.is_modifier(t.key) { return .both }
+            return .shortcut if this*.overlay else .ask;
+        }
+        .text, .composition do {
+            typist := s*.typed_by if e* == .text else .both;
+            if takes_all(this) or typing { return .program if typist == .program else .ui }
+            if typist == .ui { return .ui }
+            return .program if this*.overlay else .ask;
+        }
+        .pad_button => b: do {
+            if !b.down { return .as_pressed if undecided(this, code) else .ui if mine else .both }
+            if takes_all(this) { return .ui }
+            return .program if this*.overlay else .ask;
+        }
+        .pad_axis => x: do {
+            if mine or theirs { return .ui if mine else .program }
+            if takes_all(this) { return .ui }
+            // (the left stick moves the keyboard from widget to widget)
+            return .ui if !this*.overlay and (x.axis == .left_x or x.axis == .left_y) else .program;
+        }
+        .drag_over => p: do { return .ui if over_drop_target(this, [p[0] / k, p[1] / k]) else .both }
+        .drop => p: do { return .ui if over_drop_target(this, [p[0] / k, p[1] / k]) else .both }
+        .chosen do { return .ui if s*.chooses else .both }
+        .dismissed do { return .ui if this*.popups.elems.len > 0 else .both }
+        else { return .both }
+    }
+};
+
+// Whether `e`, `who`'s, is taken whatever else this frame has. The others
+// wait while the Ui's own events of this frame may change where the boxes
+// are or what has the keyboard (`core.waits`).
+decided := proc(this: *Ui, who: Whose, e: *media.Event) -> bool {
+    if who != .program or goes_down(e)? orelse false { return false }
+    if e* == .wheel and !this*.share.captured and !holds_button(this*.share.theirs&) { return false }
+    // (the widgets still look where the Ui's own click was)
+    input := this*.input&;
+    clicked := input*.pressed != [false, false, false] or input*.released != [false, false, false];
+    return this*.share.captured or !clicked or e* != .motion and e* != .button;
+};
+
+// Takes `e` in, as `who`'s.
+keep := proc(this: *mut Ui, e: *media.Event, who: Whose) {
+    s := this*.share mut&;
+    if who != .ui { oom(s*.kept mut&.append(this*.a, .{ .event = e*, .whose = who })) }
+    if who != .ask and who != .shortcut and who != .as_pressed { hold(this, e, who == .ui) }
+    switch e* {
+        .key => k: do {
+            if !k.down or !core.is_modifier(k.key) { s*.typed_by = who if k.down else .both }
+        }
+        .button do { s*.typed_by = .both }
+        .chosen do { s*.chooses = false }
+        .focus => on: do {
+            if !on {
+                // (what is let go now, the window may never hear)
+                s*.mine mut&.clear();
+                s*.theirs mut&.clear();
+            }
+        }
+        .pad_removed => pad: do {
+            for l: in [s*.mine mut&, s*.theirs mut&] {
+                with i: usize = 0 while i < l*.elems.len {
+                    c := l*.elems[i]*;
+                    if (c >> 56 == PAD_BUTTON >> 56 or c >> 56 == PAD_AXIS >> 56) and c >> 8 & 0xffffffff == u64.from(pad) { _ = l.swap_remove(i) } else { i += 1 }
+                }
+            }
+        }
+        else { }
+    }
+};
+
+// Whether `k` went down in this frame already (over a game, where a frame
+// takes many keys): a shortcut's second press is one of its own.
+came := proc(this: *Ui, k: media.Key) -> bool {
+    for e: in this*.share.kept.elems {
+        if e*.event.key => t: and t.down and t.key == k { return true }
+    }
+    return false;
+};
+
+// At the end of the frame: the program's events.
+settle_share := proc(this: *mut Ui) {
+    s := this*.share mut&;
+    s*.unhandled mut&.clear();
+    // a text field opened over a game in this frame, with the keyboard: what
+    // was typed since the key that opened it is for it, in the next frame
+    // (not one a click went into: what came before the click isn't for it)
+    opened := this*.overlay and !s*.typing and this*.typing_in != 0 and !this*.input.pressed[0];
+    later: usize = 0;
+    for e: in s*.kept.elems {
+        if opened and !e*.used and (e*.whose == .shortcut or e*.whose == .as_pressed or e*.whose == .program and e*.event == .text) {
+            oom(this*.queue mut&.insert(this*.a, later, e*.event));
+            later += 1;
+            continue;
+        }
+        taken := e*.used or e*.whose == .ask and s*.used or e*.whose == .as_pressed and has(s*.mine&, code_of(e*.event&));
+        if e*.whose == .ask or e*.whose == .shortcut or e*.whose == .as_pressed {
+            hold(this, e*.event&, taken);
+            if e*.event.key => k: { s*.typed_by = .both if !k.down else .ui if taken else .program }
+        }
+        if !taken { oom(s*.unhandled mut&.append(this*.a, e*.event)) }
+    }
+};
+
+// ---------------------------------------------------------------- for programs
+
+// The events of this frame that weren't meant for the Ui, in their order:
+// presses, moves and the wheel where it shows nothing, keys no widget had a
+// use for, a gamepad's while the Ui doesn't have it, and what is for
+// everyone (`.quit`, `.resized`). For a program with input of its own, a
+// game under its panels, instead of the window's events. Call it after
+// `end`; the list is good until the next `begin`.
+//
+//     list := u.end();
+//     for e: in u.unhandled() { game.handle(e*) }
+//
+// What was pressed outside the Ui is let go outside, and what was pressed
+// in it, in it.
+Ui.unhandled := proc(this: *Self) -> *[]media.Event {
+    return this*.share.unhandled.elems;
+};
+
+// Whether the pointer is the Ui's: over something it shows, holding one of
+// its widgets, or a pop-up or a dialog is open. For what a program shows
+// under the pointer (the tile it is on); its clicks and moves come sorted
+// from `unhandled`.
+Ui.wants_pointer := proc(this: *Self) -> bool {
+    if this*.share.away { return false }
+    return holds_button(this*.share.mine&) or takes_all(this) or over(this, this*.input.mouse);
+};
+
+// Whether the keyboard is the Ui's: a text widget has it, or a pop-up or a
+// dialog is open. For a program that looks at which keys are down
+// (`Window.key`...); the presses come sorted from `unhandled`.
+Ui.wants_keyboard := proc(this: *Self) -> bool {
+    return this*.text_input != null or takes_all(this) or this*.modal != null;
+};
+
+// Whether the key `k` went down in this frame, for a widget that then does
+// something with it: it is the widget's, and doesn't come to the program
+// (`unhandled`). `u.input.key(k)` only looks.
+Ui.take_key := proc(this: *mut Self, k: media.Key) -> bool {
+    if !this*.input&.key(k) { return false }
+    this*.share.used = true;
+    return true;
+};
+
+// Said by a text widget: `id` types when it has the keyboard, so the keys
+// that type are its (a widget of one's own that takes `u.input.typed`).
+Ui.types_here := proc(this: *mut Self, id: u64) {
+    oom(this*.share.texts mut&.append(this*.a, id));
+};

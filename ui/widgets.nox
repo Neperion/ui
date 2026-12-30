@@ -308,8 +308,8 @@ Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32
     if focused {
         this.keep_arrows(true, false);
         step := (hi - lo) / 20.0;
-        if this*.input&.key(.left) { value* = value* - step }
-        if this*.input&.key(.right) { value* = value* + step }
+        if this.take_key(.left) { value* = value* - step }
+        if this.take_key(.right) { value* = value* + step }
     }
     if this.asked_number(id, f64.from(value*), f64.from(lo), f64.from(hi), f64.from((hi - lo) / 20.0))? => v: { value* = f32.from(v) }
     if value* < lo { value* = lo }

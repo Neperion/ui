@@ -1,0 +1,256 @@
+// A game under its panels gets what is meant for it, and only that
+// (`Ui.unhandled`, `Ui.overlay`): what other libraries' overlays get wrong,
+// one after the other.
+//
+//     nox run tests/overlay_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media");
+
+W := 640;
+H := 480;
+NONE := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+CTRL := media.Mods{ .shift = false, .ctrl = true, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+SIZES := ["Small"&, "Large"&];
+NOTHING: [0]Ev = [];
+Ev := media.Event;
+
+move := proc(p: [2]f32) -> Ev { return .{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } } };
+press := proc(p: [2]f32, b: media.Button = .left) -> Ev { return .{ .button = .{ .button = b, .down = true, .x = p[0], .y = p[1], .clicks = 1 } } };
+let_go := proc(p: [2]f32, b: media.Button = .left) -> Ev { return .{ .button = .{ .button = b, .down = false, .x = p[0], .y = p[1] } } };
+key := proc(k: media.Key, mods: media.Mods = NONE) -> Ev { return .{ .key = .{ .key = k, .down = true, .repeat = false, .mods = mods } } };
+key_up := proc(k: media.Key, mods: media.Mods = NONE) -> Ev { return .{ .key = .{ .key = k, .down = false, .repeat = false, .mods = mods } } };
+again := proc(k: media.Key) -> Ev { return .{ .key = .{ .key = k, .down = true, .repeat = true, .mods = NONE } } };
+text := proc(c: char) -> Ev { return .{ .text = c } };
+wheel := proc(dy: f32) -> Ev { return .{ .wheel = .{ .dx = 0.0, .dy = dy } } };
+pad := proc(b: media.PadButton, down: bool) -> Ev { return .{ .pad_button = .{ .pad = 1, .button = b, .down = down } } };
+stick := proc(v: f32) -> Ev { return .{ .pad_axis = .{ .pad = 1, .axis = .left_y, .value = v } } };
+finger := proc(id: u32, phase: media.FingerPhase, p: [2]f32) -> Ev { return .{ .finger = .{ .id = id, .phase = phase, .x = p[0], .y = p[1] } } };
+pen := proc(phase: media.PenPhase, p: [2]f32) -> Ev { return .{ .pen = .{ .phase = phase, .x = p[0], .y = p[1] } } };
+
+still := proc() -> f64 { return 100.0 };
+
+static captured: bool = false;
+
+is_captured := proc(ctx: usize) -> bool { return captured };
+no_cursor := proc(ctx: usize, shape: media.Cursor) { };
+no_input := proc(ctx: usize, input: ?media.TextInput) { };
+no_composition := proc(ctx: usize) -> media.Composition { return .{ .text = ""&, .caret = 0 } };
+
+// A game: a picture of its own (nothing here), a panel at the left with
+// widgets, a health bar at the top right, a line of chat when T is pressed.
+Game := struct {
+    u: ui.Ui,
+    chat: String = .{ },
+    chatting: bool = false,
+    opened: bool = false,       // the chat opened in the last frame: it takes the keyboard
+    music: bool = false,
+    volume: f32 = 0.0,
+    size: usize = 0,
+    shots: u32 = 0,
+    paused: bool = false,
+    saved: u32 = 0,
+    frames: u32 = 0,
+    // what came to it, a word each
+    got: String = .{ },
+};
+
+Game.frame := proc(this: *mut Self, events: *[]Ev) {
+    u := this*.u mut&;
+    this*.frames += 1;
+    u.begin([W, H], events);
+    u.row(.{ .width = .grow, .height = .grow, .padding = ui.Insets.all(10.0) }, proc() {
+        u.panel(.{ .width = .{ .fixed = 200.0 }, .gap = 8.0 }, proc() {
+            u.label("Panel");
+            if u.button("Shoot") { this*.shots += 1 }
+            _ = u.checkbox("Music", this*.music mut&);
+            _ = u.slider("volume"&, this*.volume mut&, 0.0, 1.0);
+            _ = u.dropdown("size"&, SIZES&[..], this*.size mut&);
+        });
+        u.spacer();
+        u.column(.{ .width = .{ .fixed = 100.0 }, .height = .{ .fixed = 20.0 }, .fill = u*.theme.accent, .through = true }, proc() {
+            u.label("Health");
+        });
+    });
+    if this*.chatting {
+        u.column(.{ .float = .{ .window = true, .fy = 1.0, .ay = 1.0 }, .width = .{ .fixed = 300.0 } }, proc() {
+            if this*.opened { u*.focus = u.peek_id("chat"&) }
+            this*.opened = false;
+            if u.text_field("chat"&, this*.chat mut&) { this*.chatting = false }
+        });
+    }
+    u.dialog("pause"&, this*.paused mut&, "Paused", proc() {
+        if u.button("Go on") { this*.paused = false }
+        _ = u.button("Leave");
+    });
+    if u.shortcut("Ctrl+S"&) { this*.saved += 1 }
+    _ = u.end();
+    for e: in u.unhandled() { this.take(e) }
+};
+
+// The game's own hands.
+Game.take := proc(this: *mut Self, e: *Ev) {
+    a := std.heap.allocator;
+    out := this*.got mut&;
+    ok: Result(std.mem.AllocError) = .ok;
+    switch e* {
+        .motion do { ok = out.append(a, "move "&) }
+        .button => b: do { ok = out.print(a, f"{b.button}{"+"& if b.down else "-"&} ") }
+        .wheel do { ok = out.append(a, "wheel "&) }
+        .key => k: do {
+            ok = out.print(a, f"{k.key}{"="& if k.repeat else "+"& if k.down else "-"&} ");
+            if k.key == .t and k.down and !k.repeat {
+                this*.chatting = true;
+                this*.opened = true;
+            }
+        }
+        .text => c: do {
+            ok = out.append_char(a, c);
+            if ok == .ok { ok = out.append(a, " "&) }
+        }
+        .pad_button => b: do { ok = out.print(a, f"{b.button}{"+"& if b.down else "-"&} ") }
+        .pad_axis => x: do { ok = out.print(a, f"stick{x.value} ") }
+        .finger => f: do { ok = out.print(a, f"finger{f.id}{f.phase} ") }
+        .pen => p: do { ok = out.print(a, f"pen{p.phase} ") }
+        .quit do { ok = out.append(a, "quit "&) }
+        .resized do { ok = out.append(a, "resized "&) }
+        .focus => on: do { ok = out.print(a, f"focus {on} ") }
+        else { ok = out.print(a, f"{e*} ") }
+    }
+    if ok != .ok { panic("memory") }
+};
+
+// The events, then frames until the Ui has nothing left to do; whether the
+// game got `want`.
+Game.gets := proc(this: *mut Self, events: *[]Ev, want: *str) -> bool {
+    this*.got mut&.clear();
+    this.frame(events);
+    this.frame(NOTHING&[..]);           // (it draws all the time, as games do)
+    for _ in 0..100 {
+        if !this*.u.changed and this*.u.queue.elems.len == 0 { break }
+        this.frame(NOTHING&[..]);
+    }
+    got: *str = this*.got.text;
+    if got.len > 0 { got = got.part(0, got.len - 1) }
+    if got.eq(want) { return true }
+    println(f"     the game got '{got}', not '{want*}'");
+    return false;
+};
+
+Game.center := proc(this: *Self, shown: *str) -> [2]f32 {
+    r := this*.u&.rect_of_text(shown)? orelse panic(f"nothing shows '{shown*}'");
+    return [r.x + r.w / 2.0, r.y + r.h / 2.0];
+};
+
+main := proc() -> i32 {
+    game := Game{ .u = ui.Ui.new(std.heap.allocator, ui.Theme.dark()) };
+    g := game mut&;
+    u := g*.u mut&;
+    defer {
+        g*.chat mut&.drop(std.heap.allocator);
+        g*.got mut&.drop(std.heap.allocator);
+        u.drop();
+    }
+    u*.motion = false;
+    u*.clock = still&;
+    u*.overlay = true;
+    u*.host = .{ .ctx = 0, .set_cursor = no_cursor&, .text_input = no_input&, .composition = no_composition&, .captured = is_captured& };
+    failed: u32 = 0;
+    check := proc(ok: bool, what: *str) {
+        println(f"{"ok  "& if ok else "FAIL"&} {what*}");
+        if !ok { failed += 1 }
+    };
+    _ = g.gets([Ev{ .focus = true }]&[..], ""&);
+
+    out := [400.0, 300.0];      // the game, where nothing is over it
+    shoot := g.center("Shoot"&);
+    music := g.center("Music"&);
+    room := [shoot[0] + 60.0, g.center("Panel"&)[1]];     // the panel, between its widgets
+    slider := [music[0], music[1] + 28.0];
+
+    // the pointer
+    check(g.gets([move(out), press(out), let_go(out), wheel(1.0)]&[..], "move .left+ .left- wheel"&), "a click and the wheel beside the panel are the game's"&);
+    check(g.gets([move(shoot), press(shoot), let_go(shoot), wheel(1.0)]&[..], ""&) and g*.shots == 1, "over a button they are the Ui's"&);
+    check(g.gets([move(room), press(room), let_go(room), wheel(1.0)]&[..], ""&) and !u*.input.down[0], "and over the panel's empty room"&);
+    bar := g.center("Health"&);
+    check(g.gets([move(bar), press(bar), let_go(bar)]&[..], "move .left+ .left-"&), "a health bar lets them `through` to the game"&);
+    check(g.gets([press(out), move(shoot), let_go(shoot), press(shoot), let_go(shoot)]&[..], ".left+ move .left-"&) and g*.shots == 2, "a drag of the game's ends in the game, over a button too, and presses nothing"&);
+    _ = g.gets([move(out), press(out), move(shoot)]&[..], ""&);
+    check(u*.hovered == 0 and !u.wants_pointer(), "and lights nothing up on its way"&);
+    check(g.gets([let_go(shoot)]&[..], ".left-"&) and u.wants_pointer(), "until it is let go"&);
+    check(g.gets([move(slider), press(slider), move(out), move([2000.0, 9.0]), let_go([2000.0, 9.0]), move(out)]&[..], "move"&) and g*.volume == 1.0, "a slider's drag ends at the slider, over the game too"&);
+    check(g.gets([press(slider), press(out, .right), let_go(out, .right), let_go(slider)]&[..], ".right+ .right-"&), "each button goes its own way"&);
+    u*.cursor_outside = .crosshair;
+    _ = g.gets([move(out)]&[..], "move"&);
+    aim := u*.cursor == .crosshair;
+    _ = g.gets([move(room)]&[..], ""&);
+    check(aim and u*.cursor == .arrow, "the game's pointer over the game, the Ui's over the panel"&);
+    captured = true;
+    shots := g*.shots;
+    check(g.gets([move(shoot), press(shoot), let_go(shoot), wheel(1.0)]&[..], "move .left+ .left- wheel"&) and g*.shots == shots, "a captured pointer is the game's, wherever it was"&);
+    captured = false;
+    check(g.gets([finger(1, .down, out), finger(2, .down, room), finger(1, .moved, room), finger(2, .moved, out), finger(1, .up, room), finger(2, .up, out)]&[..], "finger1.down finger1.moved finger1.up"&), "each finger is whose it came down on"&);
+    check(g.gets([pen(.near, out), pen(.moved, out), pen(.moved, room), pen(.down, room), pen(.moved, out), pen(.up, out), pen(.down, out), pen(.moved, room), pen(.up, room)]&[..], "pen.near pen.moved pen.down pen.moved pen.up"&), "a pen too"&);
+
+    // the keys, with nothing of the Ui's typed into
+    check(g.gets([key(.w), key(.space), text(' '), key(.tab), key(.up), again(.up), key_up(.up), key_up(.tab), key_up(.space), key_up(.w)]&[..], ".w+ .space+   .tab+ .up+ .up= .up- .tab- .space- .w-"&) and u*.focus == 0, "Tab, Space and the arrows are the game's"&);
+    g*.frames = 0;
+    _ = g.gets([key(.w), key(.a), key(.space), press(out), move(out), let_go(out)]&[..], ".w+ .a+ .space+ .left+ move .left-"&);
+    check(g*.frames == 2, "and what is the game's comes in one frame, however much it is"&);
+    was := g*.music;
+    check(g.gets([key_up(.w), key_up(.a), key_up(.space), press(music), let_go(music), key(.space), text(' '), key_up(.space)]&[..], ".w- .a- .space- .space+   .space-"&) and g*.music != was, "after a click on a checkbox too: Space jumps, it doesn't tick it again"&);
+    check(g.gets([key(.left_ctrl, CTRL), key(.s, CTRL), key_up(.s, CTRL), key(.d, CTRL), key_up(.d, CTRL), key_up(.left_ctrl)]&[..], ".left_ctrl+ .d+ .d- .left_ctrl-"&) and g*.saved == 1, "a shortcut is the Ui's, the other keys with Ctrl aren't"&);
+
+    // the chat
+    check(g.gets([key(.w), key(.t), text('t'), again(.t), text('t')]&[..], ".w+ .t+ t .t= t"&) and u.wants_keyboard(), "T opens the chat"&);
+    check(g.gets([again(.t), text('t'), key_up(.t)]&[..], ".t= t .t-"&) and g*.chat.text.len == 0, "and isn't typed into it, held neither"&);
+    check(g.gets([key(.h), text('h'), key_up(.h), key(.i), text('i'), key_up(.i), key(.space), text(' '), key_up(.space)]&[..], ""&) and g*.chat.text.eq("hi "&), "what is typed there stays there"&);
+    check(g.gets([key_up(.w)]&[..], ".w-"&), "the key held since before is let go in the game"&);
+    check(g.gets([key(.f5), key_up(.f5), key(.s, CTRL), key_up(.s, CTRL), key(.left), key_up(.left)]&[..], ".f5+ .f5-"&) and g*.saved == 2, "keys that type nothing go on to it, but the ones a shortcut or the field takes"&);
+    check(g.gets([key(.x), text('x'), press(out), key_up(.x), let_go(out), key(.w), text('w')]&[..], ".left+ .left- .w+ w"&) and u*.focus == 0 and g*.chat.text.eq("hix "&), "a click in the game takes the keyboard back"&);
+    _ = g.gets([key_up(.w)]&[..], ".w-"&);
+    g*.chatting = false;
+    g*.chat mut&.clear();
+    _ = g.gets(NOTHING&[..], ""&);
+    g.frame([key(.t), text('t')]&[..]);
+    check(g.gets([key(.h), text('h'), key(.o), text('o')]&[..], ""&) and g*.chat.text.eq("ho"&), "nothing typed right after T is lost"&);
+    check(g.gets([key_up(.t), key_up(.h), key_up(.o), key(.enter), key_up(.enter), key(.enter), key_up(.enter)]&[..], ".t- .enter+ .enter-"&), "Enter closes it, the next one is the game's"&);
+
+    // a list open
+    small := g.center("Small"&);
+    check(g.gets([move(small), press(small), let_go(small), move(out), press(out), let_go(out), press(out), let_go(out)]&[..], ".left+ .left-"&), "a click beside an open list closes it, and is no shot"&);
+
+    // a gamepad, and a dialog
+    check(g.gets([pad(.south, true), pad(.dpad_down, true), pad(.dpad_down, false), pad(.south, false), stick(1.0)]&[..], ".south+ .dpad_down+ .dpad_down- .south- stick1.0"&) and u*.focus == 0, "a gamepad is the game's"&);
+    g*.paused = true;
+    _ = g.gets(NOTHING&[..], ""&);
+    first := u*.focus;
+    check(g.gets([stick(0.9), stick(0.1), key(.w), key_up(.w), text('w'), move(out), press(out), let_go(out), wheel(1.0)]&[..], "stick0.9 stick0.1"&) and g*.paused, "but in a dialog: only the stick held since before is let go in the game"&);
+    check(u*.focus == first and first != 0, "and moves nothing in the dialog"&);
+    check(g.gets([pad(.dpad_down, true), pad(.dpad_down, false)]&[..], ""&) and u*.focus != first, "its buttons move through the dialog"&);
+    check(g.gets([pad(.dpad_up, true), pad(.dpad_up, false), pad(.south, true)]&[..], ""&) and !g*.paused, "and press its buttons"&);
+    check(g.gets([pad(.south, false), pad(.south, true), pad(.south, false)]&[..], ".south+ .south-"&), "then it is the game's again"&);
+    g*.paused = true;
+    _ = g.gets(NOTHING&[..], ""&);
+    _ = g.gets([stick(1.0), key(.escape)]&[..], ""&);
+    check(!g*.paused and g.gets([stick(0.8), stick(0.0), stick(1.0), stick(0.0)]&[..], "stick1.0 stick0.0"&), "a stick held in the dialog is let go there"&);
+
+    // what is for everyone
+    check(g.gets([Ev{ .quit }, .{ .resized = [W, H] }, .{ .focus = false }, .{ .focus = true }]&[..], "quit resized focus false focus true"&), "the window's own events always come"&);
+
+    // a window the Ui fills
+    u*.overlay = false;
+    _ = g.gets(NOTHING&[..], ""&);
+    check(g.gets([move(out), press(out), let_go(out), wheel(1.0)]&[..], ""&), "in a window with a background the pointer is the Ui's"&);
+    check(g.gets([key(.f5), key_up(.f5), key(.tab), key_up(.tab), key(.f), text('f'), key_up(.f)]&[..], ".f5+ .f5- .f+ f .f-"&) and u*.focus != 0, "Tab moves the keyboard, a key no widget uses is the program's"&);
+    n := g*.shots;
+    check(g.gets([key(.space), text(' '), key_up(.space), key(.left_shift), key(.f1), key_up(.f1), key_up(.left_shift)]&[..], ".left_shift+ .f1+ .f1- .left_shift-"&) and g*.shots == n + 1, "Space presses the button and stays there"&);
+
+    if failed > 0 {
+        println(f"{failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};
