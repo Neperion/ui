@@ -356,6 +356,7 @@ Edit.undo := proc(this: *mut Self, back: bool) {
         mut_snap := snap;
         mut_snap.text mut&.drop(u*.a);
         h*.kind = 0;
+        u*.select_unit = 1;
         this*.fresh = false;
         this*.changed = true;
         this*.moved = true;
@@ -410,6 +411,7 @@ Edit.replace := proc(this: *mut Self, lo: usize, hi: usize, text: *str, kind: u8
     this*.m*.cursor = lo + insert.len;
     this*.m*.anchor = this*.m*.cursor;
     this*.m*.goal = -1.0;
+    this*.u*.select_unit = 1;           // (a drag that goes on: from the caret, the words are others)
     this*.fresh = false;
     this*.changed = true;
     this*.moved = true;
@@ -613,7 +615,9 @@ Edit.menu := proc(this: *mut Self, i: u32) {
         if u.menu_item(f"{w.select_all}", "Ctrl+A"&) { picked = .select_all }
     });
     if picked? => c: {
+        this.own_history();             // (another widget's isn't undone here)
         this.command(c);
+        u*.history.after = core.hash_bytes(0, this.text());
         u*.focus = this*.id;
         u*.changed = true;
     }
@@ -635,7 +639,10 @@ Edit.mouse := proc(this: *mut Self, pressed: bool, held: bool, at: usize) {
         }
         this*.m*.goal = -1.0;
     } else if held and u*.input.moved {
-        if u*.select_unit == 1 {
+        // (the program may have changed the text since the press)
+        text := this.text();
+        known := u*.select_from[1] <= text.len and text.is_boundary(u*.select_from[0]) and text.is_boundary(u*.select_from[1]);
+        if u*.select_unit == 1 or !known {
             this.go(at, true);
         } else {
             (lo:, hi:) = this.unit_at(at);

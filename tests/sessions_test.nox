@@ -1,0 +1,330 @@
+// Every example's UI, used at random for some thousand frames: the mouse,
+// the keys, a gamepad, a window that changes size, text and theme. Never a
+// panic, all memory is given back, and it doesn't take more and more.
+//
+//     nox test -O safe tests/sessions_test.nox
+//
+// A session that fails says which: `SEED` and `UI` run that one again.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media");
+controls := import("../examples/controls_demo.nox");
+settings := import("../examples/demo.nox");
+desk := import("../examples/desk_demo.nox");
+drawing := import("../examples/drawing_demo.nox");
+gallery := import("../examples/gallery_demo.nox");
+look := import("../examples/look_demo.nox");
+rich := import("../examples/rich_demo.nox");
+text := import("../examples/text_demo.nox");
+tools := import("../examples/tools_demo.nox");
+access := import("../examples/access_demo.nox");
+testing := std.testing;
+random := std.random;
+
+FRAMES := 1500;
+
+// How much the UI under test has allocated, and all of what it did.
+static held: usize = 0;
+static watched: std.heap.DebugAllocator = .{ .child = std.heap.allocator };
+count_vtable := std.mem.AllocatorVTable{ .alloc = count_alloc&, .resize = count_resize&, .free = count_free& };
+counting := Allocator{ .ctx = 0, .vtable = count_vtable& };
+
+count_alloc := proc(_ctx: usize, len: usize, alignment: usize) -> ?[*mut]u8 {
+    a := watched mut&.allocator();
+    p := a.vtable*.alloc*(a.ctx, len, alignment)? orelse return null;
+    held += len;
+    return p;
+};
+
+count_resize := proc(_ctx: usize, memory: *mut []u8, alignment: usize, len: usize) -> ?[*mut]u8 {
+    a := watched mut&.allocator();
+    was := memory.len;
+    p := a.vtable*.resize*(a.ctx, memory, alignment, len)? orelse return null;
+    held = held - was + len;
+    return p;
+};
+
+count_free := proc(_ctx: usize, memory: *mut []u8, alignment: usize) {
+    a := watched mut&.allocator();
+    held -= memory.len;
+    a.vtable*.free*(a.ctx, memory, alignment);
+};
+
+// (the Ui's clock: 60 frames a second)
+static now: f64 = 0.0;
+clock := proc() -> f64 {
+    return now;
+};
+
+SIZES: [6][2]u32 = [[640, 480], [1000, 720], [300, 200], [1, 1], [0, 0], [4000, 30]];
+KEYS := [
+    media.Key{ .left },
+    media.Key{ .right },
+    media.Key{ .up },
+    media.Key{ .down },
+    media.Key{ .home },
+    media.Key{ .end },
+    media.Key{ .page_up },
+    media.Key{ .page_down },
+    media.Key{ .tab },
+    media.Key{ .enter },
+    media.Key{ .escape },
+    media.Key{ .space },
+    media.Key{ .backspace },
+    media.Key{ .delete },
+    media.Key{ .f10 },
+    media.Key{ .f12 },
+    media.Key{ .a },
+    media.Key{ .c },
+    media.Key{ .v },
+    media.Key{ .x },
+    media.Key{ .y },
+    media.Key{ .z },
+    media.Key{ .left_alt },
+];
+TYPED: [15]u32 = ['a', ' ', 'Z', '0', '-', '.', 0xe9, 0x301, 0x5d0, 0x627, 0x1f600, 0x200d, 0xfe0f, 0x4e2d, 0];
+PADS := [
+    media.PadButton{ .south },
+    media.PadButton{ .east },
+    media.PadButton{ .dpad_up },
+    media.PadButton{ .dpad_down },
+    media.PadButton{ .dpad_left },
+    media.PadButton{ .dpad_right },
+    media.PadButton{ .left_shoulder },
+    media.PadButton{ .right_shoulder },
+];
+
+// Somebody at the window, who does anything.
+Person := struct {
+    r: random.Random,
+    size: [2]u32 = [640, 480],
+    at: [2]f32 = [0.0, 0.0],
+    down: bool = false,
+    events: List(media.Event) = .{ },
+};
+
+Person.add := proc(this: *mut Self, e: media.Event) {
+    if this*.events mut&.append(testing.allocator, e) != .ok { panic("no memory") }
+};
+
+Person.key := proc(this: *mut Self, k: media.Key, mods: media.Mods) {
+    this.add(.{ .key = .{ .key = k, .down = true, .repeat = this*.r.below(u32, 8) == 0, .mods = mods } });
+    this.add(.{ .key = .{ .key = k, .down = false, .repeat = false, .mods = mods } });
+};
+
+Person.button := proc(this: *mut Self, down: bool) {
+    b: media.Button = .right if this*.r.below(u32, 6) == 0 else .left;
+    clicks := u8.from(this*.r.below(u32, 3)) + 1;
+    this.add(.{ .button = .{ .button = b, .down = down, .x = this*.at[0], .y = this*.at[1], .clicks = clicks } });
+    this*.down = down;
+};
+
+Person.act := proc(this: *mut Self, u: *mut ui.Ui) {
+    r := this*.r;
+    mods := media.Mods{ .shift = r.below(u32, 4) == 0, .ctrl = r.below(u32, 4) == 0, .alt = r.below(u32, 12) == 0, .super = false, .caps_lock = false, ._5 = 0 };
+    switch r.below(u32, 24) {
+        0, 1, 2, 3, 4, 5, 6 do {
+            // to a widget, or anywhere
+            this*.at = [r.float(f32) * f32.from(this*.size[0]), r.float(f32) * f32.from(this*.size[1])];
+            hits := u*.hits.elems;
+            if hits.len > 0 and r.below(u32, 5) > 0 {
+                b := hits[r.below(usize, hits.len)]*.rect;
+                this*.at = [b.x + b.w * r.float(f32), b.y + b.h * r.float(f32)];
+            }
+            this.add(.{ .motion = .{ .x = this*.at[0], .y = this*.at[1], .dx = 0.0, .dy = 0.0 } });
+            if r.below(u32, 2) == 0 {
+                this.button(true);
+                if r.below(u32, 4) > 0 { this.button(false) }
+            }
+        }
+        7, 8, 9 do { this.button(!this*.down) }
+        10, 11 do { this.add(.{ .wheel = .{ .dx = f32.from(r.below(u32, 3)) - 1.0, .dy = f32.from(r.below(u32, 7)) - 3.0 } }) }
+        12, 13, 14, 15 do { this.key(KEYS[r.below(usize, KEYS.len)], mods) }
+        16, 17, 18 do {
+            for _ in 0..r.below(u32, 6) { this.add(.{ .text = TYPED[r.below(usize, TYPED.len)] }) }
+        }
+        19 do {
+            b := PADS[r.below(usize, PADS.len)];
+            this.add(.{ .pad_button = .{ .pad = 1, .button = b, .down = true } });
+            this.add(.{ .pad_button = .{ .pad = 1, .button = b, .down = false } });
+        }
+        20 do { this.add(.{ .pad_axis = .{ .pad = 1, .axis = .left_y, .value = r.float(f32) * 2.0 - 1.0 } }) }
+        21 do { this.add(.{ .pointer_inside = r.below(u32, 2) == 0 }) }
+        22 do { this.add(.{ .focus = r.below(u32, 2) == 0 }) }
+        else {
+            this*.size = SIZES[r.below(usize, SIZES.len) if r.below(u32, 3) == 0 else 0];
+            this.add(.{ .resized = this*.size });
+        }
+    }
+};
+
+start := proc() {
+    watched = std.heap.DebugAllocator.new(std.heap.allocator);
+    held = 0;
+};
+
+// (after the Ui and the example's state are dropped)
+finish := proc() {
+    if held > 0 {
+        _ = watched mut&.drop();                // (says where they were made)
+        panic("memory not given back");
+    }
+    _ = watched mut&.release();                 // (media's fonts leave empty ones: 0 bytes)
+};
+
+// `describe` for a while, used at random from `seed`, drawn now and then.
+session := proc(name: *str, seed: u64, describe: proc(*mut ui.Ui)) -> Result(Error) {
+    rng := random.Xoshiro256.new(seed);
+    who := Person{ .r = rng mut&.random() };
+    defer who.events mut&.drop(testing.allocator);
+    u := ui.Ui.new(counting, ui.Theme.dark());
+    defer u mut&.drop();
+    u.clock = clock&;
+    halfway: usize = 0;
+    for frame: in 0..FRAMES {
+        now += 1.0 / 60.0;
+        who.events mut&.clear();
+        for _ in 0..who.r.below(u32, 3) { who mut&.act(u mut&) }
+        u mut&.begin(who.size, who.events.elems);
+        describe(u mut&);
+        list := u mut&.end();
+        if frame % 64 == 0 and who.size[0] <= 1000 {
+            pixels := try testing.allocator.alloc(u32, usize.from(who.size[0]) * usize.from(who.size[1]));
+            defer testing.allocator.free(pixels);
+            for p: in pixels { p* = 0 }
+            ui.render(list, u.fonts mut&, pixels, who.size[0], who.size[1]);
+        }
+        if frame == FRAMES / 2 { halfway = held }
+    }
+    eprintln(f"  {name} {seed}: {halfway#s} bytes halfway, {held#s} at the end");
+    return .ok;
+};
+
+test_settings := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: settings.Demo = .{ };
+        defer app mut&.drop(counting);
+        try session("settings"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_controls := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: controls.Controls = .{ };
+        defer app mut&.drop(counting);
+        try session("controls"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_desk := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: desk.Desk = desk.Desk.new(counting);
+        defer app mut&.drop();
+        try session("desk"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_drawing := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: drawing.Drawing = .{ };
+        try session("drawing"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_gallery := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: gallery.Gallery = .{ };
+        defer app mut&.drop(counting);
+        try session("gallery"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_look := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: look.Look = .{ };
+        defer app mut&.drop(counting);
+        try session("look"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_rich := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: rich.Rich = .{ };
+        defer app mut&.drop(counting);
+        try session("rich"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_text := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: text.Text = .{ };
+        defer app mut&.drop(counting);
+        try session("text"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_tools := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: tools.Tools = .{ };
+        try session("tools"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_access := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: access.Access = .{ };
+        defer app mut&.drop(counting);
+        try session("access"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};

@@ -11,7 +11,7 @@ using std.prelude;
 ui := import("../ui.nox");
 desk := import("../examples/desk_demo.nox");
 image := import("media/image.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 W := 960;
 H := 640;
@@ -284,6 +284,15 @@ main := proc() -> Result(Error) {
     r.check(!dock.read("dock 1 0\nsplit 0 4294967295 1 0.5 1 2\n"&), "a layout that doesn't hang together isn't read"&);
     r.check(!dock.read("hello\n"&) and dock.write(a).len == text.len, "nor what isn't one: the layout stays"&);
     r.idle();
+    r.idle();
+
+    // ---- a button in a floating pane that makes the dock anew
+    dock.float(desk.LAYOUT, .{ .x = 300.0, .y = 200.0, .w = 420.0, .h = 200.0 });
+    dock.float(desk.NOTES, .{ .x = 20.0, .y = 20.0, .w = 200.0, .h = 120.0 });
+    r.idle();
+    r.idle();
+    r.click("Reset"&);
+    r.check(!dock.floating(desk.LAYOUT) and !dock.floating(desk.NOTES) and dock.group_of(desk.NOTES) != null, "Reset pressed in a floating pane puts all back"&);
     r.idle();
 
     // ---- files from another program
