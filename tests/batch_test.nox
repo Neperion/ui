@@ -1,0 +1,488 @@
+// The worker example (examples/batch_work.nox and what is around it): the
+// limits hold, a finished job is always collected, stopping and going on
+// does every job once, and the window answers while jobs run.
+//
+//     nox run tests/batch_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+image := import("media/image.nox");
+work := import("../examples/batch_work.nox");
+pictures := import("../examples/batch_pictures.nox");
+batch_demo := import("../examples/batch_demo.nox");
+
+atomic := std.atomic;
+Batch := work.Batch;
+Job := work.Job;
+Outcome := work.Outcome;
+
+static failed: u32 = 0;
+
+check := proc(ok: bool, what: *str) {
+    if ok {
+        println(f"ok   {what*}");
+    } else {
+        println(f"FAIL {what*}");
+        failed += 1;
+    }
+};
+
+pause := proc() {
+    _ = std.time.sleep(std.Stream.blocking(), 100_000);
+};
+
+// Frames until `there` is true; false after some five seconds without.
+until := proc(b: *mut Batch, there: proc() -> bool) -> bool {
+    for _ in 0..30_000 {
+        b.step();
+        if there() { return true }
+        pause();
+    }
+    return false;
+};
+
+// ---- an allocator that counts: what is held, and the most there was
+
+static held: atomic.Value(usize) = .{ .raw = 0 };
+static most: atomic.Value(usize) = .{ .raw = 0 };
+
+count := proc(more: usize, less: usize) {
+    // (what goes, first: a block that moved is one block)
+    now := held mut&.fetch_sub(less, .relaxed) - less + more;
+    _ = held mut&.fetch_add(more, .relaxed);
+    _ = most mut&.fetch_max(now, .relaxed);
+};
+
+count_alloc := proc(_ctx: usize, len: usize, alignment: usize) -> ?[*mut]u8 {
+    a := std.heap.allocator;
+    p := a.vtable*.alloc*(a.ctx, len, alignment)? orelse return null;
+    count(len, 0);
+    return p;
+};
+
+count_resize := proc(_ctx: usize, memory: *mut []u8, alignment: usize, len: usize) -> ?[*mut]u8 {
+    a := std.heap.allocator;
+    was := memory.len;
+    p := a.vtable*.resize*(a.ctx, memory, alignment, len)? orelse return null;
+    count(len, was);
+    return p;
+};
+
+count_free := proc(_ctx: usize, memory: *mut []u8, alignment: usize) {
+    a := std.heap.allocator;
+    count(0, memory.len);
+    a.vtable*.free*(a.ctx, memory, alignment);
+};
+
+count_vtable := std.mem.AllocatorVTable{ .alloc = count_alloc&, .resize = count_resize&, .free = count_free& };
+counting := Allocator{ .ctx = 0, .vtable = count_vtable& };
+
+// ---- jobs that end when the test says so
+
+MAX := 400;
+
+static costs: [MAX]usize = undefined;                       // each job's
+static open: [MAX]atomic.Value(bool) = undefined;           // whether it may end
+static runs: [MAX]atomic.Value(u32) = undefined;            // how often it ran to its end
+static bad: [MAX]bool = undefined;                          // whether it fails
+static live: atomic.Value(usize) = .{ .raw = 0 };           // jobs running, as the workers see it
+static live_cost: atomic.Value(usize) = .{ .raw = 0 };
+static broke: atomic.Value(u32) = .{ .raw = 0 };            // times a worker saw a limit passed
+static limits: work.Limits = .{ };
+
+gate_measure := proc(_batch: *mut Batch, job: *mut Job) -> Result(*str, usize) {
+    if costs[job*.index] == usize.max { return .{ .err = "can't be measured"& } }
+    return .{ .ok = costs[job*.index] };
+};
+
+gate_run := proc(batch: *mut Batch, job: *mut Job) -> Outcome {
+    i := job*.index;
+    jobs := live mut&.fetch_add(1, .seq_cst) + 1;
+    cost := live_cost mut&.fetch_add(costs[i], .seq_cst) + costs[i];
+    if jobs > limits.workers or jobs > 1 and cost > limits.memory { _ = broke mut&.fetch_add(1, .relaxed) }
+    defer {
+        _ = live_cost mut&.fetch_sub(costs[i], .seq_cst);
+        _ = live mut&.fetch_sub(1, .seq_cst);
+    }
+    while !open[i]&.load(.acquire) {
+        if !batch.go(job, 1) { return .stopped }
+        pause();
+    }
+    _ = runs[i] mut&.fetch_add(1, .relaxed);
+    if bad[i] { return .{ .failed = "made to fail"& } }
+    return .done;
+};
+
+GATES := work.Work{ .measure = gate_measure&, .run = gate_run& };
+
+// A batch of a job for each cost, none of them started.
+gates := proc(l: work.Limits, of: *[]usize) -> *mut Batch {
+    limits = l;
+    b := Batch.start(counting, GATES, l).ok orelse panic("no threads");
+    for cost: in of, i: usize in 0.. {
+        costs[i] = cost*;
+        open[i] = .{ .raw = false };
+        runs[i] = .{ .raw = 0 };
+        bad[i] = false;
+        name: [16]u8 = undefined;
+        _ = b.add(f"job {i}".write_to(name mut&).ok orelse ""&);
+    }
+    return b;
+};
+
+let_end := proc(i: usize) {
+    open[i] mut&.store(true, .release);
+};
+
+state := proc(b: *mut Batch, i: usize) -> work.State {
+    return b*.jobs.elems[i]**.state;
+};
+
+// The report's case. Three jobs run in a budget of 100. The first ends, and
+// the next in line needs more than there is. Then the third ends: it has to
+// be collected although nothing can start, or what it reserved stays
+// reserved, and the batch stands still once the second has ended too.
+later_slot_check := proc() {
+    b := gates(.{ .workers = 3, .memory = 100 }, [30, 30, 40, 80]&);
+    defer b.shut_down();
+    b.resume();
+    check(until(b, proc() -> bool {
+        return b*.running == 3 and state(b, 0) == .running;
+    }), "three jobs that fit together run together"&);
+    let_end(0);
+    check(until(b, proc() -> bool {
+        return state(b, 0) == .done and state(b, 3) == .ready;
+    }), "the first ends, the next in line is measured"&);
+    check(b*.running == 2 and b*.reserved == 70, "it can't start: 70 reserved, 80 needed, 100 in all"&);
+    let_end(2);
+    check(until(b, proc() -> bool {
+        return state(b, 2) == .done;
+    }), "a later job that ends is collected though none can start"&);
+    check(b*.running == 1 and b*.reserved == 30 and state(b, 3) == .ready, "and its memory given back"&);
+    let_end(1);
+    check(until(b, proc() -> bool {
+        return state(b, 3) == .running;
+    }), "so the next in line has its turn"&);
+    check(b*.reserved == 80, "with its own memory reserved"&);
+    let_end(3);
+    check(until(b, proc() -> bool {
+        return b.complete();
+    }), "and the batch gets to its end"&);
+    check(b*.reserved == 0 and !b*.going and b.idle(), "with nothing reserved"&);
+};
+
+limits_check := proc() {
+    {
+        b := gates(.{ .workers = 4, .memory = 100 }, [50, 1000, 10]&);
+        defer b.shut_down();
+        b.resume();
+        check(until(b, proc() -> bool {
+            return state(b, 0) == .running and state(b, 1) == .ready;
+        }), "a job larger than the budget waits for the others"&);
+        for _ in 0..50 {
+            b.step();
+            pause();
+        }
+        check(b*.running == 1 and state(b, 2) == .waiting, "and none behind it goes first"&);
+        let_end(0);
+        check(until(b, proc() -> bool {
+            return state(b, 1) == .running;
+        }), "then it runs"&);
+        check(until(b, proc() -> bool {
+            return state(b, 2) == .ready;
+        }) and b*.running == 1, "alone"&);
+        let_end(1);
+        let_end(2);
+        check(until(b, proc() -> bool {
+            return b.complete();
+        }), "and the rest after it"&);
+    }
+    {
+        b := gates(.{ .workers = 2, .memory = 100 }, [0, 0, 0, 0, 0]&);
+        defer b.shut_down();
+        b.resume();
+        check(until(b, proc() -> bool {
+            return b*.running == 2 and state(b, 2) == .ready;
+        }), "no more jobs than workers"&);
+        for i: in 0..5 { let_end(i) }
+        check(until(b, proc() -> bool {
+            return b.complete();
+        }), "whatever they cost"&);
+    }
+};
+
+stop_check := proc() {
+    b := gates(.{ .workers = 2, .memory = 100 }, [10, 10, 10, 10]&);
+    defer b.shut_down();
+    let_end(0);
+    b.resume();
+    check(until(b, proc() -> bool {
+        return state(b, 0) == .done and b*.running == 2;
+    }), "one job done and two running"&);
+    b.stop();
+    check(until(b, proc() -> bool {
+        return b.idle();
+    }), "stop: the running ones stop"&);
+    check(b*.ended == 1 and b*.reserved == 0 and state(b, 1) == .ready and state(b, 2) == .ready, "and wait again"&);
+    for i: in 1..4 { let_end(i) }
+    for _ in 0..50 {
+        b.step();
+        pause();
+    }
+    check(b*.ended == 1 and b.idle(), "nothing starts while it is stopped"&);
+    b.resume();
+    check(until(b, proc() -> bool {
+        return b.complete();
+    }), "going on does the rest"&);
+    once := true;
+    for i: in 0..4 { once = once and runs[i]&.load(.relaxed) == 1 }
+    check(once, "each job once"&);
+    check(!(b.add("job 2"&).ok orelse true) and b*.jobs.elems.len == 4, "a file added twice is one job"&);
+    b.clear();
+    check(b*.jobs.elems.len == 0 and b.complete(), "and clear forgets them"&);
+};
+
+failing_check := proc() {
+    b := gates(.{ .workers = 2, .memory = 100 }, [10, usize.max, 10, 10]&);
+    defer b.shut_down();
+    bad[2] = true;
+    for i: in 0..4 { let_end(i) }
+    b.resume();
+    check(until(b, proc() -> bool {
+        return b.complete();
+    }), "jobs that fail don't hold up the others"&);
+    check(b*.failed == 2 and state(b, 1) == .failed and state(b, 2) == .failed and state(b, 3) == .done, "and are told apart"&);
+    check(b*.jobs.elems[2]**.why.eq("made to fail"&) and b*.reserved == 0, "with the reason, and nothing reserved"&);
+};
+
+// Many jobs of any cost, stopped now and then.
+many_check := proc() {
+    rng := std.random.Xoshiro256.new(7);
+    r := rng mut&.random();
+    of: [MAX]usize = undefined;
+    for c: in of mut& { c* = usize.from(r.below(u32, 140)) }
+    b := gates(.{ .workers = 4, .memory = 100 }, of&);
+    defer b.shut_down();
+    broke = .{ .raw = 0 };
+    for i: in 0..MAX { let_end(i) }
+    b.resume();
+    kept := true;
+    stops: usize = 0;
+    ended := until(b, proc() -> bool {
+        sum: usize = 0;
+        running: usize = 0;
+        for job: in b*.jobs.elems {
+            if job**.state == .running {
+                running += 1;
+                sum += job**.cost;
+            }
+        }
+        kept = kept and sum == b*.reserved and running == b*.running;
+        kept = kept and running <= 4 and (sum <= 100 or running == 1);
+        if stops < 20 and b*.going and b*.ended > stops * 15 {
+            stops += 1;
+            b.stop();
+        } else if !b*.going and b.idle() and !b.complete() {
+            b.resume();
+        }
+        return b.complete();
+    });
+    once := true;
+    for i: in 0..MAX { once = once and runs[i]&.load(.relaxed) == 1 }
+    check(ended and once, "400 jobs of any cost, stopped 20 times: each done once"&);
+    check(kept and broke&.load(.relaxed) == 0, "within the limits all the time"&);
+};
+
+shut_down_check := proc() {
+    b := gates(.{ .workers = 3, .memory = 100 }, [10, 10, 10, 10, 10]&);
+    b.resume();
+    check(until(b, proc() -> bool {
+        return b*.running == 3;
+    }), "three jobs run that don't end by themselves"&);
+    b.shut_down();
+    check(live&.load(.relaxed) == 0, "shutting down ends them"&);
+};
+
+// ---- real pictures
+
+path_in := proc(dir: *std.fs.TempDir, name: *str) -> *mut []u8 {
+    return dir.join(counting, name).ok orelse panic("no memory");
+};
+
+write := proc(dir: *std.fs.TempDir, name: *str, bytes: *[]u8) {
+    path := path_in(dir, name);
+    defer counting.free(path);
+    check(std.fs.write_file(std.Stream.blocking(), path, bytes) == .ok, name);
+};
+
+size_of := proc(dir: *std.fs.TempDir, name: *str) -> [2]u32 {
+    s := std.Stream.blocking();
+    path := path_in(dir, name);
+    defer counting.free(path);
+    bytes := std.fs.read_file(s, counting, path).ok orelse return [0, 0];
+    defer counting.free(bytes);
+    pic := image.jpeg.decode_whole(counting, bytes).ok orelse return [0, 0];
+    defer pic mut&.drop(counting);
+    return [pic.width, pic.height];
+};
+
+files_in := proc(dir: *std.fs.TempDir) -> usize {
+    s := std.Stream.blocking();
+    d := std.fs.Dir.open(s, dir*.path).ok orelse return 0;
+    defer d mut&.close(s);
+    n: usize = 0;
+    while (d mut&.next(s).ok orelse null) != null { n += 1 }
+    return n;
+};
+
+SIZES: [4][2]u32 = [[640, 480], [300, 900], [40, 30], [640, 480]];
+NAMES := ["wide.jpg"&, "tall.jpg"&, "tiny.jpg"&, "cut.jpg"&, "text.jpg"&, "missing.jpg"&];
+
+picture_batch := proc(dir: *std.fs.TempDir, l: work.Limits) -> *mut Batch {
+    b := Batch.start(counting, pictures.SHRINK, l).ok orelse panic("no threads");
+    for name: in NAMES {
+        path := path_in(dir, name);
+        defer counting.free(path);
+        _ = b.add(path);
+    }
+    for job: in b*.jobs.elems { job**.option = 160 }
+    return b;
+};
+
+pictures_check := proc() {
+    s := std.Stream.blocking();
+    dir := std.fs.TempDir.create(s, counting, "nox-batch-"&).ok orelse panic("no folder");
+    defer dir mut&.drop(s, counting);
+    for name: in NAMES&[0..4], size: in SIZES {
+        pic := image.Image.new(counting, size[0], size[1]).ok orelse panic("no memory");
+        defer pic mut&.drop(counting);
+        for p: in pic.pixels, i: usize in 0.. {
+            x := i % usize.from(size[0]);
+            p* = .{ .r = u8.truncate(x), .g = u8.truncate(i / 640), .b = 90, .a = 255 };
+        }
+        bytes := image.jpeg.encode(counting, pic&).ok orelse panic("no memory");
+        defer counting.free(bytes);
+        write(dir&, name*, bytes[0..bytes.len / 2] if name*.eq("cut.jpg"&) else bytes);
+    }
+    write(dir&, "text.jpg"&, "not a picture"&);
+    {
+        b := picture_batch(dir&, .{ .workers = 3 });
+        defer b.shut_down();
+        b.resume();
+        check(until(b, proc() -> bool {
+            return b.complete();
+        }), "a folder of pictures, some of them damaged"&);
+        check(state(b, 0) == .done and state(b, 1) == .done and state(b, 2) == .done, "the good ones are done"&);
+        check(state(b, 3) == .failed and state(b, 4) == .failed and state(b, 5) == .failed, "one cut short, one of text and one missing fail"&);
+    }
+    wide := size_of(dir&, "wide-160.jpg"&);
+    tall := size_of(dir&, "tall-160.jpg"&);
+    tiny := size_of(dir&, "tiny-160.jpg"&);
+    check(wide[0] == 160 and wide[1] == 120 and tall[0] == 53 and tall[1] == 160, "the longest side is what was asked"&);
+    check(tiny[0] == 40 and tiny[1] == 30, "a smaller picture isn't enlarged"&);
+    check(files_in(dir&) == 5 + 3, "and no half-written file is left"&);
+    {
+        b := picture_batch(dir&, .{ .workers = 3 });
+        defer b.shut_down();
+        b.resume();
+        check(until(b, proc() -> bool {
+            return b.complete();
+        }) and state(b, 0) == .there and state(b, 2) == .there, "the same files again: what was done is there already"&);
+    }
+};
+
+// What a picture's cost promises: 12 megapixels, alone.
+memory_check := proc() {
+    s := std.Stream.blocking();
+    dir := std.fs.TempDir.create(s, counting, "nox-batch-"&).ok orelse panic("no folder");
+    defer dir mut&.drop(s, counting);
+    {
+        pic := image.Image.new(counting, 4000, 3000).ok orelse panic("no memory");
+        defer pic mut&.drop(counting);
+        rng := std.random.Xoshiro256.new(1);
+        for p: in pic.pixels {
+            v := rng mut&.next();
+            p* = .{ .r = u8.truncate(v), .g = u8.truncate(v >> 8), .b = 90, .a = 255 };
+        }
+        bytes := image.jpeg.encode_with(counting, pic&, .{ .chroma = .full }).ok orelse panic("no memory");
+        defer counting.free(bytes);
+        write(dir&, "wide.jpg"&, bytes);
+    }
+    b := Batch.start(counting, pictures.SHRINK, .{ }).ok orelse panic("no threads");
+    defer b.shut_down();
+    path := path_in(dir&, "wide.jpg"&);
+    defer counting.free(path);
+    _ = b.add(path);
+    b*.jobs.elems[0]**.option = 3900;           // (the largest result there is)
+    before := held&.load(.relaxed);
+    most mut&.store(before, .relaxed);
+    b.resume();
+    check(until(b, proc() -> bool {
+        return b.complete();
+    }) and state(b, 0) == .done, "a picture of 12 megapixels"&);
+    peak := most&.load(.relaxed) - before;
+    println(f"     held {peak >> 20} MB at most, reserved {b*.jobs.elems[0]**.cost >> 20} MB");
+    check(peak <= b*.jobs.elems[0]**.cost, "holds no more than it reserved"&);
+};
+
+// ---- the window
+
+describe := proc(ctx: usize, u: *mut ui.Ui) {
+    (*mut batch_demo.Demo).from(ctx).describe(u);
+};
+
+window_check := proc() -> bool {
+    b := gates(.{ .workers = 2, .memory = 100 << 20 }, [30 << 20, 30 << 20, 90 << 20]&);
+    defer b.shut_down();
+    demo := batch_demo.Demo{ .batch = b };
+    u := ui.Ui.new(std.heap.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    d := ui.Driver.new(u mut&, [760, 520], usize.from(demo mut&), describe&);
+    r := d mut&;
+    // frames until something is on the screen
+    see := proc(role: ui.Role, name: *str) -> bool {
+        for _ in 0..30_000 {
+            r.idle();
+            if r.has(role, name) { return true }
+            pause();
+        }
+        return false;
+    };
+    r.check(r.has(.list_box, "pictures"&) and r.has(.button, "Start"&), "shows the files, and nothing runs yet"&);
+    _ = r.click(.button, "Start"&);
+    r.check(see(.label, "2 at work, 60 of 100 MB reserved"&), "Start: two jobs run, and none ends"&);
+    r.check(b*.jobs.elems[0]**.option == 1600, "with the size asked for"&);
+    _ = r.click(.list_item, "job 2 Waiting"&);
+    r.check(demo.selected == 2, "meanwhile a row can be picked"&);
+    _ = r.click(.button, "Stop…"&);
+    r.check(r.has(.dialog, "Stop?"&) and b*.going, "and Stop asks first, while the jobs go on"&);
+    _ = r.click(.button, "Cancel"&);
+    r.check(!r.has(.dialog, "Stop?"&) and b*.going, "Cancel: nothing stops"&);
+    let_end(1);
+    r.check(see(.label, "1 of 3 pictures"&), "a job that ends is counted"&);
+    _ = r.click(.button, "Stop…"&);
+    _ = r.click(.button, "OK"&);
+    r.check(see(.button, "Go on"&) and b.idle() and b*.ended == 1, "OK: they stop, and can go on"&);
+    let_end(0);
+    let_end(2);
+    _ = r.click(.button, "Go on"&);
+    r.check(see(.label, "3 of 3 pictures"&), "going on does the rest"&);
+    _ = r.click(.button, "Clear"&);
+    r.check(b*.jobs.elems.len == 0 and !r.has(.list_box, "pictures"&), "Clear empties the list"&);
+    return d&.done();
+};
+
+main := proc() -> i32 {
+    later_slot_check();
+    limits_check();
+    stop_check();
+    failing_check();
+    many_check();
+    shut_down_check();
+    pictures_check();
+    memory_check();
+    window := window_check();
+    check(held&.load(.relaxed) == 0, "no memory is left behind"&);
+    println(f"{failed} failed");
+    return 0 if failed == 0 and window else 1;
+};

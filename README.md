@@ -666,6 +666,21 @@ the files the frame it closes. `u.open_link(url)` opens a link in the
 system's browser. These go through the window `Ui.use_window` was given
 (`Host.files`, `Host.choose_file`, `Host.open_link`).
 
+### Work that takes long
+
+A frame that waits for work is a window that hangs. Threads do the work
+(`std.jobs`), and leave what they finished in a list behind a lock; each
+frame takes it from there. `examples/batch.nox` does this for a folder of
+JPEG pictures to make smaller, and its parts are made to be copied:
+
+- `examples/batch_work.nox`, without a window, holds the jobs to so many at
+  once and to a budget of memory, stops and goes on, and ends in order.
+- `media.Window.wake`, called from a worker, ends the window's `wait`: the
+  program sleeps while nothing happens, and shows progress as it comes.
+- In each frame, take **every** finished job before starting any: a loop
+  that ends when the next job doesn't fit leaves the finished ones behind
+  it uncollected, with their memory reserved (`tests/batch_test.nox`).
+
 ### Docking
 
 ```nox
@@ -778,6 +793,7 @@ makes it, and the inspector (F12).
 - `examples/access_demo.nox`, `examples/access.nox`: a widget of each kind, and a line that says what was done to them, for trying a screen reader (in a window or a page).
 - `examples/desk_demo.nox`, `examples/desk.nox`: docking panes, a playlist to reorder, files to drag onto folders, a box for files from other programs, the file dialogs, the layout saved, in a window.
 - `examples/gallery_demo.nox`, `examples/gallery.nox`: every widget with the call that makes it, and the inspector, in a window (its pop-ups in windows of their own).
+- `examples/batch.nox`, with `examples/batch_work.nox`, `examples/batch_pictures.nox` and `examples/batch_demo.nox`: many pictures made smaller by threads, within a memory budget, while the window answers.
 - `examples/pages.nox`: the nine demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 - `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari, and the variable Noto Sans the Text tab's sliders move (made by `tools/make_page_fonts.py`; OFL).
 - `site/`: the website (`site/README.md`).
@@ -798,6 +814,7 @@ nox run tests/rich_test.nox       # rich text, markdown, links clicked, ui's wor
 nox run tests/access_test.nox     # what screen readers are told and what they ask, the system's text size, contrast and motion
 nox run tests/desk_test.nox       # drag and drop, docking, the layout as text, files dropped, file dialogs, links (and a picture)
 nox run tests/driver_test.nox     # the test driver on two examples
+nox run tests/batch_test.nox      # the worker example: its limits, stopping and going on, real pictures, its window
 nox run tests/gallery_test.nox    # the widget gallery and the inspector, through the driver (and pictures)
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
 nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
