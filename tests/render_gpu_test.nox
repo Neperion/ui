@@ -36,7 +36,7 @@ Gpu := struct {
     device: gpu.Device,
     renderer: ui_gpu.Renderer,
     target: gpu.Texture,
-    readback: gpu.Buffer,
+    readback: gpu.Buffer(u8),
 };
 
 // The demo's second frame (the first gives it the boxes for scrolling).
@@ -98,7 +98,7 @@ draw := proc(s: std.Stream, g: *mut Gpu, u: *mut ui.Ui, list: ui.DrawList, bytes
     view := g*.target.view();
     defer view.drop();
     g*.renderer mut&.draw(list, u*.fonts mut&, encoder, view, W, H, ui.rgb(0x000000));
-    encoder.copy_texture_to_buffer(.{ .texture = g*.target }, .{ .buffer = g*.readback, .bytes_per_row = ROW }, .{ .width = W, .height = H });
+    encoder.copy_texture_to_buffer(.{ .texture = g*.target }, .{ .buffer = g*.readback.any(), .bytes_per_row = ROW }, .{ .width = W, .height = H });
     g*.device.queue.submit([encoder.finish()]&);
     if g*.readback.map(s, .read) == .err { panic("the picture can't be read back") }
     g*.readback.read(0, bytes);
@@ -143,6 +143,47 @@ shown := proc(a: Allocator, s: std.Stream, g: *mut Gpu) -> Result(Error, usize) 
         g*.renderer mut&.show(id, null);      // its (clear) pixels again
     }
     println(f"shown texture: {"passed"& if failed == 0 else "failed"&}");
+    return failed;
+};
+
+// Two windows drawn into one encoder: each picture is its own. Returns how
+// many checks failed.
+together := proc(a: Allocator, s: std.Stream, g: *mut Gpu) -> usize {
+    encoder := g*.device.encoder("two windows"&);
+    second := g*.device.buffer(u8, .{ .label = "second"&, .len = usize.from(ROW * H), .usage = .{ .map_read = true, .copy_dst = true } });
+    defer {
+        second.destroy();
+        second.drop();
+    }
+    view := g*.target.view();
+    defer view.drop();
+    none: [0]media.Event = [];
+    colors := [ui.rgb(0x2080c0), ui.rgb(0xe0a020)];
+    into := [g*.readback, second];
+    for color: in colors&, buffer: in into&, i: usize in 0.. {
+        u := ui.Ui.new(a, ui.Theme.dark());
+        defer u mut&.drop();
+        u mut&.begin([W, H], none&[..]);
+        // (the second one also has more in it, further down)
+        for _ in 0..=i * 30 {
+            u mut&.box(.{ .width = .{ .fixed = 40.0 }, .height = .{ .fixed = 20.0 }, .fill = color* }, proc() { });
+        }
+        g*.renderer mut&.draw(u mut&.end(), u.fonts mut&, encoder, view, W, H, ui.rgb(0x000000));
+        encoder.copy_texture_to_buffer(.{ .texture = g*.target }, .{ .buffer = buffer*.any(), .bytes_per_row = ROW }, .{ .width = W, .height = H });
+    }
+    g*.device.queue.submit([encoder.finish()]&);
+    failed: usize = 0;
+    for color: in colors&, buffer: in into& {
+        if buffer*.map(s, .read) == .err { panic("the picture can't be read back") }
+        pixel: [4]u8 = undefined;
+        buffer*.read(usize.from(ROW) * 10 + 20 * 4, pixel mut&);
+        buffer*.unmap();
+        if pixel[0] != color*.r or pixel[1] != color*.g or pixel[2] != color*.b {
+            println(f"FAILED: a window drawn with another in one encoder: {pixel#d}");
+            failed += 1;
+        }
+    }
+    println(f"two windows in one encoder: {"passed"& if failed == 0 else "failed"&}");
     return failed;
 };
 
@@ -229,7 +270,7 @@ run := proc() -> Result(Error, usize) {
         .device = device,
         .renderer = ui_gpu.Renderer.new(a, device, .rgba8unorm),
         .target = device.texture(.{ .label = "picture"&, .size = .{ .width = W, .height = H }, .format = .rgba8unorm, .usage = .{ .render_attachment = true, .copy_src = true } }),
-        .readback = device.buffer(.{ .label = "readback"&, .size = u64.from(ROW * H), .usage = .{ .map_read = true, .copy_dst = true } }),
+        .readback = device.buffer(u8, .{ .label = "readback"&, .len = usize.from(ROW * H), .usage = .{ .map_read = true, .copy_dst = true } }),
     };
     defer g.renderer mut&.drop();
 
@@ -284,6 +325,7 @@ run := proc() -> Result(Error, usize) {
     off += try compare(a, s, g mut&, u mut&, drawing_frame(u mut&, d mut&), "drawing-changed"&, dir);
 
     off += try shown(a, s, g mut&);
+    off += together(a, s, g mut&);
 
     errors := device.errors();
     g.target.destroy();
