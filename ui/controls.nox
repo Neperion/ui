@@ -420,11 +420,12 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
 // when it is one letter (or the same again), the next after `from`.
 jump_to := proc(this: *mut Ui, id: u64, items: *[]*str, from: usize) -> ?usize {
     input := this*.input&;
-    if input*.nchars == 0 { return null }
+    if input.first_char() == null { return null }
     if this*.jump_id != id or this*.now - this*.jump_at > JUMP_SECONDS { this*.jump mut&.clear() }
-    for c: in input*.chars&[0..input*.nchars] {
-        if c* < 0x20 or c* == 0x20 and this*.jump&.len() == 0 { continue }
-        oom(this*.jump mut&.append_char(this*.a, c*));
+    for t: in input*.typed.elems {
+        c := t*.char orelse continue;
+        if c < 0x20 or c == 0x20 and this*.jump&.len() == 0 { continue }
+        oom(this*.jump mut&.append_char(this*.a, c));
     }
     this*.jump_id = id;
     this*.jump_at = this*.now;
@@ -568,7 +569,7 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     old := value*;
     input := this*.input&;
     // typing a number in it starts the text field
-    if this*.number_edit != id and this*.focus == id and input*.nchars > 0 and starts_number(input*.chars[0]) {
+    if this*.number_edit != id and this*.focus == id and starts_number(input.first_char()? orelse 0) {
         this*.number_edit = id;
         this*.number_text mut&.clear();
         m := this.recall(id);

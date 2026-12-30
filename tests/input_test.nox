@@ -43,6 +43,8 @@ Run.frame := proc(this: *mut Self, events: *[]media.Event) {
     this*.u mut&.begin([W, H], events);
     this*.d mut&.describe(this*.u mut&);
     _ = this*.u mut&.end();
+    // the events that wait
+    if this*.u.queue.elems.len > 0 { this.idle() }
 };
 
 Run.idle := proc(this: *mut Self) {

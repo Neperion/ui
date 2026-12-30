@@ -171,7 +171,8 @@ rows_begin := proc(this: *mut Ui, id: u64, b: Box, count: usize, selected: *mut 
         page := f32.from(math.floor(f64.from(view_h / row_h)));
         step: usize = usize.from(page) - 1 if page > 1.0 else 1;
         at: ?usize = selected*;
-        for k: in this*.input.keys&[0..this*.input.nkeys] {
+        for typed: in this*.input.typed.elems {
+            k := typed*.key orelse continue;
             now: usize = 0;
             has := false;
             if at? => v: {
@@ -179,7 +180,7 @@ rows_begin := proc(this: *mut Ui, id: u64, b: Box, count: usize, selected: *mut 
                 has = true;
             }
             // (with nothing selected, a move selects the first row)
-            switch k*.key {
+            switch k.key {
                 .down do { at = (now + 1 if now + 1 < count else now) if has else 0 }
                 .up do { at = now - 1 if has and now > 0 else 0 }
                 .page_down do { at = (now + step if now + step < count else count - 1) if has else 0 }
@@ -528,7 +529,7 @@ Ui.menu := proc(this: *mut Self, f: Format, body: proc()) {
             open = true;
         }
         if open { this*.menus.bar_open_now = index }
-        if !open and this*.popups.elems.len == 0 and this*.input.nkeys > 0 {
+        if !open and this*.popups.elems.len == 0 and this*.input.typed.elems.len > 0 {
             scan_shortcuts(this, id, body);
         }
         i := this.open(id, .{ .padding = Insets.xy(10.0, 4.0), .radius = 4.0, .align_y = .center });
@@ -764,9 +765,10 @@ Ui.shortcut := proc(this: *mut Self, text: *str) -> bool {
         if !mods.ctrl and !mods.alt and !function { return false }
         if mods.ctrl and !mods.alt and (key == .a or key == .c or key == .v or key == .x or key == .y or key == .z) { return false }
     }
-    for k: in input*.keys&[0..input*.nkeys] {
-        m := k*.mods;
-        if k*.key == key and m.ctrl == mods.ctrl and m.shift == mods.shift and m.alt == mods.alt and m.super == mods.super {
+    for t: in input*.typed.elems {
+        k := t*.key orelse continue;
+        m := k.mods;
+        if k.key == key and m.ctrl == mods.ctrl and m.shift == mods.shift and m.alt == mods.alt and m.super == mods.super {
             this*.changed = true;
             return true;
         }

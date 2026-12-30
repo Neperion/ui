@@ -85,9 +85,11 @@ Driver.idle := proc(this: *mut Self) {
 // Frames until the Ui stops changing (what opens, what moves, events kept
 // for later frames), at most MAX_SETTLE.
 Driver.settle := proc(this: *mut Self) {
-    for _ in 0..MAX_SETTLE {
+    n: usize = 0;
+    while n < MAX_SETTLE or this*.u*.queue.elems.len > 0 {
         this.idle();
         if !this*.u*.changed and this*.u*.queue.elems.len == 0 { return }
+        n += 1;
     }
 };
 
