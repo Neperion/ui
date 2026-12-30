@@ -401,7 +401,8 @@ Edit.replace := proc(this: *mut Self, lo: usize, hi: usize, text: *str, kind: u8
         }
         insert = insert.part(0, n);
     }
-    if lo == hi and insert.len == 0 { return }
+    // nothing of a text fits: the selection stays
+    if insert.len == 0 and (lo == hi or text.len > 0) { return }
     this.step(kind);
     this*.s.remove_range(lo, hi);
     oom(this*.s.insert(a, lo, insert));

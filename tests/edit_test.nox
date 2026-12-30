@@ -308,6 +308,11 @@ main := proc() -> i32 {
     r.click_at(r.at(4, 0.5, 10.0));
     r.type_text("abcdefg"&);
     r.check(st*.short.text.eq("abcde"&), "a field of max_len 5 takes five bytes"&);
+    r.keys_with(SHIFT, [media.Key{ .left }]&);
+    r.type_text("é"&);
+    r.check(st*.short.text.eq("abcde"&), "typing what doesn't fit over a selection keeps it"&);
+    r.type_text("fg"&);
+    r.check(st*.short.text.eq("abcdf"&), "what fits replaces it"&);
 
     // ---- a text area: lines, wrapping, Up and Down, Page Down, scrolling
     notes := st*.notes mut&;
