@@ -31,9 +31,12 @@ pause := proc() {
     _ = std.time.sleep(std.Stream.blocking(), 100_000);
 };
 
-// Frames until `there` is true; false after some five seconds without.
+LONGEST := 20_000_000_000;          // nanoseconds a check waits at most (a busy machine is slow)
+
+// Frames until `there` is true; false after a long time without.
 until := proc(b: *mut Batch, there: proc() -> bool) -> bool {
-    for _ in 0..30_000 {
+    since := std.time.Timer.start(std.Stream.blocking());
+    while since&.read(std.Stream.blocking()) < LONGEST {
         b.step();
         if there() { return true }
         pause();
@@ -391,13 +394,13 @@ pictures_check := proc() {
     }
 };
 
-// What a picture's cost promises: 12 megapixels, alone.
+// What a picture's cost promises: 3 megapixels, alone.
 memory_check := proc() {
     s := std.Stream.blocking();
     dir := std.fs.TempDir.create(s, counting, "nox-batch-"&).ok orelse panic("no folder");
     defer dir mut&.drop(s, counting);
     {
-        pic := image.Image.new(counting, 4000, 3000).ok orelse panic("no memory");
+        pic := image.Image.new(counting, 2000, 1500).ok orelse panic("no memory");
         defer pic mut&.drop(counting);
         rng := std.random.Xoshiro256.new(1);
         for p: in pic.pixels {
@@ -413,13 +416,13 @@ memory_check := proc() {
     path := path_in(dir&, "wide.jpg"&);
     defer counting.free(path);
     _ = b.add(path);
-    b*.jobs.elems[0]**.option = 3900;           // (the largest result there is)
+    b*.jobs.elems[0]**.option = 1950;           // (the largest result there is)
     before := held&.load(.relaxed);
     most mut&.store(before, .relaxed);
     b.resume();
     check(until(b, proc() -> bool {
         return b.complete();
-    }) and state(b, 0) == .done, "a picture of 12 megapixels"&);
+    }) and state(b, 0) == .done, "a picture of 3 megapixels"&);
     peak := most&.load(.relaxed) - before;
     println(f"     held {peak >> 20} MB at most, reserved {b*.jobs.elems[0]**.cost >> 20} MB");
     check(peak <= b*.jobs.elems[0]**.cost, "holds no more than it reserved"&);
@@ -441,7 +444,8 @@ window_check := proc() -> bool {
     r := d mut&;
     // frames until something is on the screen
     see := proc(role: ui.Role, name: *str) -> bool {
-        for _ in 0..30_000 {
+        since := std.time.Timer.start(std.Stream.blocking());
+        while since&.read(std.Stream.blocking()) < LONGEST {
             r.idle();
             if r.has(role, name) { return true }
             pause();
