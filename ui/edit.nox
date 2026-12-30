@@ -430,24 +430,26 @@ Edit.keys := proc(this: *mut Self) -> bool {
     u := this*.u;
     input := u*.input&;
     entered := false;
-    for c: in input*.chars&[0..input*.nchars] {
-        if c* >= 32 and c* != 127 {
-            buffer: [4]u8;
-            if unicode.utf8_encode(c*, buffer mut&).ok => n: {
-                (lo:, hi:) = this.range();
-                this.replace(lo, hi, (*str).from_unchecked(buffer&[0..n]), 3 if c* == ' ' else 1);
+    u*.typing_in = u*.focus;
+    for typed: in input*.typed.elems {
+        if typed*.char => c: {
+            if c >= 32 and c != 127 {
+                buffer: [4]u8;
+                if unicode.utf8_encode(c, buffer mut&).ok => n: {
+                    (lo:, hi:) = this.range();
+                    this.replace(lo, hi, (*str).from_unchecked(buffer&[0..n]), 3 if c == ' ' else 1);
+                }
             }
         }
-    }
-    for k: in input*.keys&[0..input*.nkeys] {
+        k := typed*.key orelse continue;
         text := this.text();
-        shift := k*.mods.shift;
-        ctrl := k*.mods.ctrl;           // Cmd on macOS, once media has it
+        shift := k.mods.shift;
+        ctrl := k.mods.ctrl;           // Cmd on macOS, once media has it
         (lo:, hi:) = this.range();
         cursor := this*.m*.cursor;
         goal := this*.m*.goal;
         this*.m*.goal = -1.0;           // only Up, Down and the Page keys keep it
-        switch k*.key {
+        switch k.key {
             .backspace do {
                 if lo == hi and lo > 0 { lo = word_left(text, lo) if ctrl else previous_char(text, lo) }
                 this.replace(lo, hi, ""&, 2);
@@ -476,8 +478,8 @@ Edit.keys := proc(this: *mut Self) -> bool {
                     line := this.line_of(cursor);
                     n := this.lines().len;
                     step: usize = 1;
-                    if k*.key == .page_up or k*.key == .page_down { step = this*.page }
-                    up := k*.key == .up or k*.key == .page_up;
+                    if k.key == .page_up or k.key == .page_down { step = this*.page }
+                    up := k.key == .up or k.key == .page_up;
                     if up and line == 0 {
                         this.go(0, shift);
                     } else if !up and line + 1 >= n {

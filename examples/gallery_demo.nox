@@ -60,9 +60,7 @@ item_end := proc(u: *mut ui.Ui, code: *str) {
 
 Gallery.describe := proc(this: *mut Self, u: *mut ui.Ui) {
     t := u*.theme;
-    for k: in u*.input.keys&[0..u*.input.nkeys] {
-        if k*.key == .f12 { this*.inspector = !this*.inspector }
-    }
+    if u*.input&.key(.f12) { this*.inspector = !this*.inspector }
     _ = u.open(u.id_of("gallery"&), .{ .width = .grow, .height = .grow, .direction = .column, .fill = t.background });
     _ = u.open(u.id_next(), .{ .width = .grow, .direction = .row, .gap = 12.0, .align_y = .center, .padding = ui.Insets.xy(16.0, 10.0), .fill = t.panel });
     u.heading("Widget gallery");

@@ -117,6 +117,12 @@ win mut&.present(pixels, width, height);
   loop are told apart with `p.scope(i, proc() { ... })`.
 - `p.busy()` is false when nothing happened in the frame: a program that
   only redraws on input can wait for the next event.
+- Hand `begin` all the events there are. Each does what it would have done
+  alone: no click is lost and no key goes to the wrong field, however slow
+  the frame before was. When two can't share a frame (a press and its
+  release, a Tab and what is typed after it), the second waits for the next
+  one, and `busy()` is true until all had their turn. So draw another frame
+  when `busy()` says so before waiting for events.
 
 ### Layout
 
@@ -547,9 +553,6 @@ turns true when the time comes, so a program that only draws when
 (`media.seconds`; tests give one of their own), read once a frame into
 `Ui.now`.
 
-Events after a Tab wait for the next frame (`busy()` is true then): what
-is typed quickly after a Tab goes where the Tab moved the keyboard.
-
 ### Keyboard and gamepad
 
 Tab and Shift+Tab move the keyboard from widget to widget in the order
@@ -797,6 +800,7 @@ makes it, and the inspector (F12).
 - `examples/pages.nox`: the nine demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 - `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari, and the variable Noto Sans the Text tab's sliders move (made by `tools/make_page_fonts.py`; OFL).
 - `site/`: the website (`site/README.md`).
+- `docs/design.md`: why ui is the way it is: the choices, the mistakes they avoid, and the tests that show it.
 
 ## Tests
 
@@ -805,6 +809,7 @@ From the repository's root, with the media library (`media`) next to it:
 ```sh
 nox run tests/layout_test.nox     # sizes, places, wrapping, as numbers
 nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, replayed as events
+nox run tests/order_test.nox      # events that come together do what they do one at a time: named cases and random sessions
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
 nox run tests/edit_test.nox       # text fields and areas: characters, words, clicks, undo, passwords, lines, input methods, the pointer
 nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock

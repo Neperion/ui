@@ -31,6 +31,7 @@ export {
     Element,
     Memory,
     Input,
+    Typed,
     Deco,
     Paint,
     Fit,
@@ -232,10 +233,15 @@ Popup := struct {
     seen: u64,                  // the last frame that described it open
 };
 
-MAX_CHARS := 64;
-MAX_KEYS := 32;
+// What the keyboard gave: a character typed, or a key that went down (or
+// repeats).
+Typed := union { char: u32, key: media.KeyEvent };
 
-// The input of one frame, from its events.
+// The input of one frame, from its events. A frame shows one step of them,
+// so that nothing in it hides or overtakes something else: one button that
+// goes down or up, where the pointer was then; the characters and editing
+// keys typed into a text widget, in their order, or else one key. The
+// events after that wait for the next frame (`Ui.busy` is true then).
 Input := struct {
     mouse: [2]f32 = [-1.0e9, -1.0e9],
     moved: bool = false,                            // the pointer moved this frame
@@ -244,10 +250,7 @@ Input := struct {
     released: [3]bool = [false, false, false],      // went up this frame
     clicks: u8 = 0,                                 // the left press this frame: 1 a click, 2 a double click, 3 a triple
     wheel: [2]f32 = [0.0, 0.0],
-    chars: [MAX_CHARS]u32 = undefined,
-    nchars: usize = 0,
-    keys: [MAX_KEYS]media.KeyEvent = undefined,     // keys that went down (or repeat)
-    nkeys: usize = 0,
+    typed: List(Typed) = .{ },                      // the characters, and the keys that went down (but Shift, Ctrl, Alt, Super), in order
     mods: media.Mods = .{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 },
     // from a gamepad (its D-pad and left stick come as arrow keys, B as Escape)
     pad_a: bool = false,                            // A (the bottom button) pressed: press what has the focus
@@ -257,19 +260,127 @@ Input := struct {
 };
 
 Input.key := proc(this: *Self, k: media.Key) -> bool {
-    for e: in this*.keys&[0..this*.nkeys] {
-        if e*.key == k { return true }
+    for t: in this*.typed.elems {
+        if t*.key => e: and e.key == k { return true }
     }
     return false;
 };
 
+// The first character typed (null: none).
+Input.first_char := proc(this: *Self) -> ?u32 {
+    for t: in this*.typed.elems {
+        if t*.char => c: { return c }
+    }
+    return null;
+};
+
 NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
 
-push_key := proc(input: *mut Input, k: media.Key) {
-    if input*.nkeys < MAX_KEYS {
-        input*.keys[input*.nkeys] = .{ .key = k, .down = true, .repeat = false, .mods = NO_MODS };
-        input*.nkeys += 1;
+// A key pressed another way: a gamepad's arrows, its B as Escape.
+push_key := proc(this: *mut Ui, k: media.Key) {
+    oom(this*.input.typed mut&.append(this*.a, .{ .key = .{ .key = k, .down = true, .repeat = false, .mods = NO_MODS } }));
+};
+
+is_modifier := proc(k: media.Key) -> bool {
+    switch k {
+        .left_shift, .right_shift, .left_ctrl, .right_ctrl, .left_alt, .right_alt, .left_super, .right_super, .caps_lock do { return true }
+        else { return false }
     }
+};
+
+// Whether a key may do more than type into the text widget with the
+// keyboard: move the keyboard, close a pop-up, save the document. It has a
+// frame to itself. `typing`: a text widget has the keyboard; else the
+// arrows and the like move the keyboard or a widget's value.
+stands_alone := proc(k: media.KeyEvent, typing: bool) -> bool {
+    switch k.key {
+        .left, .right, .home, .end, .backspace, .delete do { return !typing }
+        .kp_enter do { return true }
+        else { }
+    }
+    // the rest that type: letters, digits, marks, the number pad's (not with
+    // Ctrl or Alt alone: both together are AltGr, which types)
+    n := media.Key.tag_of(k.key);
+    types_it := n >= 4 and n <= 39 or n >= 44 and n <= 56 or n >= 84 and n <= 103 and n != 101 or n == 0;
+    return !types_it or k.mods.ctrl != k.mods.alt or k.mods.super;
+};
+
+// Whether a key alone in its frame may have pressed a button or run a
+// command (the arrows and Tab only move the keyboard, or a value).
+runs := proc(k: media.KeyEvent, typing: bool) -> bool {
+    if k.mods.ctrl != k.mods.alt or k.mods.super { return true }
+    switch k.key {
+        .left, .right, .up, .down, .home, .end, .page_up, .page_down, .tab do { return false }
+        .space do { return !typing }
+        else { return stands_alone(k, typing) }
+    }
+};
+
+// Whether `e` waits for the next frame: with what this one has already,
+// the widgets would miss one of them or take them in another order. A
+// click and then the pointer elsewhere, a click and what is typed after
+// it into the field it picked, two clicks. What comes many times a second
+// (the pointer's moves, the wheel, a held key again) never waits for its
+// like, so a slow program doesn't fall behind.
+waits := proc(this: *Ui, e: *media.Event, typing: bool) -> bool {
+    input := this*.input&;
+    clicked := input*.pressed != [false, false, false] or input*.released != [false, false, false];
+    wheeled := input*.wheel != [0.0, 0.0];
+    typed := input*.typed.elems.len > 0;
+    last := this*.last_key;
+    alone := false;         // this frame is that key's
+    if last? => k: { alone = stands_alone(k, typing) }
+    if this*.settling {
+        // the last frame ran something: what it opened or closed shows
+        // after this one, and has the keyboard
+        switch e* {
+            .key, .text, .composition, .button, .wheel, .drop do { return true }
+            .pad_button => b: do {
+                if b.down { return true }
+            }
+            else { }
+        }
+    }
+    switch e* {
+        .motion => m: do {
+            // (the wheel turned over what was under the pointer then)
+            return clicked or wheeled and scroll_at(this, input*.mouse) != scroll_at(this, [m.x / this*.scale, m.y / this*.scale]);
+        }
+        .drag_over do { return clicked or wheeled }
+        .button, .drop do {
+            // (what the pointer drags moves there before it is let go)
+            return clicked or wheeled or typed or input*.moved and input*.down != [false, false, false];
+        }
+        .wheel do {
+            if last? => k: and runs(k, typing) { return true }
+            return clicked;
+        }
+        // (a key's character comes with it, Space's too)
+        .text, .composition do { return clicked or alone }
+        .key => k: do {
+            if clicked or wheeled { return true }           // (they go with the modifiers down then)
+            if last? => l: and k.repeat and k.key == l.key and k.mods == l.mods { return false }
+            if alone { return true }
+            if !k.down or is_modifier(k.key) { return false }
+            return typed and (!typing or stands_alone(k, typing));
+        }
+        .pad_button => b: do { return b.down and (clicked or typed) }
+        .focus do { return clicked or typed }
+        else { return false }
+    }
+};
+
+// The scroll area under a point, of the boxes drawn last (0: none).
+scroll_at := proc(this: *Ui, p: [2]f32) -> u64 {
+    with i := this*.last_hits.elems.len while i > 0 {
+        i -= 1;
+        h := this*.last_hits.elems[i];
+        if h*.rect.contains(p[0], p[1]) {
+            if h*.interact == .scroll { return h*.id }
+            if h*.interact == .block { return 0 }
+        }
+    }
+    return 0;
 };
 
 pad_arrow := proc(b: media.PadButton) -> media.Key {
@@ -293,7 +404,7 @@ stick_arrow := proc(s: [2]f32, was: media.Key) -> media.Key {
 // An arrow from a gamepad: now, and again while it is held.
 // Internal.
 Ui.pad_key := proc(this: *mut Self, k: media.Key) {
-    push_key(this*.input mut&, k);
+    push_key(this, k);
     this*.input.from_pad = true;
     this*.pad_held = k;
     this*.pad_repeat = this*.now + PAD_DELAY;
@@ -413,7 +524,10 @@ Ui := struct {
     fading: bool = false,               // drawing a disabled element
     modal: ?[2]usize = null,            // the focusables of the open dialog (Tab stays among them)
     escape_used: bool = false,          // a dialog closed on this frame's Escape
-    queue: List(media.Event) = .{ },    // events for the next frames (the ones after a Tab)
+    queue: List(media.Event) = .{ },    // events for the next frames (see Input)
+    last_key: ?media.KeyEvent = null,   // the last key in this frame's `typed`
+    settling: bool = false,             // a click or a key ran something in this frame
+    typing_in: u64 = 0,                 // the text widget that had the keyboard in the last frame (0: none)
     over_popup: bool = false,           // the pointer is over an open pop-up (last frame's boxes)
     // typing to jump in a dropdown
     jump: String = .{ },                // the letters typed
@@ -672,6 +786,7 @@ Ui.drop := proc(this: *mut Self) {
     this*.lines mut&.drop(a);
     this*.jump mut&.drop(a);
     this*.queue mut&.drop(a);
+    this*.input.typed mut&.drop(a);
     this*.number_text mut&.drop(a);
     for t: in this*.toasts.elems { t*.text mut&.drop(a) }
     this*.toasts mut&.drop(a);
@@ -827,19 +942,20 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     input*.wheel = [0.0, 0.0];
     input*.moved = false;
     input*.clicks = 0;
-    input*.nchars = 0;
-    input*.nkeys = 0;
+    input*.typed mut&.clear();
+    this*.last_key = null;
     input*.pad_a = false;
     input*.from_pad = false;
     input*.tab_step = 0;
     input*.menu_key = false;
-    // the events left from the last frame come first; a Tab ends a frame's
-    // events (what is typed after it goes where it moves the keyboard)
+    // the events left from the last frame come first; what can't share a
+    // frame with those before it stays for the next (`waits`)
     oom(this*.queue mut&.extend(this*.a, events));
     took: usize = 0;
     stop := false;
+    typing := this*.typing_in != 0 and this*.typing_in == this*.focus;
     for e: in this*.queue.elems {
-        if stop { break }
+        if stop or waits(this, e, typing) { break }
         took += 1;
         switch e* {
             .motion => m: do {
@@ -871,19 +987,17 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 input*.wheel[0] += w.dx;
                 input*.wheel[1] += w.dy;
             }
-            .text => ch: do {
-                if input*.nchars < MAX_CHARS {
-                    input*.chars[input*.nchars] = ch;
-                    input*.nchars += 1;
-                }
-            }
+            .text => ch: do { oom(input*.typed mut&.append(this*.a, .{ .char = ch })) }
             .key => k: do {
                 input*.mods = k.mods;
                 alt := k.key == .left_alt or k.key == .right_alt;
                 if alt and k.down and !k.repeat {
                     this*.alt_alone = true;
                 } else if alt and !k.down {
-                    if this*.alt_alone { input*.menu_key = true }
+                    if this*.alt_alone {
+                        input*.menu_key = true;
+                        stop = true;        // (the menus take the keyboard)
+                    }
                     this*.alt_alone = false;
                 } else if k.down {
                     this*.alt_alone = false;
@@ -891,22 +1005,22 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 if k.down and k.key == .f10 and !k.mods.shift { input*.menu_key = true }
                 if k.down and k.mods.ctrl and (k.key == .page_up or k.key == .page_down) {
                     input*.tab_step += -1 if k.key == .page_up else 1;
-                } else if k.down and input*.nkeys < MAX_KEYS {
-                    input*.keys[input*.nkeys] = k;
-                    input*.nkeys += 1;
+                } else if k.down and !is_modifier(k.key) {
+                    oom(input*.typed mut&.append(this*.a, .{ .key = k }));
+                    this*.last_key = k;
                 }
-                if k.down and k.key == .tab { stop = true }
             }
             .pad_button => b: do {
                 arrow := pad_arrow(b.button);
                 if b.down {
                     this*.alt_alone = false;
+                    stop = true;
                     if arrow != .unknown {
                         this.pad_key(arrow);
                     } else if b.button == .south {
                         input*.pad_a = true;
                     } else if b.button == .east {
-                        push_key(input, .escape);
+                        push_key(this, .escape);
                     } else if b.button == .left_shoulder {
                         input*.tab_step -= 1;
                     } else if b.button == .right_shoulder {
@@ -973,6 +1087,11 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
             else { }
         }
     }
+    this*.settling = input*.released != [false, false, false] or input*.pad_a or input*.menu_key;
+    for t: in input*.typed.elems {
+        if t*.key => e: and runs(e, typing) { this*.settling = true }
+    }
+    this*.typing_in = 0;
     this*.changed = took > 0;
     this*.queue mut&.remove_range(0, took);
     // the stick points an arrow past half way (and lets go under a third);
@@ -988,7 +1107,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     }
     if this*.pad_held != .unknown {
         if this*.now >= this*.pad_repeat {
-            push_key(input, this*.pad_held);
+            push_key(this, this*.pad_held);
             input*.from_pad = true;
             this*.pad_repeat = this*.now + PAD_REPEAT;
             this*.changed = true;
@@ -1168,13 +1287,14 @@ Ui.end := proc(this: *mut Self) -> DrawList {
     if this*.popups.elems.len == 0 and order.len > 0 {
         elems := this*.focus_elems.elems;
         if this*.modal? => r: { elems = elems[r[0]..r[1]] }
-        for k: in this*.input.keys&[0..this*.input.nkeys] {
-            if k*.mods.ctrl or k*.mods.alt or k*.mods.shift { continue }
+        for typed: in this*.input.typed.elems {
+            k := typed*.key orelse continue;
+            if k.mods.ctrl or k.mods.alt or k.mods.shift { continue }
             dir: [2]f32 = [0.0, 0.0];
-            if k*.key == .left { dir = [-1.0, 0.0] }
-            if k*.key == .right { dir = [1.0, 0.0] }
-            if k*.key == .up { dir = [0.0, -1.0] }
-            if k*.key == .down { dir = [0.0, 1.0] }
+            if k.key == .left { dir = [-1.0, 0.0] }
+            if k.key == .right { dir = [1.0, 0.0] }
+            if k.key == .up { dir = [0.0, -1.0] }
+            if k.key == .down { dir = [0.0, 1.0] }
             if dir[0] == 0.0 and dir[1] == 0.0 { continue }
             if this*.arrows_kept[0 if dir[0] != 0.0 else 1] { continue }
             move_focus(this, order, elems, dir, this*.input.from_pad);
@@ -1560,13 +1680,12 @@ Ui.drag_clear := proc(this: *mut Self) {
 // Takes a key out of the frame's input (a key a drag used).
 drop_key := proc(input: *mut Input, k: media.Key) {
     kept: usize = 0;
-    for j: in 0..input*.nkeys {
-        if input*.keys[j].key != k {
-            input*.keys[kept] = input*.keys[j];
-            kept += 1;
-        }
+    for t: in input*.typed.elems {
+        if t*.key => e: and e.key == k { continue }
+        input*.typed.elems[kept]* = t*;
+        kept += 1;
     }
-    input*.nkeys = kept;
+    input*.typed mut&.truncate(kept);
 };
 
 // What is dragged, by the pointer: its label in a small box, or an

@@ -1,0 +1,371 @@
+// Events that come together (a slow frame, a program that was busy, a
+// person who is fast) do what they do one at a time: no click and no key is
+// lost, moved elsewhere or taken in another order.
+//
+//     nox run tests/order_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+random := std.random;
+
+W := 640;
+H := 480;
+NO_MODS := media.Mods{ .shift = false, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+SHIFT := media.Mods{ .shift = true, .ctrl = false, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+CTRL := media.Mods{ .shift = false, .ctrl = true, .alt = false, .super = false, .caps_lock = false, ._5 = 0 };
+SIZES := ["Small"&, "Medium"&, "Large"&, "Huge"&];
+Ev := media.Event;
+
+move := proc(p: [2]f32) -> Ev { return .{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } } };
+press := proc(p: [2]f32) -> Ev { return .{ .button = .{ .button = .left, .down = true, .x = p[0], .y = p[1], .clicks = 1 } } };
+let_go := proc(p: [2]f32) -> Ev { return .{ .button = .{ .button = .left, .down = false, .x = p[0], .y = p[1] } } };
+key := proc(k: media.Key, mods: media.Mods = NO_MODS) -> Ev { return .{ .key = .{ .key = k, .down = true, .repeat = false, .mods = mods } } };
+key_up := proc(k: media.Key, mods: media.Mods = NO_MODS) -> Ev { return .{ .key = .{ .key = k, .down = false, .repeat = false, .mods = mods } } };
+again := proc(k: media.Key) -> Ev { return .{ .key = .{ .key = k, .down = true, .repeat = true, .mods = NO_MODS } } };
+text := proc(c: u32) -> Ev { return .{ .text = c } };
+wheel := proc(dy: f32) -> Ev { return .{ .wheel = .{ .dx = 0.0, .dy = dy } } };
+
+still := proc() -> f64 { return 100.0 };
+
+// A window with a widget of most kinds.
+App := struct {
+    u: ui.Ui,
+    name: String = .{ },
+    place: String = .{ },
+    note: String = .{ },
+    music: bool = false,
+    sound: bool = false,
+    volume: f32 = 0.5,
+    count: f64 = 10.0,
+    size: usize = 0,
+    dialog: bool = false,
+    ok: u32 = 0,
+    cancel: u32 = 0,
+    entered: u32 = 0,
+    frames: u32 = 0,
+};
+
+App.start := proc(this: *mut Self) {
+    this*.u.motion = false;
+    this*.u.clock = still&;
+    this.settle();
+};
+
+App.drop := proc(this: *mut Self) {
+    a := std.heap.allocator;
+    this*.name mut&.drop(a);
+    this*.place mut&.drop(a);
+    this*.note mut&.drop(a);
+    this*.u mut&.drop();
+};
+
+App.frame := proc(this: *mut Self, events: *[]Ev) {
+    u := this*.u mut&;
+    this*.frames += 1;
+    u.begin([W, H], events);
+    u.row(.{ .width = .grow, .height = .grow, .padding = ui.Insets.all(8.0), .gap = 8.0 }, proc() {
+        u.column(.{ .width = .grow, .height = .grow, .gap = 6.0 }, proc() {
+            if u.text_field("name"&, this*.name mut&) { this*.entered += 1 }
+            if u.text_field("place"&, this*.place mut&) { this*.entered += 1 }
+            _ = u.text_area("note"&, this*.note mut&, .{ .width = .grow, .height = .{ .fixed = 70.0 } });
+            u.row(.{ .gap = 8.0 }, proc() {
+                if u.button("OK") { this*.ok += 1 }
+                if u.button("Cancel") { this*.cancel += 1 }
+                if u.button("Ask") { this*.dialog = true }
+            });
+            _ = u.checkbox("Music", this*.music mut&);
+            _ = u.checkbox("Sound", this*.sound mut&);
+            _ = u.slider("volume"&, this*.volume mut&, 0.0, 1.0);
+            _ = u.number("count"&, this*.count mut&);
+            _ = u.dropdown("size"&, SIZES&[..], this*.size mut&);
+        });
+        for side: in 0..2 {
+            u.scope(side, proc() {
+                u.scroll("list"&, .{ .width = .{ .fixed = 120.0 }, .height = .grow, .gap = 2.0 }, proc() {
+                    for i: in 0..40 { u.label(f"{side}-{i}") }
+                });
+            });
+        }
+    });
+    u.dialog("ask"&, this*.dialog mut&, "Sure?", proc() {
+        if u.button("Yes") {
+            this*.ok += 100;
+            this*.dialog = false;
+        }
+    });
+    _ = u.end();
+};
+
+// Frames until the Ui has nothing left to do.
+App.settle := proc(this: *mut Self) {
+    none: [0]Ev = [];
+    for _ in 0..100000 {
+        this.frame(none&[..]);
+        if !this*.u.changed and this*.u.queue.elems.len == 0 { return }
+    }
+    panic("the Ui never settles");
+};
+
+// All of them in one frame, then as many frames as it asks for.
+App.at_once := proc(this: *mut Self, events: *[]Ev) {
+    this.frame(events);
+    this.settle();
+};
+
+App.one_by_one := proc(this: *mut Self, events: *[]Ev) {
+    for e: in events {
+        one := [e*];
+        this.frame(one&[..]);
+        this.settle();
+    }
+};
+
+App.center := proc(this: *Self, shown: *str) -> [2]f32 {
+    r := this*.u&.rect_of_text(shown)? orelse panic(f"nothing shows '{shown*}'");
+    return [r.x + r.w / 2.0, r.y + r.h / 2.0];
+};
+
+App.rect_y := proc(this: *Self, shown: *str) -> f32 {
+    return (this*.u&.rect_of_text(shown)? orelse panic(f"nothing shows '{shown*}'")).y;
+};
+
+// What a person would see of it.
+App.write := proc(this: *Self, out: *mut String) -> Result(std.mem.AllocError) {
+    a := std.heap.allocator;
+    try out.print(a, f"name '{this*.name.text}' place '{this*.place.text}' note '{this*.note.text}' music {this*.music} sound {this*.sound} volume {this*.volume} count {this*.count} size {this*.size} dialog {this*.dialog} ok {this*.ok} cancel {this*.cancel} entered {this*.entered} focus {this*.u.focus} popups {this*.u.popups.elems.len}");
+    for end: in ["0-39"&, "1-39"&] {
+        r := this*.u&.rect_of_text(end)? orelse ui.Rect{ };
+        try out.print(a, f" list {r.y}");
+    }
+    return .ok;
+};
+
+// Random events, as a person at a mouse and a keyboard makes them.
+Person := struct {
+    r: random.Random,
+    events: List(Ev) = .{ },
+    at: [2]f32 = [0.0, 0.0],
+};
+
+Person.add := proc(this: *mut Self, e: Ev) {
+    if this*.events mut&.append(std.heap.allocator, e) != .ok { panic("memory") }
+};
+
+// Somewhere in the window, or on a widget.
+Person.go := proc(this: *mut Self, app: *App) {
+    this*.at = [this*.r.float(f32) * f32.from(W), this*.r.float(f32) * f32.from(H)];
+    hits := app*.u.hits.elems;
+    if hits.len > 0 and this*.r.below(u32, 4) > 0 {
+        b := hits[this*.r.below(usize, hits.len)]*.rect;
+        this*.at = [b.x + b.w * this*.r.float(f32), b.y + b.h * this*.r.float(f32)];
+    }
+    this.add(move(this*.at));
+};
+
+Person.act := proc(this: *mut Self, app: *App) {
+    switch this*.r.below(u32, 20) {
+        0, 1, 2, 3, 4 do {
+            this.go(app);
+            this.add(press(this*.at));
+            this.add(let_go(this*.at));
+        }
+        5, 6 do {
+            // a drag
+            this.go(app);
+            this.add(press(this*.at));
+            for _ in 0..this*.r.below(u32, 3) + 1 { this.go(app) }
+            this.add(let_go(this*.at));
+        }
+        7 do { this.go(app) }
+        8, 9 do { this.add(wheel(-1.0)) }
+        10, 11, 12 do {
+            for _ in 0..this*.r.below(u32, 4) + 1 {
+                n := this*.r.below(u16, 26);
+                this.add(key(media.Key.from(4 + n)));
+                this.add(text(u32.from(n) + 'a'));
+                this.add(key_up(media.Key.from(4 + n)));
+            }
+        }
+        13 do {
+            this.add(key(.space));
+            this.add(text(' '));
+            this.add(key_up(.space));
+        }
+        14 do {
+            this.add(key(.tab));
+            this.add(key_up(.tab));
+        }
+        15 do {
+            this.add(key(.left_shift, SHIFT));
+            this.add(key(.tab, SHIFT));
+            this.add(key_up(.tab, SHIFT));
+            this.add(key_up(.left_shift));
+        }
+        16, 17 do {
+            keys := [media.Key{ .left }, media.Key{ .right }, media.Key{ .up }, media.Key{ .down }, media.Key{ .home }, media.Key{ .end }, media.Key{ .backspace }];
+            k := keys[this*.r.below(usize, keys.len)];
+            this.add(key(k));
+            this.add(key_up(k));
+        }
+        18 do {
+            keys := [media.Key{ .enter }, media.Key{ .escape }];
+            k := keys[this*.r.below(usize, keys.len)];
+            this.add(key(k));
+            this.add(key_up(k));
+        }
+        else {
+            this.add(key(.left_ctrl, CTRL));
+            this.add(key(.a, CTRL));
+            this.add(key_up(.a, CTRL));
+            this.add(key_up(.left_ctrl));
+        }
+    }
+};
+
+// What the window looks like after `events`, one at a time or all at once.
+shown_after := proc(events: *[]Ev, at_once: bool, out: *mut String) {
+    app := App{ .u = ui.Ui.new(std.heap.allocator, ui.Theme.dark()) };
+    defer app mut&.drop();
+    app mut&.start();
+    if at_once { app mut&.at_once(events) } else { app mut&.one_by_one(events) }
+    if app&.write(out) != .ok { panic("memory") }
+};
+
+same := proc(events: *[]Ev, say: bool = false) -> bool {
+    a := std.heap.allocator;
+    want: String = .{ };
+    got: String = .{ };
+    defer {
+        want mut&.drop(a);
+        got mut&.drop(a);
+    }
+    shown_after(events, false, want mut&);
+    shown_after(events, true, got mut&);
+    if say { println(f"     one by one: {want.text}\n     at once:    {got.text}") }
+    return want.text.eq(got.text);
+};
+
+// `count` things a person does, from `seed`: whether they end the same. If
+// not, prints the fewest of the events that still don't.
+random_same := proc(seed: u64, count: usize) -> bool {
+    a := std.heap.allocator;
+    x := random.Xoshiro256.new(seed);
+    who := Person{ .r = x mut&.random() };
+    defer who.events mut&.drop(a);
+    app := App{ .u = ui.Ui.new(a, ui.Theme.dark()) };
+    defer app mut&.drop();
+    app mut&.start();
+    for _ in 0..count { who mut&.act(app&) }
+    if same(who.events.elems) { return true }
+    with i := who.events.elems.len while i > 0 {
+        i -= 1;
+        gone := who.events mut&.remove(i);
+        if same(who.events.elems) and who.events mut&.insert(a, i, gone) != .ok { panic("memory") }
+    }
+    println(f"FAIL seed {seed}, {count} things done: these end another way at once");
+    for e: in who.events.elems {
+        switch e* {
+            .motion => m: do { println(f"     move to {m.x} {m.y}") }
+            .button => b: do { println(f"     {"press"& if b.down else "let go"&} at {b.x} {b.y}") }
+            .key => k: do { println(f"     {k.key} {"down"& if k.down else "up"&}{" Shift"& if k.mods.shift else ""&}{" Ctrl"& if k.mods.ctrl else ""&}") }
+            .text => c: do { println(f"     text {c}") }
+            else { println(f"     {e*}") }
+        }
+    }
+    _ = same(who.events.elems, true);
+    return false;
+};
+
+main := proc() -> i32 {
+    app := App{ .u = ui.Ui.new(std.heap.allocator, ui.Theme.dark()) };
+    defer app mut&.drop();
+    r := app mut&;
+    failed: u32 = 0;
+    check := proc(ok: bool, what: *str) {
+        println(f"{"ok  "& if ok else "FAIL"&} {what*}");
+        if !ok { failed += 1 }
+    };
+    r.start();
+    ok := r.center("OK"&);
+    cancel := r.center("Cancel"&);
+    name := [100.0, 20.0];
+
+    away := [move(ok), press(ok), let_go(ok), move(cancel)];
+    r.at_once(away&[..]);
+    check(r*.ok == 1 and r*.cancel == 0, "a click counts where it was, wherever the pointer is after it"&);
+
+    twice := [move(ok), press(ok), let_go(ok), press(ok), let_go(ok), move(cancel), press(cancel), let_go(cancel)];
+    r.at_once(twice&[..]);
+    check(r*.ok == 3 and r*.cancel == 1, "two clicks on a button and one on the next are three clicks"&);
+
+    slid := [press(ok), move(cancel), let_go(cancel)];
+    r.at_once(slid&[..]);
+    check(r*.ok == 3 and r*.cancel == 1, "a press on one button let go over another is no click"&);
+
+    typed := [move(name), press(name), let_go(name), text('a'), text('b'), key(.left), text('c'), key(.end), text('d'), key(.backspace), text('e')];
+    r.at_once(typed&[..]);
+    check(r*.name.text.eq("acbe"&), "characters and editing keys keep their order, after the click on the field"&);
+    r*.frames = 0;
+    long := [text('x')].repeat(500);
+    r.at_once(long&[..]);
+    check(r*.name.text.len == 504, "500 characters together all arrive"&);
+    check(r*.frames <= 3, "in one frame"&);
+
+    tab := [key(.a, CTRL), text('n'), key(.tab), text('p'), key(.enter), key(.left_shift, SHIFT), key(.tab, SHIFT), key_up(.left_shift), key(.end), text('m')];
+    r.at_once(tab&[..]);
+    check(r*.name.text.eq("nm"&) and r*.place.text.eq("p"&) and r*.entered == 1, "what is typed after Tab goes to the next field, after Shift+Tab to the one before"&);
+
+    // a button that opens a dialog, and the keys for it
+    ask := r.center("Ask"&);
+    asked := [move(ask), press(ask), let_go(ask), key(.enter), text('z')];
+    r.at_once(asked&[..]);
+    check(r*.ok == 103 and !r*.dialog and r*.name.text.eq("nm"&), "a click opens a dialog, Enter answers it"&);
+
+    // the slider
+    at := app&.center("Sound"&);
+    drag := [move([60.0, at[1] + 24.0]), press([60.0, at[1] + 24.0]), move([100.0, at[1] + 24.0]), move([2000.0, at[1] + 24.0]), let_go([2000.0, at[1] + 24.0]), move(ok)];
+    r.at_once(drag&[..]);
+    check(r*.volume == 1.0, "a drag ends where the pointer was let go"&);
+
+    // the wheel over one list, then over the other
+    first := app&.rect_y("0-39"&);
+    over := app&.center("0-3"&);
+    beside := app&.center("1-3"&);
+    turned := [move(over), wheel(-1.0), move([over[0] + 1.0, over[1]]), wheel(-1.0), move(beside), wheel(-1.0)];
+    r*.frames = 0;
+    r.at_once(turned&[..]);
+    check(app&.rect_y("0-39"&) == first - 96.0 and app&.rect_y("1-39"&) == first - 48.0, "the wheel turns what was under the pointer"&);
+
+    // a program too slow for what comes many times a second
+    r*.frames = 0;
+    swept: List(Ev) = .{ };
+    defer swept mut&.drop(std.heap.allocator);
+    for i: in 0..1000 {
+        for e: in [move([over[0], over[1] + f32.from(i % 50)]), wheel(-0.001)] {
+            if swept mut&.append(std.heap.allocator, e) != .ok { panic("memory") }
+        }
+    }
+    r.at_once(swept.elems);
+    check(r*.frames <= 3, "a thousand moves and turns of the wheel take one frame"&);
+    held := [again(.down)].repeat(200);
+    r*.frames = 0;
+    r.at_once(held&[..]);
+    check(r*.frames <= 3, "a held key doesn't run on after it is let go"&);
+
+    // anything: what a person does, together or one at a time, ends the same
+    same_all := true;
+    for count: usize in [2, 5, 12, 40] {
+        for seed: u64 in 0..40 {
+            if !random_same(seed + 1000 * u64.from(count), count) { same_all = false }
+        }
+    }
+    check(same_all, "160 random sessions end the same, their events together or one at a time"&);
+
+    if failed > 0 {
+        println(f"{failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};
