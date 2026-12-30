@@ -543,18 +543,13 @@ Ui.wants_tree := proc(this: *Self) -> bool {
 
 // The roles named by the text in them, when not named otherwise.
 named_by_content := proc(role: Role) -> bool {
-    return role == .button or role == .check_box or role == .radio_button or role == .toggle_switch
-        or role == .link or role == .tab or role == .menu_item or role == .list_item
-        or role == .tree_item or role == .cell or role == .column_header or role == .heading
-        or role == .tooltip or role == .status or role == .label or role == .paragraph
-        or role == .row;
+    return role == .button or role == .check_box or role == .radio_button or role == .toggle_switch or role == .link or role == .tab or role == .menu_item or role == .list_item or role == .tree_item or role == .cell or role == .column_header or role == .heading or role == .tooltip or role == .status or role == .label or role == .paragraph or role == .row;
 };
 
 // The roles whose text is theirs: what is written in them makes no
 // labels of its own (a field's text, a dropdown's choice).
 keeps_text := proc(role: Role) -> bool {
-    return named_by_content(role) or role == .text_input or role == .combo_box or role == .slider
-        or role == .spin_button or role == .progress_bar or role == .image or role == .canvas;
+    return named_by_content(role) or role == .text_input or role == .combo_box or role == .slider or role == .spin_button or role == .progress_bar or role == .image or role == .canvas;
 };
 
 // How `walk` treats text: as labels, read into the name being made, or
@@ -650,12 +645,26 @@ walk := proc(b: *mut Build, i: u32, parent: u32, clip: Rect, mode: u8) {
         about := f*.about;
         node = u32.truncate(t*.nodes.elems.len);
         n := Node{
-            .id = e*.id, .parent = parent, .rect = rect, .offscreen = offscreen,
-            .focusable = e*.takes_focus, .disabled = e*.dim, .role = about.role,
-            .toggle = about.toggle, .expanded = about.expanded, .selected = about.selected,
-            .number = about.number, .level = about.level, .index = about.index, .count = about.count,
-            .read_only = about.read_only, .multiline = about.multiline, .protected = about.protected,
-            .modal = about.modal, .selection = about.selection, .actions = about.actions,
+            .id = e*.id,
+            .parent = parent,
+            .rect = rect,
+            .offscreen = offscreen,
+            .focusable = e*.takes_focus,
+            .disabled = e*.dim,
+            .role = about.role,
+            .toggle = about.toggle,
+            .expanded = about.expanded,
+            .selected = about.selected,
+            .number = about.number,
+            .level = about.level,
+            .index = about.index,
+            .count = about.count,
+            .read_only = about.read_only,
+            .multiline = about.multiline,
+            .protected = about.protected,
+            .modal = about.modal,
+            .selection = about.selection,
+            .actions = about.actions,
         };
         if e*.takes_focus and !e*.dim { n.actions.focus = true }
         if f*.has_name {
@@ -678,8 +687,13 @@ walk := proc(b: *mut Build, i: u32, parent: u32, clip: Rect, mode: u8) {
             name := add_text(t, u*.a, text);
             role: Role = .paragraph if e*.text.wrap else .label;
             oom(t*.nodes mut&.append(u*.a, .{
-                .id = e*.id, .parent = parent, .rect = rect, .offscreen = offscreen,
-                .disabled = e*.dim, .role = role, .name = name,
+                .id = e*.id,
+                .parent = parent,
+                .rect = rect,
+                .offscreen = offscreen,
+                .disabled = e*.dim,
+                .role = role,
+                .name = name,
             }));
         }
     }

@@ -1155,10 +1155,22 @@ Adapter.key_binding := proc(this: *Self, w: *mut Writer, i: u32) {
         at = end + 1;
         if at <= keys.len {
             // a modifier (a "+" follows)
-            if part.eq("Ctrl"&) { put(out mut&, n mut&, "<Control>"&); continue }
-            if part.eq("Shift"&) { put(out mut&, n mut&, "<Shift>"&); continue }
-            if part.eq("Alt"&) { put(out mut&, n mut&, "<Alt>"&); continue }
-            if part.eq("Super"&) or part.eq("Cmd"&) { put(out mut&, n mut&, "<Super>"&); continue }
+            if part.eq("Ctrl"&) {
+                put(out mut&, n mut&, "<Control>"&);
+                continue;
+            }
+            if part.eq("Shift"&) {
+                put(out mut&, n mut&, "<Shift>"&);
+                continue;
+            }
+            if part.eq("Alt"&) {
+                put(out mut&, n mut&, "<Alt>"&);
+                continue;
+            }
+            if part.eq("Super"&) or part.eq("Cmd"&) {
+                put(out mut&, n mut&, "<Super>"&);
+                continue;
+            }
         }
         // the key: one letter in lower case, else as written
         if part.len == 1 and part[0]* >= 'A' and part[0]* <= 'Z' {

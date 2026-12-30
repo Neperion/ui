@@ -443,8 +443,10 @@ Dock.read := proc(this: *mut Self, text: *[]u8) -> bool {
         } else if what.eq("float"&) and nw == 6 {
             p := num(words[1]);
             r := Rect{
-                .x = f32.parse(words[2]).ok orelse 40.0, .y = f32.parse(words[3]).ok orelse 40.0,
-                .w = f32.parse(words[4]).ok orelse 320.0, .h = f32.parse(words[5]).ok orelse 240.0,
+                .x = f32.parse(words[2]).ok orelse 40.0,
+                .y = f32.parse(words[3]).ok orelse 40.0,
+                .w = f32.parse(words[4]).ok orelse 320.0,
+                .h = f32.parse(words[5]).ok orelse 240.0,
             };
             if p < npanes { oom(floats mut&.append(this*.a, .{ .pane = p, .rect = r })) }
         } else {
@@ -676,8 +678,7 @@ dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, pane: proc(u3
                     }
                     .tabs do { }
                 }
-                this.deco(.{ .element = body, .fx = fx, .fy = fy, .fw = fw, .fh = fh, .px = 3.0, .py = 3.0, .pw = -6.0, .ph = -6.0,
-                    .fill = t.selection.fade(0.35), .radius = t.radius, .border = 2.0, .border_color = t.accent, .over = true });
+                this.deco(.{ .element = body, .fx = fx, .fy = fy, .fw = fw, .fh = fh, .px = 3.0, .py = 3.0, .pw = -6.0, .ph = -6.0, .fill = t.selection.fade(0.35), .radius = t.radius, .border = 2.0, .border_color = t.accent, .over = true });
                 if d.dropped { dock*.change = .{ .pane = pane_id, .node = n, .side = side, .slot = nd.count } }
             } else if d.dropped {
                 // between the places: it floats (a floating pane stays where it was moved)

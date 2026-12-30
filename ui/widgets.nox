@@ -318,7 +318,9 @@ Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32
     if this*.describing {
         said := access.said_number(f64.from(value*));
         this.describe(i, .{
-            .role = .slider, .name = name, .value = said&.bytes(),
+            .role = .slider,
+            .name = name,
+            .value = said&.bytes(),
             .number = .{ .value = f64.from(value*), .min = f64.from(lo), .max = f64.from(hi), .step = f64.from((hi - lo) / 20.0) },
             .actions = .{ .set_value = true, .increment = true, .decrement = true },
         });
@@ -333,8 +335,17 @@ Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32
     (hover:, _) = this.lit(id, p.hover, p.held);
     knob := (ss.knob? orelse t.text).mix(t.on_accent, hover);
     this.deco(.{
-        .element = i, .fx = k, .fy = 0.5, .px = -kn * k, .py = -half, .pw = kn, .ph = kn,
-        .fill = knob, .radius = half, .border = 2.0 if focused else 1.0, .border_color = t.accent if focused or p.held else t.border,
+        .element = i,
+        .fx = k,
+        .fy = 0.5,
+        .px = -kn * k,
+        .py = -half,
+        .pw = kn,
+        .ph = kn,
+        .fill = knob,
+        .radius = half,
+        .border = 2.0 if focused else 1.0,
+        .border_color = t.accent if focused or p.held else t.border,
     });
     return value* != old;
 };

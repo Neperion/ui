@@ -506,12 +506,24 @@ Edit.keys := proc(this: *mut Self) -> bool {
                     this.go(text.len, shift);
                 }
             }
-            .a do { if ctrl { this.command(.select_all) } }
-            .c do { if ctrl { this.command(.copy) } }
-            .x do { if ctrl { this.command(.cut) } }
-            .v do { if ctrl { this.command(.paste) } }
-            .z do { if ctrl { this.command(.redo if shift else .undo) } }
-            .y do { if ctrl { this.command(.redo) } }
+            .a do {
+                if ctrl { this.command(.select_all) }
+            }
+            .c do {
+                if ctrl { this.command(.copy) }
+            }
+            .x do {
+                if ctrl { this.command(.cut) }
+            }
+            .v do {
+                if ctrl { this.command(.paste) }
+            }
+            .z do {
+                if ctrl { this.command(.redo if shift else .undo) }
+            }
+            .y do {
+                if ctrl { this.command(.redo) }
+            }
             .enter, .kp_enter do {
                 if this*.multi and !ctrl {
                     this.replace(lo, hi, "\n"&, 3);
@@ -542,21 +554,31 @@ Edit.command := proc(this: *mut Self, c: EditCmd) {
     ro := this*.field.read_only;
     some := lo != hi and !this*.field.password;
     switch c {
-        .copy do { if some { u.copy(text.part(lo, hi)) } }
+        .copy do {
+            if some { u.copy(text.part(lo, hi)) }
+        }
         .cut do {
             if some and !ro {
                 u.copy(text.part(lo, hi));
                 this.replace(lo, hi, ""&, 4);
             }
         }
-        .paste do { if u.paste()? => got: { this.replace(lo, hi, got, 4) } }
-        .delete do { if lo != hi { this.replace(lo, hi, ""&, 4) } }
+        .paste do {
+            if u.paste()? => got: { this.replace(lo, hi, got, 4) }
+        }
+        .delete do {
+            if lo != hi { this.replace(lo, hi, ""&, 4) }
+        }
         .select_all do {
             this*.m*.anchor = 0;
             this.go(text.len, true);
         }
-        .undo do { if !ro { this.undo(true) } }
-        .redo do { if !ro { this.undo(false) } }
+        .undo do {
+            if !ro { this.undo(true) }
+        }
+        .redo do {
+            if !ro { this.undo(false) }
+        }
     }
 };
 
@@ -575,10 +597,18 @@ Edit.menu := proc(this: *mut Self, i: u32) {
             if u.menu_item(f"{w.redo}", "Ctrl+Y"&) { picked = .redo }
         });
         u.separator();
-        u.enabled(some and !ro, proc() { if u.menu_item(f"{w.cut}", "Ctrl+X"&) { picked = .cut } });
-        u.enabled(some, proc() { if u.menu_item(f"{w.copy}", "Ctrl+C"&) { picked = .copy } });
-        u.enabled(!ro, proc() { if u.menu_item(f"{w.paste}", "Ctrl+V"&) { picked = .paste } });
-        u.enabled(some and !ro, proc() { if u.menu_item(f"{w.delete}") { picked = .delete } });
+        u.enabled(some and !ro, proc() {
+            if u.menu_item(f"{w.cut}", "Ctrl+X"&) { picked = .cut }
+        });
+        u.enabled(some, proc() {
+            if u.menu_item(f"{w.copy}", "Ctrl+C"&) { picked = .copy }
+        });
+        u.enabled(!ro, proc() {
+            if u.menu_item(f"{w.paste}", "Ctrl+V"&) { picked = .paste }
+        });
+        u.enabled(some and !ro, proc() {
+            if u.menu_item(f"{w.delete}") { picked = .delete }
+        });
         u.separator();
         if u.menu_item(f"{w.select_all}", "Ctrl+A"&) { picked = .select_all }
     });
@@ -907,10 +937,13 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
 describe_field := proc(this: *mut Ui, i: u32, name: *str, s: *String, field: Field, m: Memory, multi: bool) {
     if !this*.describing { return }
     this.describe(i, .{
-        .role = .text_input, .name = name,
+        .role = .text_input,
+        .name = name,
         .value = null if field.password else s*.text,
         .description = field.hint if field.hint.len > 0 else null,
-        .read_only = field.read_only, .protected = field.password, .multiline = multi,
+        .read_only = field.read_only,
+        .protected = field.password,
+        .multiline = multi,
         .selection = null if field.password else [u32.truncate(m.anchor), u32.truncate(m.cursor)],
         .actions = .{ .set_value = !field.read_only },
     });

@@ -90,8 +90,7 @@ add_style := proc(this: *mut Ui, at: u32, style: Style) {
 };
 
 same_style := proc(a: Style, b: Style) -> bool {
-    return same_font(a.font? orelse .regular, b.font? orelse .regular) and same_color(a.color? orelse types.CLEAR, b.color? orelse types.CLEAR)
-        and a.underline == b.underline and a.strike == b.strike and same_color(a.background, b.background) and a.link == b.link;
+    return same_font(a.font? orelse .regular, b.font? orelse .regular) and same_color(a.color? orelse types.CLEAR, b.color? orelse types.CLEAR) and a.underline == b.underline and a.strike == b.strike and same_color(a.background, b.background) and a.link == b.link;
 };
 
 same_font := proc(a: Font, b: Font) -> bool {

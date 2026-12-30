@@ -62,11 +62,24 @@ PARTS := [
 
 // The demos that run in it, under the entry they show.
 SHOWN := [
-    ("Ui.box"&, "rows"&), ("Ui.button"&, "buttons"&), ("Ui.checkbox"&, "choices"&), ("Ui.slider"&, "numbers"&),
-    ("Ui.dialog"&, "dialogs"&), ("Ui.dropdown"&, "dropdown"&), ("Ui.toggle"&, "choices"&), ("Ui.number"&, "numbers"&),
-    ("Ui.text_field"&, "fields"&), ("Ui.text_area"&, "notes"&),
-    ("Ui.split"&, "split"&), ("Ui.list"&, "list"&), ("Ui.table"&, "table"&), ("Ui.menu_bar"&, "menus"&), ("Ui.tabs"&, "tabs"&),
-    ("Ui.canvas"&, "chart"&), ("Ui.drag_source"&, "drag"&), ("Ui.ease"&, "motion"&),
+    ("Ui.box"&, "rows"&),
+    ("Ui.button"&, "buttons"&),
+    ("Ui.checkbox"&, "choices"&),
+    ("Ui.slider"&, "numbers"&),
+    ("Ui.dialog"&, "dialogs"&),
+    ("Ui.dropdown"&, "dropdown"&),
+    ("Ui.toggle"&, "choices"&),
+    ("Ui.number"&, "numbers"&),
+    ("Ui.text_field"&, "fields"&),
+    ("Ui.text_area"&, "notes"&),
+    ("Ui.split"&, "split"&),
+    ("Ui.list"&, "list"&),
+    ("Ui.table"&, "table"&),
+    ("Ui.menu_bar"&, "menus"&),
+    ("Ui.tabs"&, "tabs"&),
+    ("Ui.canvas"&, "chart"&),
+    ("Ui.drag_source"&, "drag"&),
+    ("Ui.ease"&, "motion"&),
 ];
 
 Page := struct {
@@ -154,7 +167,9 @@ Site.files := proc(this: *mut Self, root: *str, ends: *[]*str) -> Result(Error, 
     while (try walker mut&.next(this*.s))? => entry: {
         if entry.kind != .file { continue }
         path := try this*.a.dupe(entry.path);
-        for c: in path { if c* == '\\' { c* = '/' } }
+        for c: in path {
+            if c* == '\\' { c* = '/' }
+        }
         name := (try (*str).parse(path)).part(root.len + 1, path.len);
         for end: in ends {
             if name.ends_with(end*) { try list mut&.append(this*.a, name) }
@@ -378,11 +393,18 @@ Site.read_names := proc(this: *mut Self) -> Result(Error) {
     nox* = library.Library.new(a, this*.s);
     try nox.read(try f"{this*.nox}/lib".allocate(a), "https://github.com/Neperion/nox"&);
     this*.names = library.Library.new(a, this*.s, .{
-        .name = "ui"&, .title = "Reference"&, .root = "ui.nox"&, .also = ["ui_gpu.nox"&]&, .folder = "reference"&, .source = ""&,
+        .name = "ui"&,
+        .title = "Reference"&,
+        .root = "ui.nox"&,
+        .also = ["ui_gpu.nox"&]&,
+        .folder = "reference"&,
+        .source = ""&,
         .intro = try this.read("site/gen/reference.html"&),
-        .parts = PARTS&, .listed = "By subject"&,
+        .parts = PARTS&,
+        .listed = "By subject"&,
         .called = [("u"&, "Ui"&), ("p"&, "Ui"&)]&,
-        .std = nox, .std_at = try f"{NOX_SITE}std/".allocate(a),
+        .std = nox,
+        .std_at = try f"{NOX_SITE}std/".allocate(a),
     });
     names := this*.names? mut& orelse return .ok;
     try names.read("."&, REPO&);

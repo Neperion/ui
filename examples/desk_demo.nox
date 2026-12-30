@@ -197,8 +197,15 @@ Desk.desktop := proc(this: *mut Self, u: *mut ui.Ui) {
             }
         });
         zone := u.open(u.id_of("zone"&), .{
-            .width = .grow, .height = .grow, .direction = .column, .gap = 4.0, .padding = ui.Insets.all(12.0),
-            .radius = t.radius + 2.0, .border = 1.0, .border_color = t.border, .fill = t.panel,
+            .width = .grow,
+            .height = .grow,
+            .direction = .column,
+            .gap = 4.0,
+            .padding = ui.Insets.all(12.0),
+            .radius = t.radius + 2.0,
+            .border = 1.0,
+            .border_color = t.border,
+            .fill = t.panel,
         });
         u.describe(zone, .{ .role = .group, .name = "Drop files here"& });
         if this*.ndropped == 0 {

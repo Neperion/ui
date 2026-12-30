@@ -134,7 +134,9 @@ indent_of := proc(line: *[]u8) -> (usize, usize) {
 };
 
 blank := proc(line: *[]u8) -> bool {
-    for ch: in line { if ch* != ' ' and ch* != '\t' and ch* != '\r' { return false } }
+    for ch: in line {
+        if ch* != ' ' and ch* != '\t' and ch* != '\r' { return false }
+    }
     return true;
 };
 
@@ -172,7 +174,9 @@ fence_of := proc(t: *[]u8) -> (u8, usize) {
     while n < t.len and t[n]* == ch { n += 1 }
     if n < 3 { return (0, 0) }
     if ch == '`' {
-        for b: in t[n..] { if b* == '`' { return (0, 0) } }
+        for b: in t[n..] {
+            if b* == '`' { return (0, 0) }
+        }
     }
     return (ch, n);
 };
@@ -205,7 +209,9 @@ is_rule := proc(t: *[]u8) -> bool {
 setext_level := proc(t: *[]u8) -> usize {
     s := trim(t);
     if s.len == 0 or (s[0]* != '=' and s[0]* != '-') { return 0 }
-    for b: in s { if b* != s[0]* { return 0 } }
+    for b: in s {
+        if b* != s[0]* { return 0 }
+    }
     return 1 if s[0]* == '=' else 2;
 };
 
@@ -307,12 +313,16 @@ same_label := proc(a: *[]u8, b: *[]u8) -> bool {
     x := trim(a);
     y := trim(b);
     if x.len != y.len { return false }
-    for i: in 0..x.len { if lower(x[i]*) != lower(y[i]*) { return false } }
+    for i: in 0..x.len {
+        if lower(x[i]*) != lower(y[i]*) { return false }
+    }
     return true;
 };
 
 find_ref := proc(c: *Ctx, label: *[]u8) -> ?*[]u8 {
-    for r: in c*.refs*.elems { if same_label(r*.label, label) { return r*.url } }
+    for r: in c*.refs*.elems {
+        if same_label(r*.label, label) { return r*.url }
+    }
     return null;
 };
 
@@ -509,8 +519,14 @@ code_block := proc(c: *mut Ctx, code: *[]u8) {
     u := c*.u;
     t := u*.theme;
     _ = u.open(u.id_next(), .{
-        .direction = .column, .width = .grow, .fill = t.code? orelse t.field, .radius = t.radius,
-        .padding = Insets.all(t.spacing + 2.0), .clip = true, .border = 1.0, .border_color = t.border,
+        .direction = .column,
+        .width = .grow,
+        .fill = t.code? orelse t.field,
+        .radius = t.radius,
+        .padding = Insets.all(t.spacing + 2.0),
+        .clip = true,
+        .border = 1.0,
+        .border_color = t.border,
     });
     u.rich_open(.{ }, false);
     u.span_bytes(code, .{ .font = c*.faces.code, .color = c*.color });
@@ -558,7 +574,7 @@ list := proc(c: *mut Ctx, src: *[]u8, start: usize) -> usize {
         // past the marker (blank ones between), lazy lines of its paragraph
         w := cols + m.width;
         item mut&.clear();
-        oom(item mut&.extend(a, line[at + m.width ..] if !m.empty else std.mem.empty(u8)));
+        oom(item mut&.extend(a, line[at + m.width..] if !m.empty else std.mem.empty(u8)));
         oom(item mut&.append(a, '\n'));
         j := le + 1 if le < src.len else le;
         last_blank := false;
@@ -618,8 +634,7 @@ list_item := proc(c: *mut Ctx, content: *[]u8, kind: ListMark, number: u32, mark
         side := f32.from(u32.from(lh * 0.8 + 0.5));
         mark := u.leaf(u.id_next(), .{ .width = .{ .fixed = mark_w }, .height = .{ .fixed = lh } });
         y := (lh - side) / 2.0;
-        u.deco(.{ .element = mark, .fx = 1.0, .px = -side, .py = y, .pw = side, .ph = side, .radius = 3.0,
-            .fill = t.accent if done else t.field, .border = 1.0, .border_color = t.accent if done else t.border });
+        u.deco(.{ .element = mark, .fx = 1.0, .px = -side, .py = y, .pw = side, .ph = side, .radius = 3.0, .fill = t.accent if done else t.field, .border = 1.0, .border_color = t.accent if done else t.border });
         if done { u.paint_icon(mark, .check, [mark_w - side + 1.0, y + 1.0], side - 2.0, t.on_accent) }
     } else if kind.ordered {
         n := u.leaf(u.id_next(), .{ .width = .{ .fixed = mark_w }, .align_x = .end });
@@ -629,9 +644,7 @@ list_item := proc(c: *mut Ctx, content: *[]u8, kind: ListMark, number: u32, mark
         mark := u.leaf(u.id_next(), .{ .width = .{ .fixed = mark_w }, .height = .{ .fixed = lh } });
         dot := f32.from(u32.from(lh / 4.0 + 0.5));
         kind_of := c*.depth % 3;
-        u.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -dot / 2.0, .py = -dot / 2.0, .pw = dot, .ph = dot,
-            .fill = c*.color if kind_of == 0 else types.CLEAR, .radius = dot / 2.0 if kind_of != 2 else 0.0,
-            .border = 1.0 if kind_of == 1 else 0.0, .border_color = c*.color });
+        u.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -dot / 2.0, .py = -dot / 2.0, .pw = dot, .ph = dot, .fill = c*.color if kind_of == 0 else types.CLEAR, .radius = dot / 2.0 if kind_of != 2 else 0.0, .border = 1.0 if kind_of == 1 else 0.0, .border_color = c*.color });
         if kind_of == 2 { u.deco(.{ .element = mark, .fx = 0.5, .fy = 0.5, .px = -dot / 2.0, .py = -dot / 2.0, .pw = dot, .ph = dot, .fill = c*.color }) }
     }
     _ = u.open(u.id_next(), .{ .direction = .column, .width = .grow, .gap = t.spacing / 2.0 });
@@ -672,7 +685,9 @@ delims_of := proc(a: Allocator, line: *[]u8, out: *mut List(types.Align)) -> boo
     defer cells mut&.drop(a);
     if line.len == 0 { return false }
     has_bar := false;
-    for b: in line { if b* == '|' { has_bar = true } }
+    for b: in line {
+        if b* == '|' { has_bar = true }
+    }
     cells_of(a, line, cells mut&);
     for cell: in cells.elems {
         s := cell*;
@@ -681,7 +696,9 @@ delims_of := proc(a: Allocator, line: *[]u8, out: *mut List(types.Align)) -> boo
         right := s.len > 1 and s[s.len - 1]* == ':';
         inner := s[(1 if left else 0)..(s.len - 1 if right else s.len)];
         if inner.len == 0 { return false }
-        for b: in inner { if b* != '-' { return false } }
+        for b: in inner {
+            if b* != '-' { return false }
+        }
         oom(out.append(a, .center if left and right else .end if right else .start));
     }
     return has_bar or cells.elems.len > 1;
@@ -692,13 +709,19 @@ table_starts := proc(src: *[]u8, i: usize) -> bool {
     if e >= src.len { return false }
     head := src[i..e];
     bar := false;
-    for b: in head { if b* == '|' { bar = true } }
+    for b: in head {
+        if b* == '|' { bar = true }
+    }
     if !bar { return false }
     d := src[e + 1..line_end(src, e + 1)];
     if !blank(d) {
-        for b: in d { if b* != '|' and b* != '-' and b* != ':' and b* != ' ' and b* != '\t' and b* != '\r' { return false } }
+        for b: in d {
+            if b* != '|' and b* != '-' and b* != ':' and b* != ' ' and b* != '\t' and b* != '\r' { return false }
+        }
         has_dash := false;
-        for b: in d { if b* == '-' { has_dash = true } }
+        for b: in d {
+            if b* == '-' { has_dash = true }
+        }
         return has_dash;
     }
     return false;
@@ -735,7 +758,9 @@ table := proc(c: *mut Ctx, src: *[]u8, i: usize) -> usize {
             le := line_end(src, j);
             l := src[j..le];
             bar := false;
-            for b: in l { if b* == '|' { bar = true } }
+            for b: in l {
+                if b* == '|' { bar = true }
+            }
             if blank(l) or !bar { break }
             row mut&.clear();
             cells_of(a, l, row mut&);
@@ -927,7 +952,9 @@ inline := proc(c: *mut Ctx, t: *[]u8, font: Font, wrap: bool, b: Box) -> bool {
                 opener*.link = 0 if opener*.image else n;
                 oom(toks mut&.append(a, Tok{ .kind = .close, .link = opener*.link, .image = opener*.image }));
                 emphasis(toks.elems, o + 1, pairs mut&, a);
-                for k: in o + 1..toks.elems.len { if toks.elems[k]*.kind == .delim { toks.elems[k]*.done = true } }
+                for k: in o + 1..toks.elems.len {
+                    if toks.elems[k]*.kind == .delim { toks.elems[k]*.done = true }
+                }
                 // no links inside links
                 if !image {
                     for k: in brackets.elems { toks.elems[k*]*.active = false }
@@ -1137,7 +1164,9 @@ is_autolink := proc(s: *[]u8) -> bool {
     while i < s.len and (s[i]* >= 'a' and s[i]* <= 'z' or s[i]* >= 'A' and s[i]* <= 'Z' or i > 0 and (s[i]* == '+' or s[i]* == '.' or s[i]* == '-' or s[i]* >= '0' and s[i]* <= '9')) { i += 1 }
     if i >= 2 and i < s.len and s[i]* == ':' { return true }
     at := false;
-    for b: in s { if b* == '@' { at = true } }
+    for b: in s {
+        if b* == '@' { at = true }
+    }
     return at;
 };
 
@@ -1175,7 +1204,9 @@ emphasis := proc(toks: *mut []Tok, bottom: usize, pairs: *mut List(Pair), a: All
             closer*.n -= used;
             oom(pairs.append(a, Pair{ .o = o, .c = c, .kind = kind }));
             // the runs between can't be matched any more
-            for k: in o + 1..c { if toks[k]*.kind == .delim { toks[k]*.done = true } }
+            for k: in o + 1..c {
+                if toks[k]*.kind == .delim { toks[k]*.done = true }
+            }
             found = true;
             break;
         }

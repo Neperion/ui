@@ -111,7 +111,10 @@ shown := proc(a: Allocator, s: std.Stream, g: *mut Gpu) -> Result(Error, usize) 
     defer u mut&.drop();
     id := u mut&.add_blank_image(20, 10);
     texture := g*.device.texture(.{ .label = "game view"&, .size = .{ .width = 4, .height = 4 }, .format = .rgba8unorm, .usage = .{ .texture_binding = true, .copy_dst = true } });
-    defer { texture.destroy(); texture.drop() }
+    defer {
+        texture.destroy();
+        texture.drop();
+    }
     texels: [64]u8 = undefined;
     color: [4]u8 = [0, 128, 255, 255];
     for b: in texels mut&[..], i: usize in 0.. { b* = color[i % 4] }

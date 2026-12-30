@@ -186,10 +186,22 @@ Look.apply := proc(this: *mut Self, u: *mut ui.Ui) {
                 line: u32 = 0;
                 what := ""&;
                 switch e {
-                    .unknown_key => n: do { line = n; what = "no such key"& }
-                    .bad_value => n: do { line = n; what = "the value doesn't read"& }
-                    .bad_line => n: do { line = n; what = "no key = value"& }
-                    .bad_base => n: do { line = n; what = "base is dark or light"& }
+                    .unknown_key => n: do {
+                        line = n;
+                        what = "no such key"&;
+                    }
+                    .bad_value => n: do {
+                        line = n;
+                        what = "the value doesn't read"&;
+                    }
+                    .bad_line => n: do {
+                        line = n;
+                        what = "no key = value"&;
+                    }
+                    .bad_base => n: do {
+                        line = n;
+                        what = "base is dark or light"&;
+                    }
                 }
                 _ = this*.problem mut&.print(u*.a, f"Line {line}: {what*}");
             }

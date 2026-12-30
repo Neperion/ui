@@ -366,7 +366,9 @@ Fonts.set_variations := proc(this: *mut Self, f: Font, values: *[]text.Variation
             moved := font;
             moved mut&.set_variations(values);
             same := true;
-            for i: in 0..moved&.axis_count() { if moved.coords[i] != font.coords[i] { same = false } }
+            for i: in 0..moved&.axis_count() {
+                if moved.coords[i] != font.coords[i] { same = false }
+            }
             if same { return }
             id := face*.id;
             fallbacks := face*.fallbacks;
@@ -495,8 +497,15 @@ Fonts.drawn := proc(this: *mut Self, font: *text.Font, id: u32, gid: u32, px: f3
             if e.w == 0 { return empty_glyph(advance, kern) }
             at := (usize.from(e.y) * usize.from(colors*.width) + usize.from(e.x)) * 4;
             return .{
-                .pixels = colors*.pixels[at..], .stride = usize.from(colors*.width) * 4, .w = u32.from(e.w), .h = u32.from(e.h),
-                .left = i32.from(e.left), .top = i32.from(e.top), .advance = advance, .kern = kern, .color = true,
+                .pixels = colors*.pixels[at..],
+                .stride = usize.from(colors*.width) * 4,
+                .w = u32.from(e.w),
+                .h = u32.from(e.h),
+                .left = i32.from(e.left),
+                .top = i32.from(e.top),
+                .advance = advance,
+                .kern = kern,
+                .color = true,
             };
         }
     }
@@ -510,8 +519,14 @@ Fonts.drawn := proc(this: *mut Self, font: *text.Font, id: u32, gid: u32, px: f3
     e := got.ok orelse return empty_glyph(advance, kern);
     at := usize.from(e.y) * usize.from(atlas*.width) + usize.from(e.x);
     return .{
-        .pixels = atlas*.pixels[at..], .stride = usize.from(atlas*.width), .w = u32.from(e.w), .h = u32.from(e.h),
-        .left = i32.from(e.left), .top = i32.from(e.top), .advance = advance, .kern = kern,
+        .pixels = atlas*.pixels[at..],
+        .stride = usize.from(atlas*.width),
+        .w = u32.from(e.w),
+        .h = u32.from(e.h),
+        .left = i32.from(e.left),
+        .top = i32.from(e.top),
+        .advance = advance,
+        .kern = kern,
     };
 };
 
@@ -541,8 +556,14 @@ Fonts.bitmap_glyph := proc(this: *mut Self, face: *Face, b: *BitmapFont, code: u
     }
     at := usize.from(e.y) * usize.from(atlas*.width) + usize.from(e.x);
     return .{
-        .pixels = atlas*.pixels[at..], .stride = usize.from(atlas*.width), .w = u32.from(e.w), .h = u32.from(e.h),
-        .left = i32.from(e.left), .top = i32.from(e.top), .advance = advance, .kern = 0.0,
+        .pixels = atlas*.pixels[at..],
+        .stride = usize.from(atlas*.width),
+        .w = u32.from(e.w),
+        .h = u32.from(e.h),
+        .left = i32.from(e.left),
+        .top = i32.from(e.top),
+        .advance = advance,
+        .kern = 0.0,
     };
 };
 
@@ -674,13 +695,21 @@ Fallbacks.find := proc(this: *mut Self, code: u32) -> ?usize {
     if got == null {
         // fonts already read, then the ones for many scripts
         for f: in this*.fonts.elems, i: usize in 0.. {
-            if f*.font? => font: { if font&.glyph_index(code) != 0 { got = i; break } }
+            if f*.font? => font: {
+                if font&.glyph_index(code) != 0 {
+                    got = i;
+                    break;
+                }
+            }
         }
     }
     if got == null {
         for f: in this*.fonts.elems, i: usize in 0.. {
             if f*.kind != .any and f*.kind != .symbols { continue }
-            if this.has(i, code) { got = i; break }
+            if this.has(i, code) {
+                got = i;
+                break;
+            }
         }
     }
     v: u16 = 0;
@@ -730,7 +759,7 @@ map_font := proc(s: std.Stream, path: *[]u8) -> Result(std.Error, std.fs.Mapped)
 // Finds the system's fallback fonts (once).
 Fallbacks.look := proc(this: *mut Self) {
     this*.looked = true;
-    if builtin.target.arch != .wasm32 {     // (a page has no system fonts)
+    if builtin.target.arch != .wasm32 { // (a page has no system fonts)
         s := std.Stream.blocking();
         system := text.system_fonts(s, this*.a).ok orelse return;
         for f: in system.list.elems {
@@ -745,9 +774,7 @@ Fallbacks.look := proc(this: *mut Self) {
 // Characters drawn as nothing when the font hasn't them (joiners, marks
 // of direction, variation selectors...).
 ignorable := proc(code: u32) -> bool {
-    return code == 0x00ad or code == 0x034f or code >= 0x200b and code <= 0x200f or code >= 0x202a and code <= 0x202e
-        or code >= 0x2060 and code <= 0x206f or code >= 0xfe00 and code <= 0xfe0f or code == 0xfeff
-        or code >= 0x180b and code <= 0x180f or code >= 0xe0000 and code <= 0xe0fff;
+    return code == 0x00ad or code == 0x034f or code >= 0x200b and code <= 0x200f or code >= 0x202a and code <= 0x202e or code >= 0x2060 and code <= 0x206f or code >= 0xfe00 and code <= 0xfe0f or code == 0xfeff or code >= 0x180b and code <= 0x180f or code >= 0xe0000 and code <= 0xe0fff;
 };
 
 // ---------------------------------------------------------------- shaped lines
@@ -812,13 +839,7 @@ complex := proc(bytes: *[]u8) -> bool {
         }
         (c:, n:) = decode_utf8(bytes, i);
         i += n;
-        if c >= 0x0300 and c <= 0x036f or c >= 0x0590 and c <= 0x0dff or c >= 0x0e00 and c <= 0x0eff
-            or c >= 0x1000 and c <= 0x109f or c >= 0x1780 and c <= 0x18af or c >= 0x1ab0 and c <= 0x1aff
-            or c >= 0x1dc0 and c <= 0x1dff or c >= 0x200c and c <= 0x200f or c >= 0x202a and c <= 0x202e
-            or c >= 0x2066 and c <= 0x2069 or c == 0x20e3 or c >= 0x20d0 and c <= 0x20ff
-            or c >= 0xfb1d and c <= 0xfdff or c >= 0xfe00 and c <= 0xfe0f or c >= 0xfe20 and c <= 0xfe2f
-            or c >= 0xfe70 and c <= 0xfeff or c >= 0x10800 and c <= 0x10fff or c >= 0x1f1e6 and c <= 0x1f1ff
-            or c >= 0x1f3fb and c <= 0x1f3ff or c >= 0xe0020 and c <= 0xe007f {
+        if c >= 0x0300 and c <= 0x036f or c >= 0x0590 and c <= 0x0dff or c >= 0x0e00 and c <= 0x0eff or c >= 0x1000 and c <= 0x109f or c >= 0x1780 and c <= 0x18af or c >= 0x1ab0 and c <= 0x1aff or c >= 0x1dc0 and c <= 0x1dff or c >= 0x200c and c <= 0x200f or c >= 0x202a and c <= 0x202e or c >= 0x2066 and c <= 0x2069 or c == 0x20e3 or c >= 0x20d0 and c <= 0x20ff or c >= 0xfb1d and c <= 0xfdff or c >= 0xfe00 and c <= 0xfe0f or c >= 0xfe20 and c <= 0xfe2f or c >= 0xfe70 and c <= 0xfeff or c >= 0x10800 and c <= 0x10fff or c >= 0x1f1e6 and c <= 0x1f1ff or c >= 0x1f3fb and c <= 0x1f3ff or c >= 0xe0020 and c <= 0xe007f {
             return true;
         }
     }
@@ -894,9 +915,15 @@ shape_line := proc(fb: *mut Fallbacks, font: *text.Font, px: f32, bytes: *[]u8, 
             first := out*.glyphs.elems.len;
             for g: in glyphs.elems {
                 placed := Placed{
-                    .glyph = g*.glyph, .font = p.font,
-                    .cluster = u32.truncate(u64.from(p.start)) + g*.cluster, .end = u32.truncate(u64.from(p.end)),
-                    .pen = pen, .dx = g*.x * k, .dy = g*.y * k, .advance = g*.advance * k, .rtl = rtl,
+                    .glyph = g*.glyph,
+                    .font = p.font,
+                    .cluster = u32.truncate(u64.from(p.start)) + g*.cluster,
+                    .end = u32.truncate(u64.from(p.end)),
+                    .pen = pen,
+                    .dx = g*.x * k,
+                    .dy = g*.y * k,
+                    .advance = g*.advance * k,
+                    .rtl = rtl,
                 };
                 if out*.glyphs mut&.append(a, placed) == .err { panic("ui: out of memory") }
                 pen += placed.advance;
@@ -1011,16 +1038,22 @@ ShapedLine.x_at := proc(this: *Self, at: usize) -> f32 {
     // the line's end: after its last character in reading order
     last: ?Placed = null;
     for g: in this*.glyphs.elems {
-        if last? => l: { if g*.cluster >= l.cluster { last = g* } } else { last = g* }
+        if last? => l: {
+            if g*.cluster >= l.cluster { last = g* }
+        } else { last = g* }
     }
     l := last? orelse return 0.0;
     if l.rtl {
         left := l.pen;
-        for o: in this*.glyphs.elems { if o*.cluster == l.cluster and o*.pen < left { left = o*.pen } }
+        for o: in this*.glyphs.elems {
+            if o*.cluster == l.cluster and o*.pen < left { left = o*.pen }
+        }
         return left;
     }
     right := l.pen + l.advance;
-    for o: in this*.glyphs.elems { if o*.cluster == l.cluster and o*.pen + o*.advance > right { right = o*.pen + o*.advance } }
+    for o: in this*.glyphs.elems {
+        if o*.cluster == l.cluster and o*.pen + o*.advance > right { right = o*.pen + o*.advance }
+    }
     return right;
 };
 

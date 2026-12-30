@@ -160,8 +160,13 @@ main := proc() -> Result(Error) {
     run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .t = desk.Desk.new(a) };
     run.u.motion = false;
     run.u.host = .{
-        .ctx = 0, .set_cursor = fake_cursor&, .text_input = fake_input&, .composition = fake_composition&,
-        .files = fake_files&, .choose_file = fake_choose&, .open_link = fake_link&,
+        .ctx = 0,
+        .set_cursor = fake_cursor&,
+        .text_input = fake_input&,
+        .composition = fake_composition&,
+        .files = fake_files&,
+        .choose_file = fake_choose&,
+        .open_link = fake_link&,
     };
     defer run.u mut&.drop();
     defer run.t mut&.drop();

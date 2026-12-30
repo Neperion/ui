@@ -916,7 +916,9 @@ Ui.id_next := proc(this: *Self) -> u64 {
 
 // Tells the program's maker of a mistake, once each, in debug builds.
 mistake := proc(this: *mut Ui, id: u64, what: Format) {
-    for t: in this*.told.elems { if t* == id { return } }
+    for t: in this*.told.elems {
+        if t* == id { return }
+    }
     oom(this*.told mut&.append(this*.a, id));
     text := what.allocate(this*.a).ok orelse panic("ui: out of memory");
     defer this*.a.free(text);
@@ -1107,7 +1109,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 if !on { input*.down = [false, false, false] }
                 this*.window_active = on;
             }
-            .appearance => look: do { if this*.follow_look { this.use_look(look) } }
+            .appearance => look: do {
+                if this*.follow_look { this.use_look(look) }
+            }
             .drag_over => p: do {
                 // files or text from another program, over the window
                 input*.mouse = [p[0] / k, p[1] / k];
@@ -1117,7 +1121,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 this*.drag.on = true;
                 this*.drag.system = true;
             }
-            .drag_left do { if this*.drag.system { this.drag_clear() } }
+            .drag_left do {
+                if this*.drag.system { this.drag_clear() }
+            }
             .dismissed do {
                 // a pop-up's window: a press landed away from it
                 if this*.popups.elems.len > 0 {
@@ -1224,7 +1230,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                         this*.cursor = h*.cursor;
                     }
                 }
-                .scroll do { if this*.hovered_scroll == 0 { this*.hovered_scroll = h*.id } }
+                .scroll do {
+                    if this*.hovered_scroll == 0 { this*.hovered_scroll = h*.id }
+                }
                 .block do {
                     if this*.hovered == 0 {
                         this*.hovered = h*.id;
@@ -2253,10 +2261,22 @@ Ui.layout := proc(this: *mut Self) {
         least += (0.0 if b.wrap else gaps) + pad;
         if b.clip or b.scroll or b.scroll_x { least = pad }
         switch b.width {
-            .fixed => px: do { e*.w = px; e*.min_w = px }
-            .fit do { e*.w = clampf(content, b.min_width, b.max_width); e*.min_w = clampf(least, b.min_width, b.max_width) }
-            .grow do { e*.w = clampf(content, b.min_width, b.max_width); e*.min_w = clampf(least, b.min_width, b.max_width) }
-            .percent do { e*.w = 0.0; e*.min_w = b.min_width }
+            .fixed => px: do {
+                e*.w = px;
+                e*.min_w = px;
+            }
+            .fit do {
+                e*.w = clampf(content, b.min_width, b.max_width);
+                e*.min_w = clampf(least, b.min_width, b.max_width);
+            }
+            .grow do {
+                e*.w = clampf(content, b.min_width, b.max_width);
+                e*.min_w = clampf(least, b.min_width, b.max_width);
+            }
+            .percent do {
+                e*.w = 0.0;
+                e*.min_w = b.min_width;
+            }
         }
     }
     // 2. widths from parents: shares of the room left, or less when too narrow
@@ -2303,10 +2323,22 @@ Ui.layout := proc(this: *mut Self) {
         e*.content_h = content;
         if b.clip or b.scroll { least = pad }
         switch b.height {
-            .fixed => px: do { e*.h = px; e*.min_h = px }
-            .fit do { e*.h = clampf(content, b.min_height, b.max_height); e*.min_h = clampf(least, b.min_height, b.max_height) }
-            .grow do { e*.h = clampf(content, b.min_height, b.max_height); e*.min_h = clampf(least, b.min_height, b.max_height) }
-            .percent do { e*.h = 0.0; e*.min_h = b.min_height }
+            .fixed => px: do {
+                e*.h = px;
+                e*.min_h = px;
+            }
+            .fit do {
+                e*.h = clampf(content, b.min_height, b.max_height);
+                e*.min_h = clampf(least, b.min_height, b.max_height);
+            }
+            .grow do {
+                e*.h = clampf(content, b.min_height, b.max_height);
+                e*.min_h = clampf(least, b.min_height, b.max_height);
+            }
+            .percent do {
+                e*.h = 0.0;
+                e*.min_h = b.min_height;
+            }
         }
         if b.aspect > 0.0 {
             // its height follows its width
@@ -2527,8 +2559,12 @@ place_children := proc(this: *mut Ui, e: *mut Element) {
         x := x0;
         y := y0;
         switch b.direction {
-            .row do { if !b.scroll_x { x += offset_for(b.align_x, inner_w - total) } }
-            .column do { if !b.scroll { y += offset_for(b.align_y, inner_h - total) } }
+            .row do {
+                if !b.scroll_x { x += offset_for(b.align_x, inner_w - total) }
+            }
+            .column do {
+                if !b.scroll { y += offset_for(b.align_y, inner_h - total) }
+            }
             else { }
         }
         with c := flow_from(es, e*.first) while c != NONE {
@@ -2811,14 +2847,26 @@ reveal_focus := proc(this: *mut Ui) {
                 if b.scroll {
                     top := a*.y + b.padding.top;
                     bottom := a*.y + a*.h - b.padding.bottom;
-                    if el*.y < top { m*.scroll -= top - el*.y; moved = true }
-                    else if el*.y + el*.h > bottom { m*.scroll += el*.y + el*.h - bottom; moved = true }
+                    if el*.y < top {
+                        m*.scroll -= top - el*.y;
+                        moved = true;
+                    }
+                    else if el*.y + el*.h > bottom {
+                        m*.scroll += el*.y + el*.h - bottom;
+                        moved = true;
+                    }
                 }
                 if b.scroll_x {
                     left := a*.x + b.padding.left;
                     right := a*.x + a*.w - b.padding.right;
-                    if el*.x < left { m*.scroll_x -= left - el*.x; moved = true }
-                    else if el*.x + el*.w > right { m*.scroll_x += el*.x + el*.w - right; moved = true }
+                    if el*.x < left {
+                        m*.scroll_x -= left - el*.x;
+                        moved = true;
+                    }
+                    else if el*.x + el*.w > right {
+                        m*.scroll_x += el*.x + el*.w - right;
+                        moved = true;
+                    }
                 }
             }
             if moved {
@@ -3538,17 +3586,13 @@ text_cmds := proc(this: *mut Ui, run: TextRun, font: *fonts_mod.Face, x: f32, ba
     for m: in marks {
         at := usize.from(m*.at);
         if at > from and at < end {
-            this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline,
-                .start = run.start + u32.from(from), .len = u32.from(at - from), .font = run.font, .color = color,
-                .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
+            this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline, .start = run.start + u32.from(from), .len = u32.from(at - from), .font = run.font, .color = color, .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
             from = at;
         }
         if at <= from { color = m*.color }
     }
     if end > from {
-        this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline,
-            .start = run.start + u32.from(from), .len = u32.from(end - from), .font = run.font, .color = color,
-            .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
+        this.cmd(.{ .text = .{ .x = x + font.measure(text[s..from]), .baseline = baseline, .start = run.start + u32.from(from), .len = u32.from(end - from), .font = run.font, .color = color, .line_x = x, .line_start = run.start + u32.from(s), .line_len = u32.from(end - s) } });
     }
 };
 
@@ -3594,14 +3638,13 @@ rich_line := proc(this: *mut Ui, e: *Element, s: usize, end: usize, x: f32, top:
                             pad := f32.from(u32.from(face*.px / 8.0 + 0.5));
                             this.cmd(.{ .rect = .{
                                 .rect = .{ .x = px - pad, .y = baseline - face*.ascent - 1.0, .w = pw + 2.0 * pad, .h = face*.ascent + face*.descent + 2.0 },
-                                .fill = st.background, .radius = pad + 1.0,
+                                .fill = st.background,
+                                .radius = pad + 1.0,
                             } });
                         }
                     }
                     1 do {
-                        this.cmd(.{ .text = .{ .x = px, .baseline = baseline,
-                            .start = run.start + u32.from(p), .len = u32.from(q - p), .font = f, .color = st.color? orelse run.color,
-                            .line_x = seg_x, .line_start = run.start + u32.from(a), .line_len = u32.from(fe - a) } });
+                        this.cmd(.{ .text = .{ .x = px, .baseline = baseline, .start = run.start + u32.from(p), .len = u32.from(q - p), .font = f, .color = st.color? orelse run.color, .line_x = seg_x, .line_start = run.start + u32.from(a), .line_len = u32.from(fe - a) } });
                     }
                     else {
                         color := st.color? orelse run.color;
@@ -3617,8 +3660,7 @@ rich_line := proc(this: *mut Ui, e: *Element, s: usize, end: usize, x: f32, top:
                         if st.link != 0 {
                             hit := Rect{ .x = px, .y = top, .w = pw, .h = h }.intersect(clip);
                             if hit.w > 0.0 and hit.h > 0.0 {
-                                oom(this*.hits mut&.append(this*.a, Hit{ .id = hash_u64(e*.id, u64.from(st.link)), .rect = hit, .interact = .click,
-                                    .context = false, .on_float = this*.in_float, .popup = e*.popup, .cursor = .hand }));
+                                oom(this*.hits mut&.append(this*.a, Hit{ .id = hash_u64(e*.id, u64.from(st.link)), .rect = hit, .interact = .click, .context = false, .on_float = this*.in_float, .popup = e*.popup, .cursor = .hand }));
                             }
                         }
                     }

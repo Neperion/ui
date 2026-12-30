@@ -189,7 +189,6 @@ main := proc() -> Result(Error) {
 };
 
 body := proc(a: Allocator, s: std.Stream, dir: *[]u8, r: *mut Run) -> Result(Error) {
-
     // the picture store
     four: [16]u8 = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
     tall_bytes := try a.alloc(u8, 10 * 40 * 4);

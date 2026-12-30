@@ -63,7 +63,9 @@ State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
         _ = u.number("px"&, this*.px mut&, .{ .lo = 0.0, .hi = 100.0, .suffix = " px"& });
         _ = u.number("zoom"&, this*.zoom mut&, .{ .lo = 0.25, .hi = 4.0, .step = 0.25, .digits = 2, .suffix = " x"& });
         if u.link("Open the site") { this*.links += 1 }
-        _ = u.collapsing("More", proc() { u.label("Hidden inside"); });
+        _ = u.collapsing("More", proc() {
+            u.label("Hidden inside");
+        });
         if u.button("Dialog") { this*.dialog = true }
         if u.button("Ask") { this*.asking = true }
         if this*.working {

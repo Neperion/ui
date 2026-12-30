@@ -37,8 +37,12 @@ Ui.image := proc(this: *mut Self, id: ImageId, b: Box = .{ }, radius: f32 = 0.0,
     if w > 0.0 and h > 0.0 {
         fit_w := bb.width == .fit;
         fit_h := bb.height == .fit;
-        if bb.width.fixed => fw: { if fit_h { bb.height = .{ .fixed = fw * h / w } } }
-        if bb.height.fixed => fh: { if fit_w { bb.width = .{ .fixed = fh * w / h } } }
+        if bb.width.fixed => fw: {
+            if fit_h { bb.height = .{ .fixed = fw * h / w } }
+        }
+        if bb.height.fixed => fh: {
+            if fit_w { bb.width = .{ .fixed = fh * w / h } }
+        }
         if fit_w and fit_h {
             bb.width = .{ .fixed = w };
             bb.height = .{ .fixed = h };
@@ -179,4 +183,3 @@ Ui.icon_button := proc(this: *mut Self, name: *str, icon: Icon) -> bool {
     this.paint_icon(i, icon, [6.0, 6.0], 16.0, t.text);
     return p.clicked or focused and this.pressed_key(true);
 };
-

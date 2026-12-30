@@ -235,8 +235,14 @@ draw_image := proc(t: Target, clip: Area, images: *[]Image, ic: ImageCmd) {
     u_hi := ic.source.x + ic.source.w - 0.5;
     v_lo := ic.source.y + 0.5;
     v_hi := ic.source.y + ic.source.h - 0.5;
-    if u_hi < u_lo { u_lo = ic.source.x + ic.source.w / 2.0; u_hi = u_lo }
-    if v_hi < v_lo { v_lo = ic.source.y + ic.source.h / 2.0; v_hi = v_lo }
+    if u_hi < u_lo {
+        u_lo = ic.source.x + ic.source.w / 2.0;
+        u_hi = u_lo;
+    }
+    if v_hi < v_lo {
+        v_lo = ic.source.y + ic.source.h / 2.0;
+        v_hi = v_lo;
+    }
     width := usize.from(t.width);
     for y: in area.y0..area.y1 {
         row := usize.from(y) * width;

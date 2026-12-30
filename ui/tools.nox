@@ -187,7 +187,9 @@ rows_begin := proc(this: *mut Ui, id: u64, b: Box, count: usize, selected: *mut 
                 .page_up do { at = now - step if has and now > step else 0 }
                 .home do { at = 0 }
                 .end do { at = count - 1 }
-                .enter, .kp_enter do { if has { pick.activated = true } }
+                .enter, .kp_enter do {
+                    if has { pick.activated = true }
+                }
                 else { }
             }
         }
@@ -241,8 +243,11 @@ row_begin := proc(this: *mut Ui, rows: *mut Rows, r: usize, selected: *mut ?usiz
     });
     p := this.press(ri);
     this.describe(ri, .{
-        .role = .row if rows*.table else .list_item, .selected = selected* == r,
-        .index = u32.truncate(r + 1), .count = u32.truncate(rows*.count), .actions = .{ .click = true },
+        .role = .row if rows*.table else .list_item,
+        .selected = selected* == r,
+        .index = u32.truncate(r + 1),
+        .count = u32.truncate(rows*.count),
+        .actions = .{ .click = true },
     });
     if p.hover and this*.input.pressed[0] or this.asked_for(core.hash_u64(id, u64.from(r)), .click) {
         this*.focus = id;           // the list takes the keyboard
@@ -562,8 +567,7 @@ Ui.menu := proc(this: *mut Self, f: Format, body: proc(), key: *str = ""&) {
         }
         // lit by the keys, in the last menu: Right, Enter, A open it
         input := this*.input&;
-        if lit and !open and depth == this*.popups.elems.len and !this*.menus.used
-            and (input.key(.right) or this.pressed_key(true)) {
+        if lit and !open and depth == this*.popups.elems.len and !this*.menus.used and (input.key(.right) or this.pressed_key(true)) {
             this*.menus.used = true;
             this*.menus.right_used = true;
             this.open_popup(depth, id);
@@ -815,9 +819,36 @@ eq_fold := proc(a: *[]u8, b: *[]u8) -> bool {
 };
 
 KEY_NAMES := [
-    "enter"&, "escape"&, "esc"&, "backspace"&, "tab"&, "space"&, "insert"&, "ins"&, "delete"&, "del"&,
-    "home"&, "end"&, "pageup"&, "pgup"&, "pagedown"&, "pgdn"&, "left"&, "right"&, "up"&, "down"&,
-    "-"&, "="&, "+"&, ","&, "."&, "/"&, ";"&, "["&, "]"&, "`"&,
+    "enter"&,
+    "escape"&,
+    "esc"&,
+    "backspace"&,
+    "tab"&,
+    "space"&,
+    "insert"&,
+    "ins"&,
+    "delete"&,
+    "del"&,
+    "home"&,
+    "end"&,
+    "pageup"&,
+    "pgup"&,
+    "pagedown"&,
+    "pgdn"&,
+    "left"&,
+    "right"&,
+    "up"&,
+    "down"&,
+    "-"&,
+    "="&,
+    "+"&,
+    ","&,
+    "."&,
+    "/"&,
+    ";"&,
+    "["&,
+    "]"&,
+    "`"&,
 ];
 KEY_CODES: [30]u16 = [
     40, 41, 41, 42, 43, 44, 73, 73, 76, 76,

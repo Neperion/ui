@@ -382,7 +382,6 @@ main := proc() -> i32 {
     r.frame(events&[..]);
     r.check(r*.u.fonts.regular.line_height == lh, "not when the program doesn't follow the system"&);
 
-
     if r*.failed > 0 {
         println(f"{r*.failed} failed");
         return 1;
