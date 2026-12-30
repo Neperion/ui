@@ -18,8 +18,8 @@ describe := proc(u: *mut ui.Ui) {
     }
     left: usize = 0;
     u.scroll("tasks"&, .{ .width = .grow, .height = .grow, .gap = 6.0 }, proc() {
-        for t: in tasks.elems, i: usize in 0.. {
-            u.scope(u64.from(i), proc() { _ = u.checkbox(f"{t*.text.text*}", t*.done mut&) });
+        for t: in tasks.elems {
+            _ = u.checkbox(f"{t*.text.text*}", t*.done mut&);
             if !t*.done { left += 1 }
         }
     });

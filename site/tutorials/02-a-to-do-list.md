@@ -50,10 +50,8 @@ describe := proc(u: *mut ui.Ui) {
         next = .{ };
     }
     left: usize = 0;
-    for t: in tasks.elems, i: usize in 0.. {
-        u.scope(u64.from(i), proc() {
-            _ = u.checkbox(f"{t*.text.text*}", t*.done mut&);
-        });
+    for t: in tasks.elems {
+        _ = u.checkbox(f"{t*.text.text*}", t*.done mut&);
         if !t*.done { left += 1 }
     }
     u.caption(f"{left} left");
@@ -62,12 +60,16 @@ describe := proc(u: *mut ui.Ui) {
 
 The checkbox changes the task itself: `t` points at it in the list.
 
-`u.scope` is there for tasks with the same text. ui remembers a few things
-about each widget between frames, such as which one is being pressed or has
-the keyboard, and it knows a widget by its label and its place. Two
-checkboxes called "Call home" would be one and the same to it. Inside
-`u.scope(i, ...)`, names count apart from those in the other scopes, so
-each line has its own. Give every widget you make in a loop a scope.
+ui remembers a few things about each widget between frames, such as which
+one is being pressed or has the keyboard. It knows a widget by its label,
+and two with the same label by their order: two tasks called "Call home"
+are the first and the second.
+
+That is enough for a checkbox. When each line has a text field, and lines
+come and go while someone types, the second field may be another line's a
+moment later. Then give each task a number of its own and describe its
+widgets in `u.scope(t*.id, proc() { ... })`: names count apart in each
+scope, and what is typed stays with its task.
 
 ## Take it away
 
@@ -89,13 +91,11 @@ describe := proc(u: *mut ui.Ui) {
     left: usize = 0;
     gone: ?usize = null;
     for t: in tasks.elems, i: usize in 0.. {
-        u.scope(u64.from(i), proc() {
-            u.row(LINE, proc() {
-                _ = u.checkbox(f"{t*.text.text*}", t*.done mut&);
-                u.spacer();
-                if u.icon_button("Remove"&, .trash) { gone = i }
-                u.tooltip("Remove");
-            });
+        u.row(LINE, proc() {
+            _ = u.checkbox(f"{t*.text.text*}", t*.done mut&);
+            u.spacer();
+            if u.icon_button("Remove"&, .trash) { gone = i }
+            u.tooltip("Remove");
         });
         if !t*.done { left += 1 }
     }
@@ -143,13 +143,11 @@ describe := proc(u: *mut ui.Ui) {
             if !t*.done { left += 1 }
             if shown == 1 and t*.done { continue }
             if shown == 2 and !t*.done { continue }
-            u.scope(u64.from(i), proc() {
-                u.row(LINE, proc() {
-                    _ = u.checkbox(f"{t*.text.text*}", t*.done mut&);
-                    u.spacer();
-                    if u.icon_button("Remove"&, .trash) { gone = i }
-                    u.tooltip("Remove");
-                });
+            u.row(LINE, proc() {
+                _ = u.checkbox(f"{t*.text.text*}", t*.done mut&);
+                u.spacer();
+                if u.icon_button("Remove"&, .trash) { gone = i }
+                u.tooltip("Remove");
             });
         }
     });

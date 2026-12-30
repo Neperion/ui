@@ -1,0 +1,88 @@
+// How many widgets of a frame have each name, to give those with one name
+// ids of their own. `Names` is a hash table that is never cleared: a frame
+// writes over what older frames left.
+std := import("std.nox");
+using std.prelude;
+
+export {
+    Names,
+    Named,
+}
+
+// The widgets with one name.
+Named := struct {
+    id: u64 = 0,            // the first one's id (0: an empty place)
+    frame: u64 = 0,         // the last frame that had them
+    count: u32 = 0,         // how many that frame had
+    before: u32 = 0,        // and the frame before it
+};
+
+Names := struct {
+    places: List(Named) = .{ },     // a power of two of them
+    filled: usize = 0,              // places that hold a name, of any frame
+};
+
+Names.drop := proc(this: *mut Self, a: Allocator) {
+    this*.places mut&.drop(a);
+    this* = undefined;
+};
+
+// Counts one more widget with this id in `frame`. The place moves with the
+// next call.
+Names.add := proc(this: *mut Self, a: Allocator, id: u64, frame: u64) -> Result(std.mem.AllocError, *mut Named) {
+    if (this*.filled + 1) * 2 > this*.places.elems.len { try this.make_room(a, frame) }
+    n := this.place(id);
+    if n*.id == 0 {
+        n*.id = id;
+        this*.filled += 1;
+    }
+    if n*.frame != frame {
+        n*.before = n*.count if n*.frame + 1 == frame else 0;
+        n*.frame = frame;
+        n*.count = 0;
+    }
+    n*.count += 1;
+    return n;
+};
+
+// How many widgets have this id in `frame` so far.
+Names.count := proc(this: *Self, id: u64, frame: u64) -> u32 {
+    if this*.places.elems.len == 0 { return 0 }
+    n := this.place(id);
+    return n*.count if n*.id == id and n*.frame == frame else 0;
+};
+
+// The widgets with this id (null: none, in any frame it remembers).
+Names.find := proc(this: *Self, id: u64) -> ?*Named {
+    if id == 0 or this*.places.elems.len == 0 { return null }
+    n := this.place(id);
+    return n if n*.id == id else null;
+};
+
+// Where `id` is, or the empty place it would take.
+Names.place := proc(this: *Self, id: u64) -> *mut Named {
+    last := this*.places.elems.len - 1;
+    i := usize.truncate(id) & last;
+    while this*.places.elems[i]*.id != 0 and this*.places.elems[i]*.id != id { i = (i + 1) & last }
+    return this*.places.elems[i];
+};
+
+// Room for more, without the names that are gone.
+Names.make_room := proc(this: *mut Self, a: Allocator, frame: u64) -> Result(std.mem.AllocError) {
+    live: usize = 0;
+    for n: in this*.places.elems {
+        if n*.id != 0 and n*.frame + 1 >= frame { live += 1 }
+    }
+    size: usize = 64;
+    while size < live * 4 { size *= 2 }
+    bigger: List(Named) = .{ };
+    try bigger mut&.append_n(a, .{ }, size);
+    old := this*.places;
+    this*.places = bigger;
+    this*.filled = live;
+    for n: in old.elems {
+        if n*.id != 0 and n*.frame + 1 >= frame { this.place(n*.id)* = n* }
+    }
+    old mut&.drop(a);
+    return .ok;
+};

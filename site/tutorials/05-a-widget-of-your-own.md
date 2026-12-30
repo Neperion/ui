@@ -125,11 +125,11 @@ star := proc(c: ui.Canvas, x: f32, y: f32, r: f32, fill: ui.Color) {
 };
 
 stars := proc(u: *mut ui.Ui, name: *str, value: *mut u32) -> bool {
-    id := u.id_of(name);
     c := u.canvas(name, .{
         .width = .{ .fixed = SIZE * 5.0 },
         .height = .{ .fixed = SIZE },
     });
+    id := u.element(c.element)*.id;
     old := value*;
     shown := value*;
     if c.pointer? => at: {
@@ -160,8 +160,8 @@ describe := proc(u: *mut ui.Ui) {
 ```
 
 `u.ease` gives a number that goes softly to its target, and asks for frames
-until it is there. Each star has one, so each needs a key: the widget's id,
-from `u.id_of`, plus the star's place.
+until it is there. Each star has one, so each needs a key: the widget's id
+plus the star's place.
 
 Move the pointer along the stars. People who ask their system for less
 motion get none of it: `u.ease` knows.
@@ -183,11 +183,11 @@ star := proc(c: ui.Canvas, x: f32, y: f32, r: f32, fill: ui.Color) {
 };
 
 stars := proc(u: *mut ui.Ui, name: *str, value: *mut u32) -> bool {
-    id := u.id_of(name);
     c := u.canvas(name, .{
         .width = .{ .fixed = SIZE * 5.0 },
         .height = .{ .fixed = SIZE },
     });
+    id := u.element(c.element)*.id;
     old := value*;
     shown := value*;
     if c.pointer? => at: {
@@ -256,11 +256,11 @@ star := proc(c: ui.Canvas, x: f32, y: f32, r: f32, fill: ui.Color) {
 };
 
 stars := proc(u: *mut ui.Ui, name: *str, value: *mut u32) -> bool {
-    id := u.id_of(name);
     c := u.canvas(name, .{
         .width = .{ .fixed = SIZE * 5.0 },
         .height = .{ .fixed = SIZE },
     });
+    id := u.element(c.element)*.id;
     old := value*;
     shown := value*;
     if c.pointer? => at: {

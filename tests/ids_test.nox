@@ -1,0 +1,203 @@
+// Which widget is which from one frame to the next: names that are there
+// twice, labels that change, messages that appear, items that come and go,
+// and the mistakes ui tells of in debug builds.
+//
+//     nox run tests/ids_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+W := 500;
+H := 600;
+Ev := media.Event;
+CHECKS := import("builtin").mode == .debug;     // ui looks for mistakes
+
+static mistakes: u32 = 0;
+static last: String = .{ };
+
+note := proc(text: *str) {
+    mistakes += 1;
+    last mut&.clear();
+    if last mut&.append(std.heap.allocator, text) != .ok { panic("memory") }
+};
+
+Item := struct { id: u32, text: String = .{ }, gone: bool = false };
+
+App := struct {
+    u: ui.Ui,
+    saves: [2]u32 = [0, 0],
+    n: u32 = 3,
+    counted: u32 = 0,
+    error: bool = false,
+    name: String = .{ },
+    mail: String = .{ },
+    items: List(Item) = .{ },
+    scoped: bool = false,
+    clash: bool = false,
+    more: u32 = 0,
+};
+
+App.frame := proc(this: *mut Self, events: *[]Ev) {
+    u := this*.u mut&;
+    u.begin([W, H], events);
+    // two buttons with one label in one box
+    if u.button("Save") { this*.saves[0] += 1 }
+    if u.button("Save") { this*.saves[1] += 1 }
+    // a label that changes while it is pressed
+    n := this*.n;
+    if u.button(f"Send ({n})", "send"&) { this*.counted += 1 }
+    // a message that appears above a form
+    if this*.error { u.label("A name is needed") }
+    u.row(.{ .gap = 8.0 }, proc() {
+        u.label("Name");
+        _ = u.text_field("name"&, this*.name mut&);
+    });
+    u.panel(.{ .width = .grow }, proc() { _ = u.text_field("mail"&, this*.mail mut&) });
+    // items that come and go
+    for item: in this*.items.elems {
+        if item*.gone { continue }
+        row := proc() { u.row(.{ .gap = 8.0 }, proc() { _ = u.text_field("text"&, item*.text mut&) }) };
+        if this*.scoped { u.scope(u64.from(item*.id), row) } else { row() }
+    }
+    if this*.clash {
+        for _ in 0..2 { _ = u.leaf(7, .{ .width = .{ .fixed = 20.0 }, .height = .{ .fixed = 10.0 } }) }
+    }
+    _ = u.end();
+    none: [0]Ev = [];
+    if u*.queue.elems.len > 0 { this.frame(none&[..]) }
+};
+
+App.idle := proc(this: *mut Self) {
+    none: [0]Ev = [];
+    this.frame(none&[..]);
+};
+
+App.press := proc(this: *mut Self, p: [2]f32, down: bool) {
+    e := [Ev{ .motion = .{ .x = p[0], .y = p[1], .dx = 0.0, .dy = 0.0 } }, Ev{ .button = .{ .button = .left, .down = down, .x = p[0], .y = p[1], .clicks = 1 } }];
+    this.frame(e&[..]);
+};
+
+App.click := proc(this: *mut Self, p: [2]f32) {
+    this.press(p, true);
+    this.press(p, false);
+    this.idle();
+};
+
+App.type_text := proc(this: *mut Self, text: *str) {
+    for c: in text {
+        e := [Ev{ .text = u32.from(c*) }];
+        this.frame(e&[..]);
+    }
+};
+
+// The middle of the `n`-th element that `takes_focus` (from 0).
+App.nth := proc(this: *Self, n: usize) -> [2]f32 {
+    k: usize = 0;
+    for e: in this*.u.elements.elems {
+        if !e*.takes_focus { continue }
+        if k == n { return [e*.x + e*.w / 2.0, e*.y + e*.h / 2.0] }
+        k += 1;
+    }
+    panic("not so many widgets");
+};
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    app := App{ .u = ui.Ui.new(a, ui.Theme.dark()) };
+    r := app mut&;
+    r*.u.motion = false;
+    r*.u.on_mistake = note&;
+    failed: u32 = 0;
+    check := proc(ok: bool, what: *str) {
+        println(f"{"ok  "& if ok else "FAIL"&} {what*}");
+        if !ok { failed += 1 }
+    };
+    r.idle();
+    r.idle();
+
+    r.click(r.nth(0));
+    check(r*.saves == [1, 0], "a click on the first of two \"Save\" presses that one"&);
+    r.click(r.nth(1));
+    check(r*.saves == [1, 1], "a click on the second presses the second"&);
+
+    r.press(r.nth(2), true);
+    r*.n = 4;
+    r.idle();
+    r.press(r.nth(2), false);
+    check(r*.counted == 1, "a button with a key takes a click while its label changes"&);
+
+    // the message comes and goes while the fields under it are typed into
+    r.click(r.nth(3));
+    r.type_text("Ad"&);
+    r*.error = true;
+    r.type_text("a"&);
+    r*.error = false;
+    r.type_text("!"&);
+    check(r*.name.text.eq("Ada!"&), "a message that appears above a form takes the keyboard from no field"&);
+    check(mistakes == 0, "and nothing of this is a mistake"&);
+
+    // items without a scope: the second of three goes while the third is typed into
+    for id: u32 in 1..4 {
+        if r*.items mut&.append(a, .{ .id = id }) != .ok { panic("memory") }
+    }
+    r.idle();
+    r.idle();
+    r.click(r.nth(7));
+    r.type_text("x"&);
+    check(r*.items.elems[2]*.text.text.eq("x"&), "a field in the third item"&);
+    r*.items.elems[1]*.gone = true;
+    r.idle();
+    r.idle();
+    if CHECKS {
+        check(mistakes == 1, "an item that goes while a later one is typed into is told, once"&);
+        println(f"     {last.text}");
+    }
+    r*.items.elems[1]*.gone = false;
+    r.click([490.0, 590.0]);
+    mistakes = 0;
+    r*.scoped = true;
+    r.idle();
+    r.idle();
+    r.click(r.nth(7));
+    r.type_text("y"&);
+    r*.items.elems[1]*.gone = true;
+    r.type_text("z"&);
+    check(r*.items.elems[2]*.text.text.eq("xyz"&) and mistakes == 0, "in `u.scope(item.id, ...)` what is typed stays with its item"&);
+
+    r*.clash = true;
+    r.idle();
+    r.idle();
+    r.idle();
+    if CHECKS {
+        check(mistakes == 1, "two elements with one id are told, once"&);
+        println(f"     {last.text}");
+    }
+    r*.clash = false;
+    r.idle();
+
+    // peek_id: the keyboard given by the program
+    none: [0]Ev = [];
+    r*.u mut&.begin([W, H], none&[..]);
+    r*.u.focus = r*.u&.peek_id("b"&);
+    _ = r*.u mut&.button("a");
+    _ = r*.u mut&.button("b");
+    b := r*.u&.element(r*.u&.widget())*.id;
+    _ = r*.u mut&.button("b");
+    c := r*.u&.element(r*.u&.widget())*.id;
+    _ = r*.u mut&.end();
+    check(r*.u.focus == b and b != c, "`peek_id` is the id that the next widget of a name gets"&);
+
+    for item: in r*.items.elems { item*.text mut&.drop(a) }
+    r*.items mut&.drop(a);
+    r*.name mut&.drop(a);
+    r*.mail mut&.drop(a);
+    r*.u mut&.drop();
+    last mut&.drop(a);
+    if failed > 0 {
+        println(f"{failed} failed");
+        return 1;
+    }
+    println("all passed");
+    return 0;
+};

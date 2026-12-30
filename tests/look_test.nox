@@ -60,7 +60,7 @@ State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
         this*.pic = u.leaf(3, .{ .width = .{ .fixed = 160.0 }, .aspect = 2.0 });
     } else if this*.scene == 1 {
         // 200 x 100 of a 400-wide column of rows under a sticky header
-        this*.pane = u.id_of("pane"&);
+        this*.pane = u.peek_id("pane"&);
         u.scroll("pane"&, .{ .width = .{ .fixed = 200.0 }, .height = .{ .fixed = 100.0 }, .scroll_x = true }, proc() {
             this*.head = u.leaf(5, .{ .width = .{ .fixed = 400.0 }, .height = .{ .fixed = 20.0 }, .sticky = true });
             for r: in 0..12 {
