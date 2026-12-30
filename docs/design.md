@@ -53,6 +53,28 @@ done alone.
   (clicks, drags, typing, Tab, shortcuts, the wheel) twice, all events at
   once and one at a time, and compares what the window shows.
 
+## Widgets are known by name
+
+A widget's id, by which its state is kept from one frame to the next, is its
+label or name, and its place among those with the same one.
+
+- **The mistakes elsewhere**: Dear ImGui's FAQ calls two widgets with one
+  label "the most common user mistake": they have one id, and the ways out
+  are marks in the label (`"Save##2"`, `"Save###key"`) or `PushID`. Widgets
+  numbered by position instead lose the keyboard, or hand it to a
+  neighbour, when a message appears above a form. ui had both: a click on
+  one of two equal buttons in a box pressed both, and the boxes around a
+  widget were counted by position.
+- **Here**: a second "Save" is the second "Save". Rows, columns and panels
+  don't count, so what appears between them changes nothing. A key apart
+  from the label is a parameter, `u.button(f"Send ({n})", "send"&)`, and
+  items that come and go have `u.scope(item.id, ...)`.
+- **What is left is told**: in debug builds, when one of several fields with
+  a name goes while another is typed into, or when a program gives one id
+  to two elements of its own.
+- **What it costs**: about 50 ns a widget.
+- **Shown by**: `tests/ids_test.nox`.
+
 ## A theme is a struct
 
 `Theme` has a typed field for each colour and measure, and a style for each

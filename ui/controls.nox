@@ -34,11 +34,6 @@ clamp01 := proc(k: f32) -> f32 {
     return k;
 };
 
-// The id of a widget named by its text, kept in the frame's text.
-text_id := proc(this: *mut Ui, start: u32, len: u32) -> u64 {
-    return this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
-};
-
 // ---------------------------------------------------------------- tooltips
 
 TIP_ID := 0x746970;
@@ -477,10 +472,10 @@ lower := proc(b: u8) -> u8 {
 // One of a group of choices: `value*` is `choice` when it is the one
 // picked. A click (Space when it has the keyboard) picks it; true then.
 // `u.radio("Small", size mut&, 0); u.radio("Large", size mut&, 1);`
-Ui.radio := proc(this: *mut Self, f: Format, value: *mut usize, choice: usize) -> bool {
+Ui.radio := proc(this: *mut Self, f: Format, value: *mut usize, choice: usize, key: *str = ""&) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
-    id := text_id(this, start, len);
+    id := this.id_of_label(start, len, key);
     ms := t.marks;
     row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
@@ -516,10 +511,10 @@ TOGGLE_SECONDS: f32 = 0.12;     // its knob's slide
 
 // A switch, on or off, and its label; true when it changed (a click, or
 // Space when it has the keyboard). Its knob slides.
-Ui.toggle := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
+Ui.toggle := proc(this: *mut Self, f: Format, value: *mut bool, key: *str = ""&) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
-    id := text_id(this, start, len);
+    id := this.id_of_label(start, len, key);
     ms := t.marks;
     row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
@@ -587,7 +582,8 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
         } else if this*.focus != id {
             take_number(this, value, n);    // it left
         } else {
-            if this.text_field_with(name, this*.number_text mut&, .{ .max_len = 40 }) { take_number(this, value, n) }
+            (entered:, _) = edit.text_field_of(this, id, name, this*.number_text mut&, .{ .max_len = 40 });
+            if entered { take_number(this, value, n) }
             return value* != old;
         }
     }
@@ -775,10 +771,10 @@ Ui.spinner := proc(this: *mut Self) {
 
 // Text that does something when clicked (Enter when it has the
 // keyboard), in the accent colour, underlined under the pointer; true then.
-Ui.link := proc(this: *mut Self, f: Format) -> bool {
+Ui.link := proc(this: *mut Self, f: Format, key: *str = ""&) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
-    id := text_id(this, start, len);
+    id := this.id_of_label(start, len, key);
     i := this.leaf(id, .{ .padding = .{ .bottom = 2.0 } });
     this.element(i)*.cursor = .hand;
     p := this.press(i);
@@ -802,10 +798,10 @@ Ui.link := proc(this: *mut Self, f: Format) -> bool {
 // Enter or Space when it has the keyboard; the Ui keeps which are open):
 // `body` adds what is in it while it is open. Open at first when
 // `start_open`. True the frame it opens or closes.
-Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool = false) -> bool {
+Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool = false, key: *str = ""&) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
-    id := text_id(this, start, len);
+    id := this.id_of_label(start, len, key);
     m := this.recall(id);
     if m.seen == 0 { m.open = start_open }
     i := this.open(id, .{

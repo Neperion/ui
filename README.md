@@ -113,8 +113,17 @@ win mut&.present(pixels, width, height);
   program's data directly.
 - Text arguments take an f-string or a plain string (`builtin.Format`),
   formatted straight into the frame's text.
-- A widget's id is its label (or name) under its box. Widgets made in a
-  loop are told apart with `p.scope(i, proc() { ... })`.
+- ui knows a widget from one frame to the next by its label (or name), and
+  the second one with that label by being the second: two "Delete" buttons
+  are two buttons, and a message that appears above a form takes the
+  keyboard from no field.
+- A label that changes needs a key, or a press that began under the old
+  label is lost: `p.button(f"Send ({n})", "send"&)`. Every widget with a
+  label takes one, last.
+- Items that come and go while someone types in them need a scope each:
+  `p.scope(item.id, proc() { ... })`. In debug builds ui says so when one
+  goes under the typing (`p.on_mistake`), and draws a red edge around two
+  elements that were given one id.
 - `p.busy()` is false when nothing happened in the frame: a program that
   only redraws on input can wait for the next event.
 - Hand `begin` all the events there are. Each does what it would have done
@@ -461,8 +470,8 @@ out mut&)` writes every member, in a form `read` takes back.
 | Call | Returns |
 |---|---|
 | `label(f)`, `caption(f)`, `heading(f)`, `paragraph(f)` | |
-| `button(f)`, `button_primary(f)`, `button_styled(f, style)` | true when clicked (or Enter or Space with the focus) |
-| `checkbox(f, *mut bool)` | true when it changed |
+| `button(f, key)`, `button_primary(f, key)`, `button_styled(f, style, key)` | true when clicked (or Enter or Space with the focus); `key` can be left out |
+| `checkbox(f, *mut bool, key)` | true when it changed |
 | `slider(name, *mut f32, lo, hi)` | true when it changed (dragged, or arrows with the focus) |
 | `text_field(name, *mut String)` | true when Enter is pressed in it |
 | `text_field_font(name, *mut String, Font)` | the same, in a face of its own |
@@ -473,7 +482,7 @@ out mut&)` writes every member, in a form `read` takes back.
 | `text_area(name, *mut String, box, Field)` | true when the text changed |
 | `row`, `column`, `layers`, `box`, `panel` | |
 | `scroll(name, box, body)` | |
-| `spacer()`, `separator()`, `scope(key, body)` | |
+| `spacer()`, `separator()`, `scope(id, body)` | |
 | `tabs(name, names, *mut usize)` | true when another tab was picked |
 | `dropdown(name, items, *mut usize)`, `radio(f, *mut usize, choice)`, `toggle(f, *mut bool)`, `number(name, *mut f64, Number)` | see Everyday widgets |
 
@@ -764,6 +773,7 @@ makes it, and the inspector (F12).
 - `ui.nox`: what programs import.
 - `ui/types.nox`: `Color`, `Rect`, `Insets`, `Size`, `Box`, the draw list.
 - `ui/clipboard.nox`: `Ui.use_window`, `Clipboard.window`, `Host.window`: the clipboard, pointer and input methods of a `media.Window`.
+- `ui/names.nox`: how many widgets of a frame have each name.
 - `ui/core.nox`: `Ui`: a frame's elements, input, ids, widget memory, the layout, the draw list.
 - `ui/widgets.nox`: the widgets (methods of `Ui`).
 - `ui/edit.nox`: text fields and text areas, and the editing they share (keys, clicks, undo, input methods).
@@ -810,6 +820,7 @@ From the repository's root, with the media library (`media`) next to it:
 nox run tests/layout_test.nox     # sizes, places, wrapping, as numbers
 nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, replayed as events
 nox run tests/order_test.nox      # events that come together do what they do one at a time: named cases and random sessions
+nox run tests/ids_test.nox        # names that are there twice, labels that change, items that come and go, the mistakes ui tells of
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
 nox run tests/edit_test.nox       # text fields and areas: characters, words, clicks, undo, passwords, lines, input methods, the pointer
 nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock

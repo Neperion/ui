@@ -57,26 +57,26 @@ State.describe := proc(this: *mut Self, u: *mut ui.Ui) {
     // a form: two widgets a row
     u.column(.{ .gap = 10.0, .padding = ui.Insets.all(10.0) }, proc() {
         u.row(.{ .gap = 20.0 }, proc() {
-            this*.ids[0] = u.id_of("A"&);
+            this*.ids[0] = u.peek_id("A"&);
             if u.button("A") { this*.a += 1 }
-            this*.ids[1] = u.id_of("B"&);
+            this*.ids[1] = u.peek_id("B"&);
             if u.button("B") { this*.b += 1 }
         });
         u.row(.{ .gap = 20.0 }, proc() {
-            this*.ids[2] = u.id_of("C"&);
+            this*.ids[2] = u.peek_id("C"&);
             _ = u.checkbox("C", this*.ticked mut&);
             u.box(.{ .width = .{ .fixed = 200.0 } }, proc() {
-                this*.ids[3] = u.id_of("S"&);
+                this*.ids[3] = u.peek_id("S"&);
                 _ = u.slider("S"&, this*.level mut&, 0.0, 1.0);
             });
         });
         u.row(.{ .gap = 20.0 }, proc() {
             u.box(.{ .width = .{ .fixed = 120.0 } }, proc() {
-                this*.ids[4] = u.id_of("T"&);
+                this*.ids[4] = u.peek_id("T"&);
                 _ = u.text_field("T"&, this*.text mut&);
             });
             u.box(.{ .width = .{ .fixed = 200.0 } }, proc() {
-                this*.ids[5] = u.id_of("N"&);
+                this*.ids[5] = u.peek_id("N"&);
                 _ = u.number("N"&, this*.n mut&, .{ .lo = 0.0, .hi = 10.0 });
             });
         });

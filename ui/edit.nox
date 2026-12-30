@@ -27,6 +27,7 @@ Face := fonts_mod.Face;
 export {
     Ui,
     Field,
+    text_field_of,
 }
 
 // How a text field or a text area behaves.
@@ -647,7 +648,7 @@ Ui.text_field_font := proc(this: *mut Self, name: *str, s: *mut String, face: Fo
 
 // A text field (as `text_field`) with a hint, as a password, read only...
 Ui.text_field_with := proc(this: *mut Self, name: *str, s: *mut String, field: Field) -> bool {
-    (entered:, _) = text_field_of(this, name, s, field);
+    (entered:, _) = text_field_of(this, this.id_of(name), name, s, field);
     return entered;
 };
 
@@ -655,12 +656,12 @@ Ui.text_field_with := proc(this: *mut Self, name: *str, s: *mut String, field: F
 // and its element, to colour its text (as it is after this frame's
 // typing) by `Ui.color_text`.
 Ui.text_field_element := proc(this: *mut Self, name: *str, s: *mut String, face: Font) -> (bool, u32) {
-    return text_field_of(this, name, s, .{ .font = face });
+    return text_field_of(this, this.id_of(name), name, s, .{ .font = face });
 };
 
-text_field_of := proc(this: *mut Ui, name: *str, s: *mut String, field: Field) -> (bool, u32) {
+// The field with this id: for a widget that turns into one.
+text_field_of := proc(this: *mut Ui, id: u64, name: *str, s: *mut String, field: Field) -> (bool, u32) {
     t := this*.theme;
-    id := this.id_of(name);
     m := this.recall(id);
     font := this*.fonts&.get(field.font);
     lh := font*.line_height;

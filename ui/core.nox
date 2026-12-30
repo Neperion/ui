@@ -12,6 +12,7 @@ types := import("types.nox");
 fonts_mod := import("font.nox");
 theme_mod := import("theme.nox");
 access := import("access.nox");
+Names := import("names.nox").Names;
 media := import("media/platform/types.nox");
 media_lib := import("media");
 
@@ -162,6 +163,7 @@ Element := struct {
     alpha: f32 = 1.0,           // how opaque it and what is in it are (a pop-up coming in)
     lift: f32 = 0.0,            // a floating box: moved down by this much (coming in)
     // Internal.
+    scope: u64,                 // the id that names in it start from: its own, or for a box without a name its parent's
     parent: u32,
     first: u32 = NONE,
     last: u32 = NONE,
@@ -462,6 +464,7 @@ Ui := struct {
     popup_windows: bool = false,        // menus, lists and tooltips get windows of their own (`PopupWindows` opens them)
     windows: List(Viewport) = .{ },     // this frame's: their draw lists' commands are after the window's
     chosen: ?bool = null,               // this frame, a file dialog closed: with files (true) or none
+    on_mistake: *proc(text: *str) = print_mistake&,     // debug builds: told of a mistake in the program's use of ui, once each
     // Internal.
     elements: List(Element) = .{ },
     stack: List(u32) = .{ },            // the open elements, the root first
@@ -494,6 +497,12 @@ Ui := struct {
     focus_elems: List(u32) = .{ },      // their elements (for the arrows)
     arrows_kept: [2]bool = [false, false],  // the widget with the focus uses the arrows: across, up and down
     salt: u64 = 0,                      // mixed into ids (`Ui.scope`)
+    names: Names = .{ },                // how many widgets have each name
+    // in debug builds
+    opened: Names = .{ },               // how many elements have each id
+    focus_first: u64 = 0,               // the widget with the keyboard: the id of the first of its name,
+    focus_name: String = .{ },          //   and the name
+    told: List(u64) = .{ },             // the ids of the mistakes told
     copied: String = .{ },              // the last copy or paste
     floating: List(u32) = .{ },         // floating boxes, drawn after the rest
     in_float: bool = false,             // drawing them
@@ -526,6 +535,7 @@ Ui := struct {
     escape_used: bool = false,          // a dialog closed on this frame's Escape
     queue: List(media.Event) = .{ },    // events for the next frames (see Input)
     last_key: ?media.KeyEvent = null,   // the last key in this frame's `typed`
+    typed_in: u64 = 0,                  // `typing_in` one frame before
     settling: bool = false,             // a click or a key ran something in this frame
     typing_in: u64 = 0,                 // the text widget that had the keyboard in the last frame (0: none)
     over_popup: bool = false,           // the pointer is over an open pop-up (last frame's boxes)
@@ -787,6 +797,10 @@ Ui.drop := proc(this: *mut Self) {
     this*.jump mut&.drop(a);
     this*.queue mut&.drop(a);
     this*.input.typed mut&.drop(a);
+    this*.names mut&.drop(a);
+    this*.opened mut&.drop(a);
+    this*.focus_name mut&.drop(a);
+    this*.told mut&.drop(a);
     this*.number_text mut&.drop(a);
     for t: in this*.toasts.elems { t*.text mut&.drop(a) }
     this*.toasts mut&.drop(a);
@@ -839,8 +853,12 @@ hash_bytes := proc(seed: u64, bytes: *[]u8) -> u64 {
     h: u64 = seed ^ 0xcbf29ce484222325;
     using u64.wrapping;
     for b: in bytes { h = mul(h ^ u64.from(b*), 0x100000001b3) }
+    h &= ~POSITION;
     return h if h != 0 else 1;
 };
+
+// Set in the ids that `Ui.id_next` makes, from a position.
+POSITION: u64 = 1 << 63;
 
 hash_u64 := proc(seed: u64, v: u64) -> u64 {
     bytes: [8]u8;
@@ -848,16 +866,61 @@ hash_u64 := proc(seed: u64, v: u64) -> u64 {
     return hash_bytes(seed, bytes&[..]);
 };
 
-// The id of the next element under the open box, from `key` (a label, a name).
-Ui.id_of := proc(this: *Self, key: *[]u8) -> u64 {
-    parent := this*.elements.elems[usize.from(this.top())]*.id;
-    return hash_bytes(parent ^ this*.salt, key);
+// The id of a new widget, from its name (a label, or what the program calls
+// it). Call it once for each widget: the second widget of a frame with one
+// name gets an id of its own, the third too. Names are counted apart in each
+// `Ui.scope` and in each box that has a name (a scroll area, a dialog, a
+// section, a tree's node). Rows, columns and panels have none and don't
+// matter: a message that appears above a form moves nobody's focus.
+Ui.id_of := proc(this: *mut Self, name: *[]u8) -> u64 {
+    first := first_id(this, name);
+    n := this*.names mut&.add(this*.a, first, this*.frame).ok orelse panic("ui: out of memory");
+    id := nth_id(first, n*.count - 1);
+    if builtin.mode == .debug and id == this*.focus {
+        this*.focus_first = first;
+        this*.focus_name mut&.clear();
+        oom(this*.focus_name mut&.append(this*.a, (*str).parse(name).ok orelse ""&));
+    }
+    return id;
 };
 
-// The id of the next element under the open box, from its position.
+// The id that the next widget named `name` here will get: to give it the
+// keyboard, `u.focus = u.peek_id("name"&);` just before it.
+Ui.peek_id := proc(this: *Self, name: *[]u8) -> u64 {
+    first := first_id(this, name);
+    return nth_id(first, this*.names&.count(first, this*.frame));
+};
+
+// The id of a widget named by its label, which is in the frame's text, or
+// by `key` when it has one.
+// Internal.
+Ui.id_of_label := proc(this: *mut Self, start: u32, len: u32, key: *str) -> u64 {
+    if key.len > 0 { return this.id_of(key) }
+    return this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+};
+
+first_id := proc(this: *Ui, name: *[]u8) -> u64 {
+    return hash_bytes(this*.elements.elems[usize.from(this.top())]*.scope ^ this*.salt, name);
+};
+
+nth_id := proc(first: u64, n: u32) -> u64 {
+    return hash_u64(first, 0x6e746800000000 + u64.from(n)) if n > 0 else first;
+};
+
+// The id of the next element under the open box, from its position: for
+// what keeps nothing from one frame to the next.
 Ui.id_next := proc(this: *Self) -> u64 {
     p := this*.elements.elems[usize.from(this.top())];
-    return hash_u64(p*.id ^ this*.salt, u64.from(p*.children) + 0x9e3779b9);
+    return hash_u64(p*.id ^ this*.salt, u64.from(p*.children) + 0x9e3779b9) | POSITION;
+};
+
+// Tells the program's maker of a mistake, once each, in debug builds.
+mistake := proc(this: *mut Ui, id: u64, what: Format) {
+    for t: in this*.told.elems { if t* == id { return } }
+    oom(this*.told mut&.append(this*.a, id));
+    text := what.allocate(this*.a).ok orelse panic("ui: out of memory");
+    defer this*.a.free(text);
+    this*.on_mistake*(text);
 };
 
 // Internal.
@@ -954,6 +1017,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     took: usize = 0;
     stop := false;
     typing := this*.typing_in != 0 and this*.typing_in == this*.focus;
+    this*.typed_in = this*.typing_in;
     for e: in this*.queue.elems {
         if stop or waits(this, e, typing) { break }
         took += 1;
@@ -1210,6 +1274,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     // the root: the whole window
     root := Element{
         .id = 0x6e6f782d7569,
+        .scope = 0x6e6f782d7569,
         .parent = NONE,
         .box = .{ .width = .{ .fixed = this*.size[0] }, .height = .{ .fixed = this*.size[1] }, .fill = this*.theme.background, .clip = true },
     };
@@ -1238,6 +1303,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
     }
     this.draw();
     if this*.inspect.on { keep_seen(this, ended) }
+    if builtin.mode == .debug { check_typing(this, this*.typed_in) }
     // where text is typed, for input methods: the caret, in device pixels
     this*.text_input = null;
     if this*.caret_element != NONE {
@@ -1828,7 +1894,13 @@ Ui.enabled := proc(this: *mut Self, on: bool, body: proc()) {
 Ui.open := proc(this: *mut Self, id: u64, box: Box) -> u32 {
     parent := this.top();
     index := u32.from(this*.elements.elems.len);
-    oom(this*.elements mut&.append(this*.a, Element{ .id = id, .parent = parent, .box = box, .popup = this*.popup, .dim = this*.disabled > 0 }));
+    scope := id if id & POSITION == 0 else this*.elements.elems[usize.from(parent)]*.scope;
+    if builtin.mode == .debug and id & POSITION == 0 {
+        n := this*.opened mut&.add(this*.a, id, this*.frame).ok orelse panic("ui: out of memory");
+        // (not when it lasts one frame: a dock changed while it is described)
+        if n*.count == 2 and n*.before >= 2 { twice(this, id, index) }
+    }
+    oom(this*.elements mut&.append(this*.a, Element{ .id = id, .scope = scope, .parent = parent, .box = box, .popup = this*.popup, .dim = this*.disabled > 0 }));
     p := this*.elements.elems[usize.from(parent)];
     if p*.last == NONE {
         p*.first = index;
@@ -1841,6 +1913,31 @@ Ui.open := proc(this: *mut Self, id: u64, box: Box) -> u32 {
     oom(this*.stack mut&.append(this*.a, index));
     return index;
 };
+
+// Element `index` is about to have an id that another one has.
+twice := proc(this: *mut Ui, id: u64, index: u32) {
+    // both get a red edge
+    for e: in this*.elements.elems, i: in 0.. {
+        if e*.id == id { red_edge(this, u32.from(i)) }
+    }
+    red_edge(this, index);
+    mistake(this, id, f"two elements have the id {id} in one frame, and a click on one is a click on both (a red edge shows them); `Ui.id_of` gives each widget its own");
+};
+
+red_edge := proc(this: *mut Ui, i: u32) {
+    this.deco(.{ .element = i, .fw = 1.0, .fh = 1.0, .fill = types.CLEAR, .border = 2.0, .border_color = types.rgb(0xff2020), .over = true });
+};
+
+// Text went into `was`, one of several widgets with its name, and one came
+// or went: which one takes the text now is a guess (or none does).
+check_typing := proc(this: *mut Ui, was: u64) {
+    if was == 0 or this*.typing_in != was and this*.typing_in != 0 { return }
+    n := this*.names&.find(this*.focus_first)? orelse return;
+    if n*.frame != this*.frame or n*.before == 0 or n*.before == n*.count { return }
+    mistake(this, n*.id, f"there were {n*.before} widgets named \"{this*.focus_name.text}\" and now there are {n*.count}, while one of them is typed into; if they belong to items that come and go, put each item's widgets in `u.scope(item.id, ...)`, so that what is typed stays with its item");
+};
+
+print_mistake := proc(text: *str) { std.log.warn(f"ui: {text*}") };
 
 // Closes the box that `open` opened last.
 Ui.close := proc(this: *mut Self) {

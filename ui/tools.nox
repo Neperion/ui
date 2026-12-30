@@ -397,10 +397,10 @@ TREE_INDENT := 16.0;
 // which are open) or, with the keyboard, Enter, Space, Right and Left:
 // `body` adds what is in it, indented, while it is open. True the frame it
 // opens or closes.
-Ui.tree := proc(this: *mut Self, f: Format, body: proc()) -> bool {
+Ui.tree := proc(this: *mut Self, f: Format, body: proc(), key: *str = ""&) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
-    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    id := this.id_of_label(start, len, key);
     m := this.recall(id);
     i := this.open(id, tree_row(this));
     p := this.press(i);
@@ -435,10 +435,10 @@ Ui.tree := proc(this: *mut Self, f: Format, body: proc()) -> bool {
 
 // A leaf of a tree: true the frame it is clicked (or Enter, Space, a
 // gamepad's A with the keyboard on it).
-Ui.tree_item := proc(this: *mut Self, f: Format, selected: bool) -> bool {
+Ui.tree_item := proc(this: *mut Self, f: Format, selected: bool, key: *str = ""&) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
-    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    id := this.id_of_label(start, len, key);
     i := this.open(id, tree_row(this));
     p := this.press(i);
     focused := this.focusable(i, p);
@@ -508,7 +508,7 @@ Ui.menu_bar := proc(this: *mut Self, body: proc()) {
 // bar is open, pointing at another title opens that one); in a menu, an
 // item that opens it to the side when pointed at or clicked. `body` adds its items
 // (`menu_item`, `menu`, `separator`) while it is open.
-Ui.menu := proc(this: *mut Self, f: Format, body: proc()) {
+Ui.menu := proc(this: *mut Self, f: Format, body: proc(), key: *str = ""&) {
     t := this*.theme;
     depth := this*.popup_depth;
     if this*.menus.scanning > 0 {
@@ -516,7 +516,7 @@ Ui.menu := proc(this: *mut Self, f: Format, body: proc()) {
         return;
     }
     (start:, len:) = this.keep_format(f);
-    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    id := this.id_of_label(start, len, key);
     open := this.popup_is_open(depth, id);
     if depth == 0 {
         // a title of the bar: the keys open it too
@@ -719,7 +719,7 @@ menu_row := proc(this: *mut Ui) -> Box {
 // An item of a menu: true when it is clicked (the menus close then).
 // `shortcut` is shown on its right ("Ctrl+S"; the program handles the
 // keys itself).
-Ui.menu_item := proc(this: *mut Self, f: Format, shortcut: *str = ""&) -> bool {
+Ui.menu_item := proc(this: *mut Self, f: Format, shortcut: *str = ""&, key: *str = ""&) -> bool {
     t := this*.theme;
     depth := this*.popup_depth;
     if this*.menus.scanning > 0 {
@@ -727,7 +727,7 @@ Ui.menu_item := proc(this: *mut Self, f: Format, shortcut: *str = ""&) -> bool {
         return shortcut.len > 0 and this.shortcut(shortcut);
     }
     (start:, len:) = this.keep_format(f);
-    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    id := this.id_of_label(start, len, key);
     i := this.open(id, menu_row(this));
     p := this.press(i);
     lit := menu_index(this, p);

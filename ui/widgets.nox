@@ -64,8 +64,10 @@ Ui.panel := proc(this: *mut Self, b: Box, body: proc()) {
     this.box(bb, body);
 };
 
-// Ids under `key` differ from the same widgets elsewhere: for widgets made
-// in a loop, `u.scope(i, proc() { ... })`.
+// Names in `body` count apart from those outside it and in other scopes:
+// for the widgets of an item that comes and goes, `u.scope(item.id,
+// proc() { ... })`. Its fields then keep the keyboard and their carets when
+// items before it go.
 Ui.scope := proc(this: *mut Self, key: u64, body: proc()) {
     old := this*.salt;
     this*.salt = core.hash_u64(old, key);
@@ -215,21 +217,23 @@ oom := proc(r: Result(AllocError)) {
 
 // ---------------------------------------------------------------- buttons
 
-// A button; true the frame it is clicked.
-Ui.button := proc(this: *mut Self, f: Format) -> bool {
-    return this.button_styled(f, this*.theme.button);
+// A button; true the frame it is clicked. A label that changes needs a
+// `key`, or a press that began under the old one is lost:
+// `u.button(f"Save ({n})", "save"&)`. So it is for every widget with a label.
+Ui.button := proc(this: *mut Self, f: Format, key: *str = ""&) -> bool {
+    return this.button_styled(f, this*.theme.button, key);
 };
 
 // The button that does the main thing, in the accent colour.
-Ui.button_primary := proc(this: *mut Self, f: Format) -> bool {
-    return this.button_styled(f, this*.theme.primary);
+Ui.button_primary := proc(this: *mut Self, f: Format, key: *str = ""&) -> bool {
+    return this.button_styled(f, this*.theme.primary, key);
 };
 
 // A button in a style of its own: `u.button_styled("Delete", red)`, where `red`
 // is a `ButtonStyle` (the theme's `button`, changed, say).
-Ui.button_styled := proc(this: *mut Self, f: Format, style: ButtonStyle) -> bool {
+Ui.button_styled := proc(this: *mut Self, f: Format, style: ButtonStyle, key: *str = ""&) -> bool {
     (start:, len:) = this.keep_format(f);
-    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    id := this.id_of_label(start, len, key);
     i := this.leaf(id, .{
         .padding = style.padding,
         .radius = style.radius,
@@ -252,10 +256,10 @@ Ui.button_styled := proc(this: *mut Self, f: Format, style: ButtonStyle) -> bool
 // ---------------------------------------------------------------- checkbox
 
 // A box that is ticked or not, and its label; true when it changed.
-Ui.checkbox := proc(this: *mut Self, f: Format, value: *mut bool) -> bool {
+Ui.checkbox := proc(this: *mut Self, f: Format, value: *mut bool, key: *str = ""&) -> bool {
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
-    id := this.id_of(this*.text.elems[usize.from(start)..usize.from(start + len)]);
+    id := this.id_of_label(start, len, key);
     ms := t.marks;
     row := this.open(id, .{ .direction = .row, .gap = ms.gap, .align_y = .center });
     p := this.press(row);
