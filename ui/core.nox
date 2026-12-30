@@ -118,10 +118,10 @@ Rich := struct {
 // coordinates are from the element's top left corner, placed when the
 // layout is done; a path's points are in `Ui.paint_points`.
 Paint := struct {
-    element: u32,
     cmd: Cmd,
     over: bool = false,         // drawn after the children
     fit: Fit = .none,           // a picture's place: from the element's box
+    next: u32 = NONE,           // the next one of the element
 };
 
 // Where a painted picture goes in its element's box.
@@ -150,6 +150,8 @@ Deco := struct {
     border: f32 = 0.0,
     border_color: Color = types.CLEAR,
     over: bool = false,         // drawn after the children
+    // Internal.
+    next: u32 = NONE,           // the next one of the element
 };
 
 // What an element does with the pointer.
@@ -158,6 +160,15 @@ Interact := union {
     click:,                     // takes clicks and hovering
     scroll:,                    // takes the wheel
     block:,                     // a floating box: nothing under it is hovered
+};
+
+// What is drawn with one element, in the order it was given: the first and
+// the last, each naming the next.
+Chain := struct { first: u32 = NONE, last: u32 = NONE };
+
+Chain.add := proc(this: *mut Self, n: u32) {
+    if this*.first == NONE { this*.first = n }
+    this*.last = n;
 };
 
 // A box of the frame being described, or a text in one: what a widget is
@@ -183,6 +194,8 @@ Element := struct {
     floats: u32 = 0,            // children that float
     context: bool = false,      // has a context menu (`Ui.context_menu`)
     painted: bool = false,      // has paints (`Ui.paint`)
+    decos: Chain = .{ },        // what is drawn with it: in Ui.decos
+    paints: Chain = .{ },       //   and in Ui.paints
     popup: u64 = 0,             // the pop-up it is in (0: none)
     takes_focus: bool = false,  // focusable (`Ui.focusable`)
     info: u32 = NONE,           // what it is, for screen readers (`Ui.describe`): Ui.infos's
@@ -1668,7 +1681,11 @@ Ui.paint := proc(this: *mut Self, i: u32, c: Cmd, over: bool = false) {
 
 // As `paint`, a picture placed by `fit` in the element's box.
 Ui.paint_fit := proc(this: *mut Self, i: u32, c: Cmd, fit: Fit, over: bool = false) {
-    oom(this*.paints mut&.append(this*.a, Paint{ .element = i, .cmd = c, .over = over, .fit = fit }));
+    n := u32.from(this*.paints.elems.len);
+    oom(this*.paints mut&.append(this*.a, Paint{ .cmd = c, .over = over, .fit = fit }));
+    e := this.element(i);
+    if e*.paints.last != NONE { this*.paints.elems[usize.from(e*.paints.last)]*.next = n }
+    e*.paints mut&.add(n);
     this.element(i)*.painted = true;
 };
 
@@ -2002,11 +2019,6 @@ Ui.open := proc(this: *mut Self, id: u64, box: Box) -> u32 {
     parent := this.top();
     index := u32.from(this*.elements.elems.len);
     scope := id if id & POSITION == 0 else this*.elements.elems[usize.from(parent)]*.scope;
-    if builtin.mode == .debug and id & POSITION == 0 {
-        n := this*.opened mut&.add(this*.a, id, this*.frame).ok orelse panic("ui: out of memory");
-        // (not when it lasts one frame: a dock changed while it is described)
-        if n*.count == 2 and n*.before >= 2 { twice(this, id, index) }
-    }
     oom(this*.elements mut&.append(this*.a, Element{ .id = id, .scope = scope, .parent = parent, .box = box, .popup = this*.popup, .dim = this*.disabled > 0 }));
     p := this*.elements.elems[usize.from(parent)];
     if p*.last == NONE {
@@ -2018,16 +2030,20 @@ Ui.open := proc(this: *mut Self, id: u64, box: Box) -> u32 {
     p*.children += 1;
     if box.float != null { p*.floats += 1 }
     oom(this*.stack mut&.append(this*.a, index));
+    if builtin.mode == .debug and id & POSITION == 0 {
+        n := this*.opened mut&.add(this*.a, id, this*.frame).ok orelse panic("ui: out of memory");
+        // (not when it lasts one frame: a dock changed while it is described)
+        if n*.count == 2 and n*.before >= 2 { twice(this, id) }
+    }
     return index;
 };
 
-// Element `index` is about to have an id that another one has.
-twice := proc(this: *mut Ui, id: u64, index: u32) {
+// Two elements have the id `id`.
+twice := proc(this: *mut Ui, id: u64) {
     // both get a red edge
     for e: in this*.elements.elems, i: in 0.. {
         if e*.id == id { red_edge(this, u32.from(i)) }
     }
-    red_edge(this, index);
     mistake(this, id, f"two elements have the id {id} in one frame, and a click on one is a click on both (a red edge shows them); `Ui.id_of` gives each widget its own");
 };
 
@@ -2114,9 +2130,15 @@ Ui.color_text := proc(this: *mut Self, i: u32, marks: *[]TextMark) {
     e*.text.nmarks = u32.from(marks.len);
 };
 
-// Internal.
+// Draws a rectangle with element `d.element`, against the box the layout
+// gives it. A bar down its left edge:
+// `u.deco(.{ .element = i, .fh = 1.0, .pw = 3.0, .fill = color });`.
 Ui.deco := proc(this: *mut Self, d: Deco) {
+    n := u32.from(this*.decos.elems.len);
     oom(this*.decos mut&.append(this*.a, d));
+    e := this.element(d.element);
+    if e*.decos.last != NONE { this*.decos.elems[usize.from(e*.decos.last)]*.next = n }
+    e*.decos mut&.add(n);
 };
 
 // Whether the element `id` is under the pointer (by last frame's boxes).
@@ -3477,8 +3499,10 @@ rect_of := proc(e: *Element) -> Rect {
 
 draw_decos := proc(this: *mut Ui, index: u32, over: bool) {
     e := this.element(index);
-    for d: in this*.decos.elems {
-        if d*.element == index and d*.over == over {
+    with n := e*.decos.first while n != NONE {
+        d := this*.decos.elems[usize.from(n)];
+        n = d*.next;
+        if d*.over == over {
             r := Rect{
                 .x = e*.x + d*.fx * e*.w + d*.px,
                 .y = e*.y + d*.fy * e*.h + d*.py,
@@ -3583,8 +3607,10 @@ draw_paints := proc(this: *mut Ui, index: u32, over: bool) {
     e := this.element(index);
     ox := e*.x;
     oy := e*.y;
-    for p: in this*.paints.elems {
-        if p*.element != index or p*.over != over { continue }
+    with n := e*.paints.first while n != NONE {
+        p := this*.paints.elems[usize.from(n)];
+        n = p*.next;
+        if p*.over != over { continue }
         switch p*.cmd {
             .rect => r: do {
                 rr := r;

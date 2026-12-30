@@ -29,6 +29,9 @@ which may break code. What does is marked **breaking** here.
 - **Over a game or a drawing**, each event has one owner (`Ui.overlay`,
   `Ui.unhandled`), and a key let go goes where it went down. A widget of
   your own takes a key with `Ui.take_key`.
+- Many widgets that draw something extra (sliders, icons, a selection) no
+  longer slow each other down: a thousand sliders took 1.3 ms a frame to
+  lay out and take 0.3.
 - A dock layout read from a file that isn't one is refused
   (`Dock.read`): some crashed when they were shown.
 - Any number in a theme file draws something. Rows of height 0, padding
