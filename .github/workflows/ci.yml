@@ -99,12 +99,20 @@ jobs:
         with:
           path: ui
       - id: pins
-        run: echo "media=$(sed -n 's|.*Neperion/media/archive/\([0-9a-f]*\)\.tar\.gz.*|\1|p' ui/build.nox)" >> "$GITHUB_OUTPUT"
+        run: |
+          for p in media gpu; do
+            echo "$p=$(sed -n "s|.*Neperion/$p/archive/\([0-9a-f]*\)\.tar\.gz.*|\1|p" ui/build.nox)" >> "$GITHUB_OUTPUT"
+          done
       - uses: actions/checkout@v4
         with:
           repository: Neperion/media
           path: media
           ref: ${{ steps.pins.outputs.media }}
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/gpu
+          path: gpu
+          ref: ${{ steps.pins.outputs.gpu }}
       - uses: actions/checkout@v4
         with:
           repository: Neperion/nox
