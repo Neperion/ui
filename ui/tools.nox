@@ -8,7 +8,7 @@ types := import("types.nox");
 core := import("core.nox");
 access := import("access.nox");
 widgets := import("widgets.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 Ui := widgets.Ui;
 Box := types.Box;

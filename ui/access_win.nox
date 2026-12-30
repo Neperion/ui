@@ -17,7 +17,6 @@
 // UIAutomationCore.dll is loaded when the window is attached.
 std := import("std.nox");
 using std.prelude;
-types := import("types.nox");
 core := import("core.nox");
 access := import("access.nox");
 media_lib := import("media");
@@ -27,7 +26,6 @@ export { Adapter, attach }
 Ui := core.Ui;
 Tree := access.Tree;
 Node := access.Node;
-Role := access.Role;
 Allocator := std.mem.Allocator;
 NO_NODE := access.NO_NODE;
 Handle := [*mut]u8;
@@ -91,10 +89,8 @@ VT_I4: u16 = 3;
 VT_R8: u16 = 5;
 VT_BSTR: u16 = 8;
 VT_BOOL: u16 = 11;
-VT_UNKNOWN: u16 = 13;
 
 // property ids
-P_RUNTIME_ID: i32 = 30000;
 P_CONTROL_TYPE: i32 = 30003;
 P_NAME: i32 = 30005;
 P_ACCELERATOR_KEY: i32 = 30006;
@@ -120,7 +116,6 @@ P_LEVEL: i32 = 30154;
 P_FULL_DESCRIPTION: i32 = 30159;
 P_HEADING_LEVEL: i32 = 30173;
 P_IS_DIALOG: i32 = 30174;
-P_IS_MODAL: i32 = 30078;            // UIA_WindowIsModalPropertyId
 
 // pattern ids
 PAT_INVOKE: i32 = 10000;
@@ -131,7 +126,6 @@ PAT_SELECTION_ITEM: i32 = 10010;
 PAT_TOGGLE: i32 = 10015;
 
 // event ids
-E_STRUCTURE_CHANGED: i32 = 20002;
 E_MENU_OPENED: i32 = 20003;
 E_FOCUS_CHANGED: i32 = 20005;
 E_LIVE_REGION_CHANGED: i32 = 20024;

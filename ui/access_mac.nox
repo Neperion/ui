@@ -36,7 +36,6 @@ NO_NODE := access.NO_NODE;
 Obj := objc.Obj;
 Sel := objc.Sel;
 Point := objc.Point;
-Size := objc.Size;
 Rect := objc.Rect;
 send := objc.send;
 string := objc.string;

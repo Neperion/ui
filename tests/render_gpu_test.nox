@@ -24,7 +24,7 @@ gpu := import("gpu");
 demo := import("../examples/demo.nox");
 drawing := import("../examples/drawing_demo.nox");
 image := import("media/image.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 web := builtin.target.arch == .wasm32;     // in a page: no files
 W: u32 = 900;

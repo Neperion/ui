@@ -7,7 +7,7 @@
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 SEEDS := [
     "# Title\nSome *italic*, **bold**, `code`, ~~gone~~ and a [link](https://example.com \"t\").  \nx\n\n- one\n  - two\n\n1. a\n\n> quoted\n\n[r]: https://ref.example\n<https://auto.example> &amp; [ref][r]\n"&[..],

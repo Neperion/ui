@@ -6,7 +6,7 @@
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 export {
     Desk,

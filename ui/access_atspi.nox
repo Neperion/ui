@@ -27,7 +27,6 @@ core := import("core.nox");
 access := import("access.nox");
 media_lib := import("media");
 dbus := import("media/platform/dbus.nox");
-clock := import("media/platform/clock.nox");
 
 export {
     attach,
@@ -231,7 +230,7 @@ Adapter.add_match := proc(this: *mut Self, rule: *[]u8) {
 listening := proc(ctx: usize) -> bool {
     ad := (*mut Adapter).from(ctx);
     if ad*.bus.fd < 0 { return false }
-    return ad*.listeners > 0 or clock.seconds() - ad*.asked_at < 10.0;
+    return ad*.listeners > 0 or media_lib.seconds() - ad*.asked_at < 10.0;
 };
 
 take := proc(ctx: usize, u: *mut Ui) {
@@ -242,7 +241,7 @@ take := proc(ctx: usize, u: *mut Ui) {
         got := ad*.bus mut&.next();
         m := got? orelse break;
         if m.kind == dbus.CALL {
-            ad*.asked_at = clock.seconds();
+            ad*.asked_at = media_lib.seconds();
             if fresh or ad*.held.elems.len >= MAX_HELD {
                 ad.answer(m&);
                 m mut&.free();

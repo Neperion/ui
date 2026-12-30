@@ -13,7 +13,7 @@ fonts_mod := import("font.nox");
 theme_mod := import("theme.nox");
 access := import("access.nox");
 Names := import("names.nox").Names;
-media := import("media/platform/types.nox");
+media := import("media");
 media_lib := import("media");
 
 Color := types.Color;

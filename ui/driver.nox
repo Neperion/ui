@@ -18,7 +18,7 @@ types := import("types.nox");
 core := import("core.nox");
 access := import("access.nox");
 drag := import("drag.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 Ui := drag.Ui;
 Role := access.Role;

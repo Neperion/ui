@@ -9,7 +9,7 @@ using std.prelude;
 ui := import("../ui.nox");
 tools := import("../examples/tools_demo.nox");
 image := import("media/image.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 W := 900;
 H := 600;

@@ -183,27 +183,7 @@ Look.apply := proc(this: *mut Self, u: *mut ui.Ui) {
         switch ui.Theme.read(this*.file.text.bytes_unchecked()) {
             .ok => t: do { u*.theme = t }
             .err => e: do {
-                line: u32 = 0;
-                what := ""&;
-                switch e {
-                    .unknown_key => n: do {
-                        line = n;
-                        what = "no such key"&;
-                    }
-                    .bad_value => n: do {
-                        line = n;
-                        what = "the value doesn't read"&;
-                    }
-                    .bad_line => n: do {
-                        line = n;
-                        what = "no key = value"&;
-                    }
-                    .bad_base => n: do {
-                        line = n;
-                        what = "base is dark or light"&;
-                    }
-                }
-                _ = this*.problem mut&.print(u*.a, f"Line {line}: {what*}");
+                _ = this*.problem mut&.print(u*.a, f"Line {e.line()}: {e.describe()#s}");
             }
         }
     }
