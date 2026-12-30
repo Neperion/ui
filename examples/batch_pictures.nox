@@ -1,0 +1,163 @@
+// What examples/batch.nox does with each file: a JPEG picture made smaller,
+// in a new file beside it. Runs on a worker's thread, with no window.
+//
+// The new file has a name of its own ("beach.jpg" at 1600 pixels gives
+// "beach-1600.jpg"), and only ever that name when it is whole: it is
+// written under another name first. So a file of that name means the work
+// was done, also by a program that was closed or crashed half way through
+// the batch, and choosing the same files again goes on where it stopped.
+//
+// The new file has the picture alone: not its EXIF data (when and where it
+// was taken; it is turned upright) and not its colour profile.
+std := import("std.nox");
+using std.prelude;
+image := import("media/image.nox");
+batch_work := import("batch_work.nox");
+
+Batch := batch_work.Batch;
+Job := batch_work.Job;
+Outcome := batch_work.Outcome;
+
+export {
+    SHRINK,
+    STAGES,
+    result_path,
+}
+
+SHRINK := batch_work.Work{ .measure = measure&, .run = shrink& };
+
+// The stages `shrink` goes through, for showing.
+STAGES := ["Reading"&, "Decoding"&, "Resizing"&, "Encoding"&, "Writing"&];
+
+HEAD := 128 << 10;              // bytes that nearly always reach a picture's size
+SPARE := 1 << 20;               // for what the numbers below leave out
+
+// What `shrink` will hold at once, from the size the file's first bytes
+// give. The most is while it decodes: the file, and at most 12 bytes for
+// each pixel (media's README). What comes after holds less: the picture (4
+// bytes a pixel), and a smaller one with its file.
+measure := proc(batch: *mut Batch, job: *mut Job) -> Result(*str, usize) {
+    s := std.Stream.blocking();
+    a := batch*.a;
+    bytes: usize = 0;
+    switch std.fs.stat(s, job*.path) {
+        .ok => found: do { bytes = usize.from(found.size) }
+        .err => e: do { return .{ .err = e.describe() } }
+    }
+    file: std.fs.File = undefined;
+    switch std.fs.File.open(s, job*.path) {
+        .ok => f: do { file = f }
+        .err => e: do { return .{ .err = e.describe() } }
+    }
+    defer file.close(s);
+    size: usize = HEAD;
+    while true {
+        head := a.alloc(u8, size).ok orelse return .{ .err = "out of memory"& };
+        defer a.free(head);
+        got: usize = 0;
+        if file.seek_to(s, 0).err => e: { return .{ .err = e.describe() } }
+        while got < size {
+            switch file.read(s, head[got..]) {
+                .ok => n: do {
+                    if n == 0 { break }
+                    got += n;
+                }
+                .err => e: do { return .{ .err = e.describe() } }
+            }
+        }
+        switch image.info(head[0..got]) {
+            .ok => info: do {
+                if info.format != .jpeg { return .{ .err = "not a JPEG picture"& } }
+                return .{ .ok = bytes + 12 * usize.from(info.width) * usize.from(info.height) + SPARE };
+            }
+            .err => e: do {
+                // (the size may come later in the file)
+                if e != .truncated or got < size { return .{ .err = e.describe() } }
+                size *= 4;
+            }
+        }
+    }
+};
+
+// "beach.jpg" at 1600 pixels: "beach-1600.jpg".
+result_path := proc(a: Allocator, path: *[]u8, side: u32) -> ?*mut []u8 {
+    ending := std.path.extension(path);
+    digits: [16]u8 = undefined;
+    number: *[]u8 = f"-{side}".write_to(digits mut&).ok orelse return null;
+    parts: [3]*[]u8 = [path[0..path.len - ending.len], number, ending];
+    return (parts&[..]).concat(a).ok;
+};
+
+// The size of a picture whose longest side becomes `side`: never larger.
+fit := proc(width: u32, height: u32, side: u32) -> [2]u32 {
+    longest := width if width > height else height;
+    if longest <= side { return [width, height] }
+    scale := proc(x: u32, side: u32, longest: u32) -> u32 {
+        y := u32.from((u64.from(x) * u64.from(side) + u64.from(longest) / 2) / u64.from(longest));
+        return y if y > 0 else 1;
+    };
+    return [scale(width, side, longest), scale(height, side, longest)];
+};
+
+shrink := proc(batch: *mut Batch, job: *mut Job) -> Outcome {
+    s := std.Stream.blocking();
+    a := batch*.a;
+    path := result_path(a, job*.path, job*.option)? orelse return .{ .failed = "out of memory"& };
+    defer a.free(path);
+    if std.fs.exists(s, path) { return .there }
+
+    // each part is freed as soon as the next one is made
+    if !batch.go(job, 0) { return .stopped }
+    file: *mut []u8 = undefined;
+    switch std.fs.read_file(s, a, job*.path) {
+        .ok => bytes: do { file = bytes }
+        .err => e: do { return .{ .failed = e.describe() } }
+    }
+    picture: image.Image = undefined;
+    {
+        defer a.free(file);
+        if !batch.go(job, 1) { return .stopped }
+        switch image.jpeg.decode_whole(a, file) { // (a file cut short is an error, not a picture half grey)
+            .ok => p: do { picture = p }
+            .err => e: do { return .{ .failed = e.describe() } }
+        }
+    }
+    small: image.Image = undefined;
+    {
+        defer picture mut&.drop(a);
+        if !batch.go(job, 2) { return .stopped }
+        size := fit(picture.width, picture.height, job*.option);
+        switch image.resize(a, picture&, size[0], size[1]) {
+            .ok => p: do { small = p }
+            .err => e: do { return .{ .failed = e.describe() } }
+        }
+    }
+    out: *mut []u8 = undefined;
+    {
+        defer small mut&.drop(a);
+        if !batch.go(job, 3) { return .stopped }
+        switch image.jpeg.encode(a, small&) {
+            .ok => bytes: do { out = bytes }
+            .err => e: do { return .{ .failed = e.describe() } }
+        }
+    }
+    defer a.free(out);
+    if !batch.go(job, 4) { return .stopped }
+    return save(s, a, path, out);
+};
+
+// Writes the file under a name nothing has, then gives it its own.
+save := proc(s: std.Stream, a: Allocator, path: *[]u8, bytes: *[]u8) -> Outcome {
+    digits: [24]u8 = undefined;
+    tail: *[]u8 = f".{std.random.os.next()#016x}.part".write_to(digits mut&).ok orelse ""&;
+    parts: [2]*[]u8 = [path, tail];
+    part := (parts&[..]).concat(a).ok orelse return .{ .failed = "out of memory"& };
+    defer a.free(part);
+    written := std.fs.write_file(s, part, bytes);
+    if written == .ok { written = std.fs.rename(s, part, path) }
+    if written.err => e: {
+        _ = std.fs.delete_file(s, part);
+        return .{ .failed = e.describe() };
+    }
+    return .done;
+};

@@ -1,0 +1,309 @@
+// Work for a window that must keep answering: jobs that take long and much
+// memory each, run by a few threads, a limited number at a time and only as
+// many as fit in a memory budget. No window in here: examples/batch.nox
+// has one, and tests/batch_test.nox drives this without.
+//
+// One thread owns the Batch (the window's): it adds jobs, and calls `step`
+// in each frame. The threads are `std.jobs`'. All they do with the Batch is
+// to put the job they finished in a list behind a lock (`finish`), say
+// which stage theirs is in (`go`), and look at whether to stop.
+std := import("std.nox");
+using std.prelude;
+jobs := std.jobs;
+atomic := std.atomic;
+Mutex := std.thread.Mutex;
+
+export {
+    Batch,
+    Job,
+    State,
+    Outcome,
+    Work,
+    Limits,
+}
+
+State := union {
+    waiting:,        // for its turn, its cost unknown
+    measuring:,      // a thread is finding out what it costs
+    ready:,          // waiting for a thread and for room in the budget
+    running:,
+    done:,
+    there:,          // nothing to do: its result was there already
+    failed:,         // `Job.why`
+};
+
+// How a job ended.
+Outcome := union {
+    done:,
+    there:,
+    stopped:,           // `Batch.go` said to: it is run again after `resume`
+    failed: *str,       // why (text that stays: nothing frees it)
+};
+
+// What the jobs do. Both run on a worker's thread.
+Work := struct {
+    // The most bytes `run` will hold at once: finds it out without holding
+    // much itself. An error is text that stays.
+    measure: *proc(batch: *mut Batch, job: *mut Job) -> Result(*str, usize),
+    // Does the work, calling `batch.go(job, stage)` before each part of it.
+    run: *proc(batch: *mut Batch, job: *mut Job) -> Outcome,
+};
+
+Limits := struct {
+    workers: usize = 1,             // jobs that run at once
+    memory: usize = 768 << 20,      // bytes their costs may come to; one that costs more runs alone
+};
+
+// The default: a thread for each processor but the window's, at most 8.
+Limits.usual := proc() -> Self {
+    cpus := std.thread.cpu_count();
+    return .{ .workers = std.math.clamp(cpus - 1, 1, 8) };
+};
+
+Job := struct {
+    path: *mut []u8,                                // the file (bytes: a path isn't always UTF-8)
+    option: u32 = 0,                                // a number for `run`: here, the longest side to give
+    index: usize,                                   // its place in `Batch.jobs`
+    state: State = .waiting,
+    cost: usize = 0,                                // from `measure`: what it reserves while it runs
+    why: *str = ""&,                                // .failed: why
+    stage: atomic.Value(u32) = .{ .raw = 0 },       // what `go` said last
+    // what a worker leaves for `collect`
+    outcome: Outcome = .done,
+    measured: Result(*str, usize) = .{ .ok = 0 },
+    next: ?*mut Self = null,                        // the next in `Batch.finished`
+};
+
+Batch := struct {
+    a: Allocator,
+    work: Work,
+    limits: Limits,
+    // for the thread that owns the Batch
+    jobs: std.List(*mut Job) = .{ },
+    next: usize = 0,            // no job before this one waits
+    going: bool = false,        // whether `step` starts jobs
+    running: usize = 0,
+    reserved: usize = 0,        // the running jobs' costs
+    measuring: bool = false,
+    ended: usize = 0,           // jobs done, there or failed
+    failed: usize = 0,
+    // shared with the workers
+    pool: *mut jobs.Pool,
+    group: jobs.Group = .{ },
+    lock: Mutex,                // `finished`'s
+    finished: ?*mut Job = null,
+    stopping: atomic.Value(bool) = .{ .raw = false },
+    changed: *proc(ctx: usize), // called from any thread when `step` has something to do, or a stage changed
+    ctx: usize,
+};
+
+nobody := proc(_ctx: usize) { };
+
+// A batch without jobs, its threads started. `changed(ctx)` is for waking
+// the thread that owns it (`win&.wake()`); what `ctx` points at must
+// outlive the batch.
+Batch.start := proc(a: Allocator, work: Work, limits: Limits, changed: *proc(ctx: usize) = nobody&, ctx: usize = 0) -> Result(std.thread.SpawnError, *mut Self) {
+    // One thread more than jobs that run: it measures the next job while
+    // the others work, so that its turn finds it ready.
+    pool := try jobs.Pool.start(a, .{ .threads = limits.workers + 1 });
+    @failed defer pool.stop();
+    batch := try a.create(Self);
+    batch* = .{ .a = a, .work = work, .limits = limits, .pool = pool, .lock = Mutex.new(), .changed = changed, .ctx = ctx };
+    break @failed;
+    return batch;
+};
+
+// Orderly: starts nothing more, has the running jobs stop at their next
+// stage, waits for them, ends the threads and frees everything. To keep a
+// window answering meanwhile, `stop` first and call this once `idle`.
+Batch.shut_down := proc(this: *mut Self) {
+    this.stop();
+    this*.pool.wait(this*.group mut&);
+    this.collect();
+    this*.pool.stop();
+    a := this*.a;
+    this.clear();
+    this*.jobs mut&.drop(a);
+    this*.lock mut&.drop();
+    a.destroy(this);
+};
+
+// Adds a job for the file at `path` (copied); false when it has one.
+Batch.add := proc(this: *mut Self, path: *[]u8) -> Result(std.mem.AllocError, bool) {
+    a := this*.a;
+    for job: in this*.jobs.elems {
+        if job**.path.eq(path) { return false }
+    }
+    job := try a.create(Job);
+    @failed defer a.destroy(job);
+    copy := try a.dupe(path);
+    @failed defer a.free(copy);
+    job* = .{ .path = copy, .index = this*.jobs.elems.len };
+    try this*.jobs mut&.append(a, job);
+    break @failed;
+    return true;
+};
+
+// Forgets every job. Only when `idle`.
+Batch.clear := proc(this: *mut Self) {
+    if !this.idle() { panic("a batch cleared while its jobs run") }
+    for job: in this*.jobs.elems {
+        this*.a.free(job**.path);
+        this*.a.destroy(job*);
+    }
+    this*.jobs mut&.clear();
+    this*.next = 0;
+    this*.ended = 0;
+    this*.failed = 0;
+    this*.going = false;
+};
+
+// From now on `step` starts the jobs that wait: also those `stop` put back.
+Batch.resume := proc(this: *mut Self) {
+    this*.stopping mut&.store(false, .relaxed);
+    this*.going = true;
+};
+
+// Starts no more jobs, and has the running ones stop at their next stage;
+// `step` puts them back to wait for `resume`. Doesn't wait: `idle` says
+// when they have stopped.
+Batch.stop := proc(this: *mut Self) {
+    this*.stopping mut&.store(true, .relaxed);
+    this*.going = false;
+};
+
+// Whether no thread has a job.
+Batch.idle := proc(this: *Self) -> bool {
+    return this*.running == 0 and !this*.measuring;
+};
+
+// Whether every job has ended.
+Batch.complete := proc(this: *Self) -> bool {
+    return this*.ended == this*.jobs.elems.len;
+};
+
+// In each frame: takes what the workers finished, then starts what fits.
+// Never waits for a worker (longer than one takes to put a job in a list).
+Batch.step := proc(this: *mut Self) {
+    // First every finished job, whichever it is, and whether or not
+    // another can start: each still has its memory reserved, and the next
+    // job may be waiting for just that. To look for room and for finished
+    // jobs in one pass, and end it when the next job doesn't fit, leaves
+    // finished jobs uncollected, and the batch can stand still for good.
+    this.collect();
+    this.admit();
+    if this*.going and this.complete() { this*.going = false }
+};
+
+// Takes the finished jobs and gives back what they had reserved.
+Batch.collect := proc(this: *mut Self) {
+    this*.lock mut&.lock();
+    job := this*.finished;
+    this*.finished = null;
+    this*.lock mut&.unlock();
+    while job? => j: {
+        job = j*.next;
+        j*.next = null;
+        if j*.state == .measuring {
+            this*.measuring = false;
+            switch j*.measured {
+                .ok => cost: do {
+                    j*.cost = cost;
+                    j*.state = .ready;
+                }
+                .err => why: do { this.fail(j, why) }
+            }
+            continue;
+        }
+        this*.running -= 1;
+        this*.reserved -= j*.cost;
+        switch j*.outcome {
+            .done do {
+                j*.state = .done;
+                this*.ended += 1;
+            }
+            .there do {
+                j*.state = .there;
+                this*.ended += 1;
+            }
+            .stopped do {
+                j*.state = .ready;
+                if j*.index < this*.next { this*.next = j*.index }
+            }
+            .failed => why: do { this.fail(j, why) }
+        }
+    }
+};
+
+Batch.fail := proc(this: *mut Self, job: *mut Job, why: *str) {
+    job*.state = .failed;
+    job*.why = why;
+    this*.ended += 1;
+    this*.failed += 1;
+};
+
+// Starts jobs while a worker is free and the next one fits. In order: a
+// small job behind one that doesn't fit waits too, or a large one might
+// never have its turn.
+Batch.admit := proc(this: *mut Self) {
+    while this*.going and this*.next < this*.jobs.elems.len {
+        job := this*.jobs.elems[this*.next]*;
+        switch job*.state {
+            .waiting do {
+                job*.state = .measuring;
+                this*.measuring = true;
+                this.spawn(job, measure);
+                // (without threads it has run by now)
+                return;
+            }
+            .measuring do { return }
+            .ready do {
+                fits := this*.reserved + job*.cost <= this*.limits.memory or this*.running == 0;
+                if this*.running >= this*.limits.workers or !fits { return }
+                job*.state = .running;
+                job*.stage mut&.store(0, .relaxed);
+                this*.running += 1;
+                this*.reserved += job*.cost;
+                this*.next += 1;
+                this.spawn(job, run);
+            }
+            else { this*.next += 1 }
+        }
+    }
+};
+
+Batch.spawn := proc(this: *mut Self, job: *mut Job, f: compl) {
+    if this*.pool.spawn(this*.group mut&, f, (this, job)) == .err { panic("out of memory") }
+};
+
+// ------------------------------------------------- on a worker's thread
+
+measure := proc(batch: *mut Batch, job: *mut Job) {
+    job*.measured = batch*.work.measure*(batch, job);
+    batch.finish(job);
+};
+
+run := proc(batch: *mut Batch, job: *mut Job) {
+    job*.outcome = .stopped if batch*.stopping&.load(.relaxed) else batch*.work.run*(batch, job);
+    batch.finish(job);
+};
+
+// Says that `job` gets to `stage`; false when it has to stop instead (then
+// it frees what it holds and returns `.stopped`).
+Batch.go := proc(this: *mut Self, job: *mut Job, stage: u32) -> bool {
+    if this*.stopping&.load(.relaxed) { return false }
+    job*.stage mut&.store(stage, .relaxed);
+    this*.changed*(this*.ctx);
+    return true;
+};
+
+// Hands the job back. The list goes through the jobs themselves, so this
+// needs no memory and can't fail; the lock carries what the worker wrote
+// in the job over to the thread that owns the batch.
+Batch.finish := proc(this: *mut Self, job: *mut Job) {
+    this*.lock mut&.lock();
+    job*.next = this*.finished;
+    this*.finished = job;
+    this*.lock mut&.unlock();
+    this*.changed*(this*.ctx);
+};

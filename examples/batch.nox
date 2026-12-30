@@ -1,0 +1,118 @@
+// Makes many JPEG pictures smaller while the window goes on answering: a
+// few threads do the work, as many pictures at a time as fit in a memory
+// budget. The parts to take into a program of your own:
+//
+//     examples/batch_work.nox      the jobs: limits, stopping, going on
+//     examples/batch_pictures.nox  what is done to a picture
+//     examples/batch_demo.nox      what the window shows
+//
+//     nox run -O safe examples/batch.nox [-- picture.jpg...]
+//
+// For Windows, without a console window:
+//
+//     nox build examples/batch.nox -O safe --target x86_64-windows --cflag -mwindows -o batch.exe
+std := import("std.nox");
+using std.prelude;
+media := import("media");
+ui := import("../ui.nox");
+batch_work := import("batch_work.nox");
+batch_demo := import("batch_demo.nox");
+pictures := import("batch_pictures.nox");
+
+MAX_W := 3840;
+MAX_H := 2160;
+
+App := struct {
+    win: media.Window,
+    u: ui.Ui,
+    demo: batch_demo.Demo,
+    drawn: bool = false,
+    closing: bool = false,
+};
+
+// From a worker's thread: `win.wait` returns, for a frame that shows what
+// changed.
+wake := proc(ctx: usize) {
+    (*App).from(ctx)*.win&.wake();
+};
+
+App.step := proc(this: *mut Self) -> bool {
+    events: [64]media.Event = undefined;
+    u := this*.u mut&;
+    b := this*.demo.batch;
+    // Sleeps until there is something to do: input, or a worker's `wake`.
+    // While something moves, or is to at a set time, the frames go on.
+    moving := !this*.drawn or u.busy() or u*.wake_at > 0.0;
+    got: *mut []media.Event = events mut&[0..0];
+    if moving {
+        got = this*.win mut&.poll(events mut&[..]);
+        if got.len == 0 and this*.drawn { _ = std.time.sleep(std.Stream.blocking(), 8_000_000) }
+    } else {
+        got = this*.win mut&.wait(events mut&[..]);
+    }
+    for e: in got {
+        switch e* {
+            .quit do {
+                this*.closing = true;
+                b.stop();
+            }
+            .drop do { this*.demo mut&.take_files(this*.win mut&.files()) }
+            else { }
+        }
+    }
+    // Closing waits for the pictures at work to get to their next stage;
+    // the window still answers.
+    if this*.closing {
+        b.step();
+        if b.idle() {
+            b.shut_down();              // (before the window goes: the workers wake it)
+            this*.win mut&.close();
+            return false;
+        }
+    }
+    size := this*.win&.size();
+    w := size[0] if size[0] < MAX_W else MAX_W;
+    h := size[1] if size[1] < MAX_H else MAX_H;
+    if got.len > 0 or !this*.drawn or u.busy() {
+        u.begin([w, h], got);
+        this*.demo mut&.describe(u);
+        list := u.end();
+        view := pixels mut&[0..usize.from(w) * usize.from(h)];
+        ui.render(list, u*.fonts mut&, view, w, h);
+        this*.win mut&.present(view, w, h);
+        this*.drawn = true;
+    }
+    return true;
+};
+
+static app: App = undefined;
+static pixels: [MAX_W * MAX_H]u32 = undefined;
+
+main := proc() -> i32 {
+    a := std.heap.allocator;
+    win: media.Window = undefined;
+    switch media.Window.open(.{ .title = "Smaller pictures"&, .size = [760, 520], .scaled = true }) {
+        .ok => w: do { win = w }
+        .err => why: do {
+            println(f"no window: {why.describe()}");
+            return 1;
+        }
+    }
+    batch: *mut batch_work.Batch = undefined;
+    switch batch_work.Batch.start(a, pictures.SHRINK, batch_work.Limits.usual(), wake&, usize.from(app&)) {
+        .ok => b: do { batch = b }
+        .err do {
+            println(f"no threads");
+            return 1;
+        }
+    }
+    app = .{ .win = win, .u = ui.Ui.new(a, ui.Theme.dark()), .demo = .{ .batch = batch } };
+    for path: in std.process.args()[1..] {
+        if batch.add(path*) == .err { panic("out of memory") }
+    }
+    app.u mut&.use_window(app.win mut&);     // clipboard, pointer, dialogs (app is static: it stays put)
+    app.u mut&.name_window("Smaller pictures"&);
+    app.u.scale = app.win&.scale();
+    media.run(app mut&, App.step);
+    return 0;
+};

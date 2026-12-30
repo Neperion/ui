@@ -1,0 +1,130 @@
+// The window of examples/batch.nox: choose JPEG pictures (or drop them on
+// it), start, watch, stop, go on. The jobs are examples/batch_work.nox's
+// and what they do is examples/batch_pictures.nox's; here they are only
+// shown, so no frame waits for a worker.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+batch_work := import("batch_work.nox");
+pictures := import("batch_pictures.nox");
+
+Batch := batch_work.Batch;
+Job := batch_work.Job;
+
+export {
+    Demo,
+}
+
+Demo := struct {
+    batch: *mut Batch,
+    side: f64 = 1600.0,             // the longest side to give the pictures
+    selected: ?usize = null,
+    asking: bool = false,           // whether to stop
+};
+
+ROW := ui.Box{ .width = .grow, .direction = .row, .gap = 8.0, .align_y = .center };
+
+Demo.take_files := proc(this: *mut Self, files: media.Files) {
+    for path: in files.paths {
+        if this*.batch.add(path*) == .err { panic("out of memory") }
+    }
+};
+
+// Starts the jobs that wait: all of them, or those a stop left.
+Demo.start := proc(this: *mut Self) {
+    for job: in this*.batch*.jobs.elems {
+        if job**.state == .waiting or job**.state == .ready { job**.option = u32.from(this*.side) }
+    }
+    this*.batch.resume();
+};
+
+// Each frame.
+Demo.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    b := this*.batch;
+    b.step();
+    if u.chosen_files()? => files: { this.take_files(files) }
+
+    count := b*.jobs.elems.len;
+    working := b*.going or !b.idle();
+    u.panel(.{ .width = .grow, .height = .grow, .gap = 10.0 }, proc() {
+        u.row(ROW, proc() {
+            u.enabled(!working, proc() {
+                if u.button("Add pictures…") {
+                    filters := [media.FileFilter{ .name = "JPEG pictures"&, .patterns = "*.jpg;*.jpeg"& }];
+                    if !u.choose_file(.{ .title = "Add pictures"&, .multiple = true, .filters = filters&[..] }) {
+                        u.toast("No file dialog here: drop the pictures on the window");
+                    }
+                }
+                u.label("Longest side");
+                _ = u.number("longest side"&, this*.side mut&, .{ .lo = 16.0, .hi = 8192.0, .step = 16.0, .suffix = " px"& });
+            });
+            u.spacer();
+            if b*.going {
+                if u.button("Stop…") { this*.asking = true }
+            } else if working {
+                u.enabled(false, proc() { _ = u.button("Stopping…") });
+            } else {
+                u.enabled(count > 0, proc() {
+                    if u.button("Clear") {
+                        b.clear();
+                        this*.selected = null;
+                    }
+                });
+                u.enabled(!b.complete(), proc() {
+                    name := "Go on"& if b*.ended > 0 else "Start"&;
+                    if u.button_primary(f"{name*}") { this.start() }
+                });
+            }
+        });
+        this.progress(u);
+        if b*.jobs.elems.len == 0 {
+            u.box(.{ .width = .grow, .height = .grow, .align_x = .center, .align_y = .center }, proc() {
+                u.caption("Drop JPEG pictures here. The smaller ones go beside them, in files of their own.");
+            });
+        } else {
+            _ = u.list("pictures"&, .{ .width = .grow, .height = .grow }, b*.jobs.elems.len, this*.selected mut&, proc(i: usize) {
+                row(u, b*.jobs.elems[i]*);
+            });
+        }
+    });
+
+    // (the jobs go on while it asks)
+    if u.confirm("stop"&, this*.asking mut&, "Stop?", "The pictures finished so far stay. The others wait until you go on.")? => yes: {
+        if yes { b.stop() }
+    }
+};
+
+Demo.progress := proc(this: *mut Self, u: *mut ui.Ui) {
+    b := this*.batch;
+    count := b*.jobs.elems.len;
+    if count == 0 { return }
+    u.progress(f32.from(b*.ended) / f32.from(count));
+    u.row(ROW, proc() {
+        if b*.failed > 0 {
+            u.label(f"{b*.ended} of {count} pictures, {b*.failed} failed");
+        } else {
+            u.label(f"{b*.ended} of {count} pictures");
+        }
+        u.spacer();
+        if b*.running > 0 {
+            u.caption(f"{b*.running} at work, {b*.reserved >> 20} of {b*.limits.memory >> 20} MB reserved");
+        }
+    });
+};
+
+row := proc(u: *mut ui.Ui, job: *mut Job) {
+    // (a path isn't always UTF-8: `s` shows what is)
+    u.label(f"{std.path.basename(job*.path)*#s}");
+    u.spacer();
+    switch job*.state {
+        .waiting do { u.caption("Waiting") }
+        .measuring do { u.caption("Waiting") }
+        .ready do { u.caption("Waiting") }
+        .running do { u.caption(f"{pictures.STAGES[job*.stage&.load(.relaxed)]*}…") }
+        .done do { u.caption("Done") }
+        .there do { u.caption("Was there already") }
+        .failed do { u.caption(f"Failed: {job*.why*}") }
+    }
+    u.box(.{ .width = .{ .fixed = 6.0 } }, proc() { });     // (clear of the scroll bar)
+};
