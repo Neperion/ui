@@ -268,11 +268,12 @@ main := proc() -> i32 {
 
     // the rects are in device pixels
     r*.u.scale = 2.0;
+    _ = r*.u mut&.last_rect(r.tree().node(save)*.id);     // (asked for: the frames after it tell)
     r.idle();
     r.idle();
     save = r.find(.button, "Save"&);
     rect := r.tree().node(save)*.rect;
-    mem := r*.u mut&.recall(r.tree().node(save)*.id).rect;
+    mem := r*.u mut&.last_rect(r.tree().node(save)*.id);
     r.check(rect.x == mem.x * 2.0 and rect.w == mem.w * 2.0, "rects in device pixels"&);
     r*.u.scale = 1.0;
     r.idle();

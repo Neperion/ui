@@ -1,5 +1,5 @@
 // The Ui: what a frame records (elements, their text), the input of the
-// frame, widget memory by id, the layout and the draw list.
+// frame, the layout and the draw list.
 //
 // A frame: `u.begin(size, events)`, then the program describes its whole
 // UI (boxes, labels, buttons... each call adds an element under the box
@@ -13,6 +13,9 @@ fonts_mod := import("font.nox");
 theme_mod := import("theme.nox");
 access := import("access.nox");
 Names := import("names.nox").Names;
+state_mod := import("state.nox");
+States := state_mod.States;
+StateOptions := state_mod.StateOptions;
 media := import("media");
 texts_mod := import("texts.nox");
 Texts := texts_mod.Texts;
@@ -33,7 +36,7 @@ Words := theme_mod.Words;
 export {
     Ui,
     Element,
-    Memory,
+    Scrolled,
     Input,
     Typed,
     Deco,
@@ -216,32 +219,25 @@ Element := struct {
     grid: u32 = NONE,           // a grid's column widths, then row heights, in Ui.grid_sizes
 };
 
-// What the Ui keeps for an id from one frame to the next.
-Memory := struct {
-    seen: u64 = 0,              // the last frame that used it
-    rect: Rect = .{ },          // its box in that frame
-    scroll: f32 = 0.0,          // a scroll area's offset
-    content: f32 = 0.0,         // a scroll area's content height
-    scroll_x: f32 = 0.0,        // its sideways offset
-    content_w: f32 = 0.0,       // its content width
-    cursor: usize = 0,          // a text field's cursor (a byte offset)
-    anchor: usize = 0,          // where its selection starts (the cursor: none)
-    goal: f32 = -1.0,           // a text area's caret: how far across Up and Down keep it (-1: where it is)
-    late: bool = false,         //   at a place where a line ends and the next starts: at the end
-    text_scroll: f32 = 0.0,     // a text field's text, shifted left
-    had_focus: bool = false,    // it had the keyboard last frame
-    open: bool = false,         // a tree node's
-    size: f32 = 0.0,            // a split's first pane, a column's width (0: not set yet)
-    point: [2]f32 = [0.0, 0.0], // where a context menu was asked for
-    keep: bool = false,         // kept when unused (an open tree node's children may hide it)
-    since: f64 = 0.0,           // when something began (the pointer resting on a tooltip's widget): Ui.now
-    value: f64 = 0.0,           // a number field's value when a drag began
-    moved: bool = false,        // a number field: dragged since the press
-    before: u64 = 0,            // a dialog: what had the keyboard before it opened
-    fling: [2]f32 = [0.0, 0.0], // a scroll area flung by a drag: its speed (layout pixels a second)
+// A box that scrolls (`Ui.scrolled`): how far, and what its content took in
+// the frame before.
+Scrolled := struct {
+    x: f32 = 0.0,               // how far across
+    y: f32 = 0.0,               //   and down
+    content_w: f32 = 0.0,       // its content's width and height
+    content_h: f32 = 0.0,
+    fling: [2]f32 = [0.0, 0.0], // let go by a drag: its speed (layout pixels a second)
     grab: f32 = 0.0,            // where a scroll bar's thumb was taken, from its start
-    ease: f32 = 0.0,            // a value moving toward a target (`Ui.ease`)
 };
+
+// The box an element had in the frame before (`Ui.last_rect`).
+LastRect := struct { rect: Rect = .{ } };
+
+// A value moving toward a target (`Ui.ease`).
+Eased := struct { value: f32 };
+
+// How lit a widget is, hovered and held (`Ui.lit`).
+Lit := struct { hover: f32, held: f32 };
 
 Hit := struct {
     id: u64,
@@ -456,7 +452,6 @@ Ui.pressed_key := proc(this: *mut Self, enter: bool) -> bool {
 
 // Said by the widget with the focus when it uses the arrows itself (a text
 // field across, a list up and down): those don't move the focus then.
-// Internal.
 Ui.keep_arrows := proc(this: *mut Self, across: bool, down: bool) {
     if across { this*.arrows_kept[0] = true }
     if down { this*.arrows_kept[1] = true }
@@ -527,8 +522,7 @@ Ui := struct {
     column_widths: List(f32) = .{ },            // of the tables being described
     hits: List(Hit) = .{ },             // this frame's, in draw order
     last_hits: List(Hit) = .{ },        // the frame before's
-    memory: HashMap(u64, Memory) = .{ },
-    gone: List(u64) = .{ },
+    states: States = .{ },              // what the widgets keep (`Ui.state`)
     input: Input = .{ },
     hovered: u64 = 0,                   // what the pointer is over (last frame's boxes)
     hovered_scroll: u64 = 0,            // the scroll area the pointer is over
@@ -833,8 +827,7 @@ Ui.drop := proc(this: *mut Self) {
     this*.cmds mut&.drop(a);
     this*.hits mut&.drop(a);
     this*.last_hits mut&.drop(a);
-    this*.memory mut&.drop(a);
-    this*.gone mut&.drop(a);
+    this*.states mut&.drop(a);
     this*.focusables mut&.drop(a);
     this*.focus_elems mut&.drop(a);
     this*.copied mut&.drop(a);
@@ -987,20 +980,27 @@ Ui.top := proc(this: *Self) -> u32 {
     return this*.stack.elems[this*.stack.elems.len - 1]*;
 };
 
-// This frame's memory of an id (a copy: write it back with `remember`).
-// Internal.
-Ui.recall := proc(this: *mut Self, id: u64) -> Memory {
-    if this*.memory&.get(id)? => m: {
-        return m;
-    }
-    return .{ };
-};
+with T: type {
+    // What widget `id` keeps from one frame to the next: a `T` of its own,
+    // the same one each frame, `start` the first time.
+    //
+    //     k := u.state(id, Knob{ });       // Knob := struct { from: f64 = 0.0, y: f32 = 0.0 }
+    //     if p.hover and u.input.pressed[0] { k* = .{ .from = value*, .y = u.input.mouse[1] } }
+    //
+    // The pointer is good until the frame ends. A widget may keep several,
+    // of different types. One that no frame asks for any more is
+    // forgotten, unless `.keep = true` said to keep it while it isn't
+    // shown. One that owns memory says how to free it: `u.state(id,
+    // String{ }, .{ .drop = String.drop& })`.
+    Ui.state := proc(this: *mut Self, id: u64, start: T, how: StateOptions(T) = .{ }) -> *mut T {
+        return this*.states mut&.get(this*.a, id, this*.frame, start, how).ok orelse panic("ui: out of memory");
+    };
+}
 
-// Internal.
-Ui.remember := proc(this: *mut Self, id: u64, m: Memory) {
-    copy := m;
-    copy.seen = this*.frame;
-    oom(this*.memory mut&.put(this*.a, id, copy));
+// The box that the element with this id had in the frame before (empty the
+// first time it is asked for). This frame's isn't known before `end`.
+Ui.last_rect := proc(this: *mut Self, id: u64) -> Rect {
+    return this.state(id, LastRect{ })*.rect;
 };
 
 // ---------------------------------------------------------------- frame
@@ -1397,7 +1397,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
     // where each box went, also the ones out of view (an unfolding
     // section's content, cut to nothing, tells its height so)
     for e: in this*.elements.elems {
-        if this*.memory&.get_ptr(e*.id)? => m: { m*.rect = rect_of(e) }
+        if this*.states&.find(e*.id, LastRect)? => l: { l*.rect = rect_of(e) }
     }
     if this*.describing {
         access.build(this);
@@ -1492,12 +1492,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         }
         this*.hits mut&.truncate(kept);
     }
-    // forget the ids this frame didn't use
-    this*.gone mut&.clear();
-    with it := this*.memory&.iterator() while it mut&.next()? => e: {
-        if e.value*.seen + 1 < this*.frame and !e.value*.keep { oom(this*.gone mut&.append(this*.a, e.key*)) }
-    }
-    for id: in this*.gone.elems { _ = this*.memory mut&.remove(id*) }
+    oom(this*.states mut&.forget(this*.a, this*.frame));
     share_mod.settle_share(this);
     return .{ .cmds = this*.cmds.elems[0..this*.main_cmds], .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
 };
@@ -2688,9 +2683,11 @@ place_children := proc(this: *mut Ui, e: *mut Element) {
         }
         e*.content_w = right - e*.x + b.padding.right;
         e*.content_h = bottom - e*.y + b.padding.bottom;
-        m := this.recall(e*.id);
-        e*.scroll_y = clampf(m.scroll, 0.0, e*.content_h - e*.h) if b.scroll and e*.content_h > e*.h else 0.0;
-        e*.scroll_x = clampf(m.scroll_x, 0.0, e*.content_w - e*.w) if b.scroll_x and e*.content_w > e*.w else 0.0;
+        m := this.state(e*.id, Scrolled{ });
+        m*.content_w = e*.content_w;
+        m*.content_h = e*.content_h;
+        e*.scroll_y = clampf(m*.y, 0.0, e*.content_h - e*.h) if b.scroll and e*.content_h > e*.h else 0.0;
+        e*.scroll_x = clampf(m*.x, 0.0, e*.content_w - e*.w) if b.scroll_x and e*.content_w > e*.w else 0.0;
         with c := flow_from(es, e*.first) while c != NONE {
             ch := es[usize.from(c)];
             ch*.x -= e*.scroll_x;
@@ -2733,32 +2730,30 @@ stick := proc(this: *mut Ui, e: *mut Element, top: f32) {
 // a new one starts at `start`, or at the target. While it moves, the Ui
 // asks for frames (`busy`). With `motion` off it is at its target at once.
 Ui.ease := proc(this: *mut Self, key: u64, target: f32, seconds: f32 = 0.12, start: ?f32 = null) -> f32 {
-    m := this.recall(key);
-    if m.seen == 0 { m.ease = start? orelse target }
-    if !this*.motion or seconds <= 0.0 { m.ease = target }
-    if m.ease != target {
-        dt := f32.from(this*.now - this*.last_now);
-        if dt > 0.1 { dt = 0.1 }
-        if dt < 0.0 { dt = 0.0 }
-        step := dt / seconds;
-        if m.ease < target {
-            m.ease = m.ease + step if m.ease + step < target else target;
-        } else {
-            m.ease = m.ease - step if m.ease - step > target else target;
-        }
-        if m.ease != target { this.wake(this*.now) }
-    }
-    this.remember(key, m);
-    return m.ease;
+    m := this.state(key, Eased{ .value = start? orelse target });
+    m*.value = this.toward(m*.value, target, seconds);
+    return m*.value;
+};
+
+// `value`, moved toward `target` by what passed since the last frame, a
+// whole step (0 to 1) taking `seconds`.
+Ui.toward := proc(this: *mut Self, value: f32, target: f32, seconds: f32) -> f32 {
+    if value == target or !this*.motion or seconds <= 0.0 { return target }
+    step := clampf(f32.from(this*.now - this*.last_now), 0.0, 0.1) / seconds;
+    if absf(target - value) <= step { return target }
+    this.wake(this*.now);
+    return value + step if value < target else value - step;
 };
 
 // How lit widget `id` is now: the first moves to 1 while it is `hover`ed
 // (or held) and the second while it is `held`, over a moment each.
 Ui.lit := proc(this: *mut Self, id: u64, hover: bool, held: bool) -> (f32, f32) {
-    return (
-        this.ease(hash_u64(id, 0x686f76), 1.0 if hover or held else 0.0, 0.1),
-        this.ease(hash_u64(id, 0x68656c), 1.0 if held else 0.0, 0.05),
-    );
+    hovered: f32 = 1.0 if hover or held else 0.0;
+    pressed: f32 = 1.0 if held else 0.0;
+    m := this.state(id, Lit{ .hover = hovered, .held = pressed });
+    m*.hover = this.toward(m*.hover, hovered, 0.1);
+    m*.held = this.toward(m*.held, pressed, 0.05);
+    return (m*.hover, m*.held);
 };
 
 // Brings element `i` (a floating box: a pop-up, a dialog, a tooltip) in:
@@ -2780,12 +2775,11 @@ Ui.unfold := proc(this: *mut Self, key: u64, open: bool, b: Box, body: proc()) {
     if k <= 0.0 and !open { return }    // (opening, it is described at 0 to learn its height)
     // the same boxes, moving or not, so what is in them keeps its ids
     inner := hash_u64(key, 0x696e6e);
-    im := this.recall(inner);
-    this.remember(inner, im);
+    whole := this.last_rect(inner);
     outer: Box = .{ .width = .grow };
     if k < 1.0 {
         s := k * k * (3.0 - 2.0 * k);
-        outer.height = .{ .fixed = im.rect.h * s };
+        outer.height = .{ .fixed = whole.h * s };
         outer.clip = true;
     }
     _ = this.open(hash_u64(key, 0x6f7574), outer);
@@ -2821,17 +2815,23 @@ bar_rects := proc(rect: Rect, content: f32, at: f32, width: f32, across: bool) -
     return (t, Rect{ .x = t.x, .y = t.y + pos, .w = width, .h = thumb });
 };
 
+// How far the box `id` is scrolled, to read or to change. A log kept at its
+// end: `id := u.peek_id("log"&);` before the box, and after it
+// `u.scrolled(id)*.y = f32.inf;`.
+Ui.scrolled := proc(this: *mut Self, id: u64) -> *mut Scrolled {
+    return this.state(id, Scrolled{ });
+};
+
 // What the wheel, the scroll bars, the keys and (with `touch_scroll`) a
-// drag do to the scroll area `id` (its Memory `m`, from the frame before):
-// moves `m.scroll` and `m.scroll_x`, by `line` a notch of the wheel, and
-// keeps them inside the content. Every box that scrolls calls it.
-// Internal.
-Ui.scroll_input := proc(this: *mut Self, id: u64, m: *mut Memory, line: f32) {
+// drag do to the box `id`, which scrolls: moves it, `line` a notch of the
+// wheel, and keeps it inside the content. Every box that scrolls calls it.
+Ui.scroll_input := proc(this: *mut Self, id: u64, line: f32) -> *mut Scrolled {
     input := this*.input&;
-    view := m*.rect;
-    most_y := m*.content - view.h if m*.content > view.h else 0.0;
+    m := this.scrolled(id);
+    view := this.last_rect(id);
+    most_y := m*.content_h - view.h if m*.content_h > view.h else 0.0;
     most_x := m*.content_w - view.w if m*.content_w > view.w else 0.0;
-    before := [m*.scroll, m*.scroll_x];
+    before := [m*.y, m*.x];
     over := this*.hovered_scroll == id;
     // the wheel; with Shift, or a sideways wheel, across
     if over {
@@ -2841,15 +2841,15 @@ Ui.scroll_input := proc(this: *mut Self, id: u64, m: *mut Memory, line: f32) {
             dx = dy;
             dy = 0.0;
         }
-        m*.scroll -= dy * line;
-        m*.scroll_x -= dx * line;
+        m*.y -= dy * line;
+        m*.x -= dx * line;
         if dx != 0.0 or dy != 0.0 { m*.fling = [0.0, 0.0] }
     }
     // the scroll bars: the thumb dragged, the track clicked a page at a time
     for across: in [false, true] {
         bar := hash_u64(id, SCROLL_BAR_X if across else SCROLL_BAR);
-        content := m*.content_w if across else m*.content;
-        at := m*.scroll_x if across else m*.scroll;
+        content := m*.content_w if across else m*.content_h;
+        at := m*.x if across else m*.y;
         if (across and most_x <= 0.0) or (!across and most_y <= 0.0) { continue }
         (track:, thumb:) = bar_rects(view, content, at, this*.theme.scrollbar, across);
         mouse := input*.mouse[0] if across else input*.mouse[1];
@@ -2862,7 +2862,7 @@ Ui.scroll_input := proc(this: *mut Self, id: u64, m: *mut Memory, line: f32) {
             } else {
                 page := (view.w if across else view.h) * 0.9;
                 step := page if mouse >= start else -page;
-                if across { m*.scroll_x += step } else { m*.scroll += step }
+                if across { m*.x += step } else { m*.y += step }
             }
         }
         if this*.active == bar and input*.down[0] {
@@ -2870,15 +2870,15 @@ Ui.scroll_input := proc(this: *mut Self, id: u64, m: *mut Memory, line: f32) {
             from := track.x if across else track.y;
             most := most_x if across else most_y;
             v := (mouse - m*.grab - from) / room * most if room > 0.0 else 0.0;
-            if across { m*.scroll_x = v } else { m*.scroll = v }
+            if across { m*.x = v } else { m*.y = v }
         }
     }
     // keys, over it, when no text widget has the keyboard
     if over and this*.text_input == null and most_y > 0.0 {
-        if this.take_key(.page_down) { m*.scroll += view.h * 0.9 }
-        if this.take_key(.page_up) { m*.scroll -= view.h * 0.9 }
-        if this*.focus == 0 and this.take_key(.home) { m*.scroll = 0.0 }
-        if this*.focus == 0 and this.take_key(.end) { m*.scroll = most_y }
+        if this.take_key(.page_down) { m*.y += view.h * 0.9 }
+        if this.take_key(.page_up) { m*.y -= view.h * 0.9 }
+        if this*.focus == 0 and this.take_key(.home) { m*.y = 0.0 }
+        if this*.focus == 0 and this.take_key(.end) { m*.y = most_y }
     }
     // a drag on its empty room, and a fling when let go
     drag := hash_u64(id, SCROLL_DRAG);
@@ -2891,23 +2891,24 @@ Ui.scroll_input := proc(this: *mut Self, id: u64, m: *mut Memory, line: f32) {
         if this*.active == drag and input*.down[0] {
             dx := input*.mouse[0] - this*.last_mouse[0];
             dy := input*.mouse[1] - this*.last_mouse[1];
-            m*.scroll -= dy;
-            m*.scroll_x -= dx;
+            m*.y -= dy;
+            m*.x -= dx;
             if dt > 0.0 { m*.fling = [-dx / dt, -dy / dt] }
         }
     }
     if !(this*.active == drag and input*.down[0]) and (m*.fling[0] != 0.0 or m*.fling[1] != 0.0) {
         if dt > 0.0 {
-            m*.scroll_x += m*.fling[0] * dt;
-            m*.scroll += m*.fling[1] * dt;
+            m*.x += m*.fling[0] * dt;
+            m*.y += m*.fling[1] * dt;
             k := f32.from(math.exp(-4.0 * f64.from(dt)));
             m*.fling = [m*.fling[0] * k, m*.fling[1] * k];
         }
         if absf(m*.fling[0]) + absf(m*.fling[1]) < 20.0 { m*.fling = [0.0, 0.0] } else { this.wake(this*.now) }
     }
-    m*.scroll = clampf(m*.scroll, 0.0, most_y);
-    m*.scroll_x = clampf(m*.scroll_x, 0.0, most_x);
-    if m*.scroll != before[0] or m*.scroll_x != before[1] { this*.changed = true }
+    m*.y = clampf(m*.y, 0.0, most_y);
+    m*.x = clampf(m*.x, 0.0, most_x);
+    if m*.y != before[0] or m*.x != before[1] { this*.changed = true }
+    return m;
 };
 
 absf := proc(v: f32) -> f32 {
@@ -2931,16 +2932,16 @@ reveal_focus := proc(this: *mut Ui) {
         if a*.box.scroll or a*.box.scroll_x {
             el := es[usize.from(at)];
             b := a*.box;
-            if this*.memory&.get_ptr(a*.id)? => m: {
+            if this*.states&.find(a*.id, Scrolled)? => m: {
                 if b.scroll {
                     top := a*.y + b.padding.top;
                     bottom := a*.y + a*.h - b.padding.bottom;
                     if el*.y < top {
-                        m*.scroll -= top - el*.y;
+                        m*.y -= top - el*.y;
                         moved = true;
                     }
                     else if el*.y + el*.h > bottom {
-                        m*.scroll += el*.y + el*.h - bottom;
+                        m*.y += el*.y + el*.h - bottom;
                         moved = true;
                     }
                 }
@@ -2948,11 +2949,11 @@ reveal_focus := proc(this: *mut Ui) {
                     left := a*.x + b.padding.left;
                     right := a*.x + a*.w - b.padding.right;
                     if el*.x < left {
-                        m*.scroll_x -= left - el*.x;
+                        m*.x -= left - el*.x;
                         moved = true;
                     }
                     else if el*.x + el*.w > right {
-                        m*.scroll_x += el*.x + el*.w - right;
+                        m*.x += el*.x + el*.w - right;
                         moved = true;
                     }
                 }
@@ -3526,13 +3527,6 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     }
     if (interact != .none or e*.context or e*.drop_kind != 0) and visible.w > 0.0 and visible.h > 0.0 {
         oom(this*.hits mut&.append(this*.a, Hit{ .id = e*.id, .rect = visible, .interact = interact, .context = e*.context, .on_float = this*.in_float, .popup = e*.popup, .cursor = e*.cursor, .drop = e*.drop_kind }));
-    }
-    if this*.memory&.get_ptr(e*.id)? => m: {
-        m*.rect = rect;
-        if b.scroll or b.scroll_x {
-            m*.content = e*.content_h;
-            m*.content_w = e*.content_w;
-        }
     }
     if visible.w <= 0.0 or visible.h <= 0.0 { return }
     s := this*.share mut&;

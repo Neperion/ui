@@ -40,6 +40,10 @@ TIP_ID := 0x746970;
 TIP_DELAY: f64 = 0.5;      // the pointer rests this long before a tip shows
 TIP_SLACK: f32 = 4.0;      // moving less than this is resting
 
+// Since when (Ui.now) the pointer rests on a tip's widget, and where: 0 not
+// on it, below 0 the widget was clicked.
+Resting := struct { since: f64 = 0.0, point: [2]f32 = [0.0, 0.0] };
+
 // A tip shown by the pointer when it rests on the widget described just
 // before (or, at the start of a box, on the box): `u.button("Save");
 // u.tooltip("Writes the file (Ctrl+S)");`. It shows after half a second,
@@ -50,48 +54,39 @@ Ui.tooltip := proc(this: *mut Self, f: Format) {
     target := this.element(parent)*.last;
     if target == core.NONE { target = parent }
     id := this.element(target)*.id;
-    m := this.recall(id);
-    this.remember(id, m);           // (so that its box is noted)
+    box := this.last_rect(id);
     if this*.describing and this.about_of(target) != null {
         (ds:, dl:) = this.keep_format(f);
         this.description_range(target, ds, dl);
     }
     tid := core.hash_u64(id, TIP_ID);
-    tm := this.recall(tid);
+    rest := this.state(tid, Resting{ });
     input := this*.input&;
     mouse := input*.mouse;
     in_popup := this.element(target)*.popup != 0;
-    inside := m.rect.contains(mouse[0], mouse[1]) and (this*.popups.elems.len == 0 or in_popup) and under_pointer(this, target);
+    inside := box.contains(mouse[0], mouse[1]) and (this*.popups.elems.len == 0 or in_popup) and under_pointer(this, target);
     if !inside {
-        if tm.since != 0.0 {
-            tm.since = 0.0;
-            this.remember(tid, tm);
-        }
+        rest*.since = 0.0;
         return;
     }
-    if tm.since < 0.0 or input*.pressed[0] or input*.down[0] or input*.pressed[2] or input*.wheel[1] != 0.0 {
-        tm.since = -1.0;            // clicked: no tip until the pointer leaves
-        this.remember(tid, tm);
+    if rest*.since < 0.0 or input*.pressed[0] or input*.down[0] or input*.pressed[2] or input*.wheel[1] != 0.0 {
+        rest*.since = -1.0;         // clicked: no tip until the pointer leaves
         return;
     }
     now := this*.now;
-    dx := mouse[0] - tm.point[0];
-    dy := mouse[1] - tm.point[1];
+    dx := mouse[0] - rest*.point[0];
+    dy := mouse[1] - rest*.point[1];
     resting := dx * dx + dy * dy < TIP_SLACK * TIP_SLACK;
-    if tm.since == 0.0 or !resting and now - tm.since < TIP_DELAY {
-        tm.since = now;
-        tm.point = mouse;
-    }
-    this.remember(tid, tm);
-    if now - tm.since < TIP_DELAY {
-        this.wake(tm.since + TIP_DELAY);
+    if rest*.since == 0.0 or !resting and now - rest*.since < TIP_DELAY { rest* = .{ .since = now, .point = mouse } }
+    if now - rest*.since < TIP_DELAY {
+        this.wake(rest*.since + TIP_DELAY);
         return;
     }
     th := this*.theme;
     was := this*.disabled;
     this*.disabled = 0;
     tip := this.open(core.hash_u64(tid, 1), .{
-        .float = .{ .window = true, .x = tm.point[0] + 10.0, .y = tm.point[1] + 20.0, .through = true },
+        .float = .{ .window = true, .x = rest*.point[0] + 10.0, .y = rest*.point[1] + 20.0, .through = true },
         .padding = Insets.xy(8.0, 5.0),
         .fill = th.panel,
         .radius = th.radius,
@@ -184,17 +179,19 @@ Ui.confirm := proc(this: *mut Self, name: *str, open: *mut bool, title: Format, 
     return null;
 };
 
+// A dialog in the frame before: whether it was open, and what had the
+// keyboard before it opened.
+Asking := struct { open: bool = false, before: u64 = 0 };
+
 dialog_begin := proc(this: *mut Ui, name: *str, open: *mut bool, title: Format) -> ?Dialog {
     id := this.id_of(name);
-    m := this.recall(id);
+    m := this.state(id, Asking{ });
     if !open* {
-        if m.open { dialog_close(this, id, open) }      // the program closed it
+        if m*.open { dialog_close(this, id, open) }     // the program closed it
         return null;
     }
-    first := !m.open;
-    if first { m.before = this*.focus }
-    m.open = true;
-    this.remember(id, m);
+    first := !m*.open;
+    if first { m* = .{ .open = true, .before = this*.focus } }
     th := this*.theme;
     d := Dialog{ .id = id, .first = first, .start = this*.focusables.elems.len, .was = this*.disabled, .closed = false };
     this*.disabled = 0;
@@ -260,11 +257,10 @@ dialog_end := proc(this: *mut Ui, d: Dialog, open: *mut bool) -> bool {
 
 dialog_close := proc(this: *mut Ui, id: u64, open: *mut bool) {
     open* = false;
-    m := this.recall(id);
-    this*.focus = m.before;            // the keyboard goes back
+    m := this.state(id, Asking{ });
+    this*.focus = m*.before;            // the keyboard goes back
     this*.focus_seen = true;
-    m.open = false;
-    this.remember(id, m);
+    m*.open = false;
     this*.changed = true;
 };
 
@@ -272,6 +268,10 @@ dialog_close := proc(this: *mut Ui, id: u64, open: *mut bool) {
 
 DROPDOWN_ROWS := 10;        // shown at once; more scroll
 JUMP_SECONDS: f64 = 1.0;   // typing a name: a pause longer than this starts again
+
+// A dropdown: the item its list has lit, and whether the list was shown in
+// the frame before.
+Picking := struct { cursor: usize = 0, listed: bool = false };
 
 // One of `items`, shown on a button that opens their list below it; true
 // when `current*` changes. With the keyboard: Up and Down pick the one
@@ -281,7 +281,8 @@ JUMP_SECONDS: f64 = 1.0;   // typing a name: a pause longer than this starts aga
 Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut usize) -> bool {
     th := this*.theme;
     id := this.id_of(name);
-    m := this.recall(id);
+    m := this.state(id, Picking{ });
+    box := this.last_rect(id);
     depth := this*.popup_depth;
     open := this.popup_is_open(depth, id);
     old := current*;
@@ -303,7 +304,7 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
     if p.hover and input*.pressed[0] and !open {
         this.open_popup(depth, id);
         open = true;
-        m.cursor = current*;
+        m*.cursor = current*;
     }
     if this.asked_for(id, .click) {
         // a reader opens and closes it
@@ -313,7 +314,7 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
         } else {
             this.open_popup(depth, id);
             open = true;
-            m.cursor = current*;
+            m*.cursor = current*;
         }
     }
     moved := false;             // the list's choice moved by keys
@@ -324,7 +325,7 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
             if input*.mods.alt and this.take_key(.down) or this.pressed_key(true) {
                 this.open_popup(depth, id);
                 open = true;
-                m.cursor = current*;
+                m*.cursor = current*;
             } else if !input*.from_pad and this.take_key(.down) {
                 if current* + 1 < n { current* += 1 }
             } else if !input*.from_pad and this.take_key(.up) {
@@ -332,36 +333,35 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
             }
             if jump_to(this, id, items, current*)? => j: { current* = j }
         } else {
-            if m.cursor >= n { m.cursor = n - 1 }
-            if input.key(.down) and m.cursor + 1 < n {
-                m.cursor += 1;
+            if m*.cursor >= n { m*.cursor = n - 1 }
+            if input.key(.down) and m*.cursor + 1 < n {
+                m*.cursor += 1;
                 moved = true;
             }
-            if input.key(.up) and m.cursor > 0 {
-                m.cursor -= 1;
+            if input.key(.up) and m*.cursor > 0 {
+                m*.cursor -= 1;
                 moved = true;
             }
             if input.key(.home) {
-                m.cursor = 0;
+                m*.cursor = 0;
                 moved = true;
             }
             if input.key(.end) {
-                m.cursor = n - 1;
+                m*.cursor = n - 1;
                 moved = true;
             }
-            if jump_to(this, id, items, m.cursor)? => j: {
-                m.cursor = j;
+            if jump_to(this, id, items, m*.cursor)? => j: {
+                m*.cursor = j;
                 moved = true;
             }
             if input.key(.enter) or input*.pad_a {
-                current* = m.cursor;
+                current* = m*.cursor;
                 this.close_popups(depth);
                 open = false;
             }
         }
     }
     if current* >= n and n > 0 { current* = n - 1 }
-    this.remember(id, m);
     // the button: the choice, and an arrow
     if focused {
         this.element(i)*.box.border_color = th.accent;
@@ -378,22 +378,20 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
     this.paint_icon(arrow, .chevron_down, [0.0, 0.0], 12.0, th.text_dim);
     // the list
     if open {
-        w := m.rect.w if m.rect.w > 120.0 else 120.0;
+        w := box.w if box.w > 120.0 else 120.0;
         was := tools.popup_open_box(this, id, .{ .fy = 1.0, .y = 2.0 }, w);
         rh := this.row_height();
         shown := n if n < DROPDOWN_ROWS else DROPDOWN_ROWS;
         sid := core.hash_u64(id, 0x6c697374);
-        sm := this.recall(sid);
-        this.scroll_input(sid, sm mut&, rh * 3.0);
-        if moved or sm.seen == 0 {
-            top := f32.from(m.cursor) * rh;
-            if top < sm.scroll { sm.scroll = top }
-            if top + rh > sm.scroll + f32.from(shown) * rh { sm.scroll = top + rh - f32.from(shown) * rh }
+        sm := this.scroll_input(sid, rh * 3.0);
+        if moved or !m*.listed {
+            top := f32.from(m*.cursor) * rh;
+            if top < sm*.y { sm*.y = top }
+            if top + rh > sm*.y + f32.from(shown) * rh { sm*.y = top + rh - f32.from(shown) * rh }
         }
         most := f32.from(n - shown) * rh;
-        if sm.scroll > most { sm.scroll = most }
-        if sm.scroll < 0.0 { sm.scroll = 0.0 }
-        this.remember(sid, sm);
+        if sm*.y > most { sm*.y = most }
+        if sm*.y < 0.0 { sm*.y = 0.0 }
         s := this.open(sid, .{ .width = .grow, .height = .{ .fixed = f32.from(shown) * rh }, .direction = .column, .scroll = true });
         this.element(s)*.interact = .scroll;
         this.describe(s, .{ .role = .list_box, .name = name });
@@ -403,8 +401,8 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
             this.element(r)*.box.gap = 6.0;
             this.element(r)*.box.padding = Insets.xy(6.0, 0.0);
             rp := this.press(r);
-            if rp.hover and input*.moved { m.cursor = j }
-            if m.cursor == j { this.element(r)*.box.fill = th.selection }
+            if rp.hover and input*.moved { m*.cursor = j }
+            if m*.cursor == j { this.element(r)*.box.fill = th.selection }
             mark := this.leaf(this.id_next(), .{ .width = .{ .fixed = 14.0 }, .height = .{ .fixed = 14.0 } });
             if j == current* { this.paint_icon(mark, .check, [0.0, 0.0], 14.0, th.text) }
             t := this.leaf(this.id_next(), .{ });
@@ -418,8 +416,8 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
         }
         this.close();
         tools.popup_close_box(this, was);
-        this.remember(id, m);
     }
+    m*.listed = open;
     this.close();
     if current* != old { this*.changed = true }
     return current* != old;
@@ -573,6 +571,10 @@ Number := struct {
     suffix: *str = ""&,         // shown after the number: " px", " %"
 };
 
+// A number being dragged: what it was and where the pointer was when the
+// button went down, and whether it moved since.
+Dragging := struct { value: f64 = 0.0, x: f32 = 0.0, moved: bool = false };
+
 // A number to drag sideways or to type: a click (or typing a digit when it
 // has the keyboard) turns it into a text field, and Enter or leaving it
 // takes what was typed (Escape doesn't). Up and Down step it. True the
@@ -587,12 +589,7 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
         this*.number_edit = id;
         this*.share.used = true;
         this*.number_text mut&.clear();
-        m := this.recall(id);
-        m.cursor = 0;
-        m.anchor = 0;
-        m.text_scroll = 0.0;
-        m.had_focus = true;
-        this.remember(id, m);
+        this.state(id, edit.Caret{ })* = .{ .had_focus = true };
     }
     if this*.number_edit == id {
         if this*.focus != id {
@@ -607,7 +604,7 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
             return value* != old;
         }
     }
-    m := this.recall(id);
+    m := this.state(id, Dragging{ });
     lh := this*.fonts.regular.line_height;
     pad := th.fields.padding;
     i := this.leaf(id, .{
@@ -626,26 +623,23 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     p := this.press(i);
     focused := this.focusable(i, p);
     if p.hover and input*.pressed[0] {
-        m.value = value*;
-        m.point = input*.mouse;
-        m.moved = false;
+        m* = .{ .value = value*, .x = input*.mouse[0] };
     } else if p.held {
-        dx := input*.mouse[0] - m.point[0];
-        if dx > 3.0 or dx < -3.0 { m.moved = true }
-        if m.moved {
+        dx := input*.mouse[0] - m*.x;
+        if dx > 3.0 or dx < -3.0 { m*.moved = true }
+        if m*.moved {
             per := n.step / 10.0 if input*.mods.shift else n.step;
-            value* = snap(m.value + f64.from(dx) * per, per);
+            value* = snap(m*.value + f64.from(dx) * per, per);
         }
     }
-    if p.clicked and !m.moved {
+    if p.clicked and !m*.moved {
         // a click: type it
         this*.number_edit = id;
         this*.number_text mut&.clear();
         (s:, l:) = write_number(this, value*, n.digits);
         oom(this*.number_text mut&.append(this*.a, (*str).from_unchecked(this*.text.elems[usize.from(s)..usize.from(s + l)])));
         this*.text mut&.truncate(usize.from(s));
-        m.had_focus = false;                // (all of it selected)
-        m.text_scroll = 0.0;
+        this.state(id, edit.Caret{ })* = .{ };   // (all of it selected)
         this*.changed = true;
     }
     if focused {
@@ -662,7 +656,6 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     if this.asked_number(id, value*, n.lo, n.hi, n.step)? => v: { value* = snap(v, n.step) }
     if value* < n.lo { value* = n.lo }
     if value* > n.hi { value* = n.hi }
-    this.remember(id, m);
     (s:, l:) = write_number(this, value*, n.digits);
     (_, sl:) = this.keep_text(n.suffix);
     this.set_text(i, s, l + sl, .regular, th.text, false);
@@ -823,8 +816,7 @@ Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool
     t := this*.theme;
     (start:, len:) = this.keep_format(f);
     id := this.id_of_label(start, len, key);
-    m := this.recall(id);
-    if m.seen == 0 { m.open = start_open }
+    m := this.state(id, tools.Unfolded{ .open = start_open });
     i := this.open(id, .{
         .width = .grow,
         .direction = .row,
@@ -838,20 +830,19 @@ Ui.collapsing := proc(this: *mut Self, f: Format, body: proc(), start_open: bool
     focused := this.focusable(i, p);
     clicked := p.clicked or focused and this.pressed_key(true);
     if clicked {
-        m.open = !m.open;
+        m*.open = !m*.open;
         this*.changed = true;
     }
-    m.keep = m.open;            // its children's memory while they hide
-    this.remember(id, m);
-    this.describe(i, .{ .role = .button, .expanded = m.open, .actions = .{ .click = true, .expand = !m.open, .collapse = m.open } });
+    if m*.open != start_open { _ = this.state(id, m*, .{ .keep = true }) }     // (while a closed one hides it, too)
+    this.describe(i, .{ .role = .button, .expanded = m*.open, .actions = .{ .click = true, .expand = !m*.open, .collapse = m*.open } });
     e := this.element(i);
     if p.hover { e*.box.fill = t.hover }
     e*.box.border_color = t.accent if focused else types.CLEAR;
     arrow := this.leaf(this.id_next(), .{ .width = .{ .fixed = 12.0 }, .height = .{ .fixed = 12.0 } });
-    this.paint_icon(arrow, .chevron_down if m.open else .chevron_right, [0.0, 0.0], 12.0, t.text_dim);
+    this.paint_icon(arrow, .chevron_down if m*.open else .chevron_right, [0.0, 0.0], 12.0, t.text_dim);
     label := this.leaf(this.id_next(), .{ });
     this.set_text(label, start, len, .bold, t.text, false);
     this.close();
-    this.unfold(id, m.open, .{ .width = .grow, .direction = .column, .gap = t.spacing, .padding = .{ .left = 28.0, .top = 4.0, .bottom = 4.0 } }, body);
+    this.unfold(id, m*.open, .{ .width = .grow, .direction = .column, .gap = t.spacing, .padding = .{ .left = 28.0, .top = 4.0, .bottom = 4.0 } }, body);
     return clicked;
 };

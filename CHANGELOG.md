@@ -29,9 +29,16 @@ which may break code. What does is marked **breaking** here.
 - **Over a game or a drawing**, each event has one owner (`Ui.overlay`,
   `Ui.unhandled`), and a key let go goes where it went down. A widget of
   your own takes a key with `Ui.take_key`.
+- **A widget of your own keeps what it needs in a type of its own**
+  (`Ui.state`), and asks for its last box with `Ui.last_rect`.
+  `Ui.scrolled` says how far a box is scrolled and moves it. `Ui.recall`
+  and `Ui.remember` are gone (breaking for widgets that used them), and
+  `Ui.scroll_input` returns the scroll state.
 - Many widgets that draw something extra (sliders, icons, a selection) no
   longer slow each other down: a thousand sliders took 1.3 ms a frame to
-  lay out and take 0.3.
+  lay out and take 0.2.
+- A section that is open to begin with (`Ui.collapsing`) and was closed stays
+  closed while a closed section around it hides it.
 - A dock layout read from a file that isn't one is refused
   (`Dock.read`): some crashed when they were shown.
 - Any number in a theme file draws something. Rows of height 0, padding

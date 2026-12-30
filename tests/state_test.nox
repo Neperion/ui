@@ -1,0 +1,309 @@
+// What widgets keep from one frame to the next (`Ui.state`): each its own
+// type, the same one every frame, dropped when no frame asks for it; and
+// two widgets made with it (examples/knob_demo.nox).
+//
+//     nox test -O safe tests/state_test.nox
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media");
+state := import("../ui/state.nox");
+knobs := import("../examples/knob_demo.nox");
+testing := std.testing;
+expect := testing.expect;
+expect_equal := testing.expect_equal;
+
+Grip := struct { value: f32 = 0.5, y: f32 = 0.0 };
+Other := struct { value: f32 = 1.5, y: f32 = 0.0 };     // (of the same size and shape)
+
+// One frame of `u`, with nothing happening.
+frame := proc(u: *mut ui.Ui, describe: proc(*mut ui.Ui)) {
+    none: [0]media.Event = [];
+    u.begin([400, 300], none&);
+    describe(u);
+    _ = u.end();
+};
+
+test_same_one_each_frame := proc() -> Result(Error) {
+    u := ui.Ui.new(testing.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    first: usize = 0;
+    for i: usize in 0..5 {
+        got: f32 = 0.0;
+        at: usize = 0;
+        frame(u mut&, proc(p: *mut ui.Ui) {
+            g := p.state(7, Grip{ .value = f32.from(i) });
+            got = g*.value;
+            at = usize.from(g);
+            g*.value += 10.0;
+        });
+        if i == 0 { first = at }
+        try expect_equal(f32.from(i) * 10.0, got);      // it started as 0, not as i
+        try expect_equal(first, at);
+    }
+    return .ok;
+};
+
+// Types are told apart, not their shapes; plain values are kept too.
+test_types_apart := proc() -> Result(Error) {
+    u := ui.Ui.new(testing.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    for i: u32 in 0..4 {
+        seen: (f32, f32, bool, u32) = (0.0, 0.0, false, 0);
+        frame(u mut&, proc(p: *mut ui.Ui) {
+            g := p.state(7, Grip{ });
+            o := p.state(7, Other{ });
+            b := p.state(7, true);
+            n := p.state(7, u32.from(0));
+            seen = (g*.value, o*.value, b*, n*);
+            g*.value += 1.0;
+            o*.value += 2.0;
+            b* = !b*;
+            n* += 1;
+        });
+        (g:, o:, b:, n:) = seen;
+        try expect_equal(0.5 + f32.from(i), g);
+        try expect_equal(1.5 + 2.0 * f32.from(i), o);
+        try expect_equal(i % 2 == 0, b);
+        try expect_equal(i, n);
+    }
+    return .ok;
+};
+
+// A pointer stays good while ten thousand others come.
+test_pointer_stays := proc() -> Result(Error) {
+    u := ui.Ui.new(testing.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    ok := true;
+    frame(u mut&, proc(p: *mut ui.Ui) {
+        g := p.state(1, Grip{ });
+        for i: u64 in 2..10_000 { _ = p.state(i, Grip{ .value = 9.0 }) }
+        g*.value = 3.0;
+        ok = p.state(1, Grip{ })*.value == 3.0 and p.state(9_999, Grip{ })*.value == 9.0;
+    });
+    try expect(ok);
+    try expect_equal(9_999, u.states.places.count);
+    for _ in 0..3 { frame(u mut&, proc(_p: *mut ui.Ui) { }) }
+    try expect_equal(0, u.states.places.count);
+    return .ok;
+};
+
+static dropped: u32 = 0;
+
+count := proc(s: *mut String, a: Allocator) {
+    dropped += 1;
+    s.drop(a);
+};
+
+// A widget that keeps some text.
+ask := proc(u: *mut ui.Ui, id: u64, keep: bool) {
+    s := u.state(id, String{ }, .{ .keep = keep, .drop = count& });
+    if s.len() == 0 and s.append(testing.allocator, "typed"&) == .err { panic("no memory") }
+};
+
+test_dropped_once := proc() -> Result(Error) {
+    dropped = 0;
+    {
+        u := ui.Ui.new(testing.allocator, ui.Theme.dark());
+        defer u mut&.drop();
+        frame(u mut&, proc(p: *mut ui.Ui) {
+            ask(p, 1, false);
+            ask(p, 2, true);
+        });
+        // a frame without it: it is still there for the next
+        frame(u mut&, proc(_p: *mut ui.Ui) { });
+        try expect_equal(0, dropped);
+        kept := false;
+        frame(u mut&, proc(p: *mut ui.Ui) { kept = p.state(1, String{ }, .{ .drop = count& })*.text.eq("typed"&) });
+        try expect(kept);
+        // two without it, and it goes; the other was to be kept
+        for _ in 0..5 { frame(u mut&, proc(_p: *mut ui.Ui) { }) }
+        try expect_equal(1, dropped);
+        try expect_equal(1, u.states.places.count);
+        // until a frame asks without `keep`
+        frame(u mut&, proc(p: *mut ui.Ui) { ask(p, 2, false) });
+        for _ in 0..2 { frame(u mut&, proc(_p: *mut ui.Ui) { }) }
+        try expect_equal(2, dropped);
+        frame(u mut&, proc(p: *mut ui.Ui) { ask(p, 3, true) });
+    }
+    try expect_equal(3, dropped);       // the Ui went, and what it kept with it
+    return .ok;
+};
+
+// Without memory it says so, and what was there stays as it was.
+test_no_memory := proc() -> Result(Error) {
+    for limit: usize in 0..12 {
+        failing := std.heap.FailingAllocator.new(testing.allocator, limit);
+        a := failing mut&.allocator();
+        s: state.States = .{ };
+        defer s mut&.drop(a);
+        made: usize = 0;
+        for i: u64 in 1..20 {
+            switch s mut&.get(a, i, 1, i, .{ }) {
+                .ok => p: do {
+                    try expect_equal(i, p*);
+                    made += 1;
+                }
+                .err do { }
+            }
+        }
+        try expect(made < 19);
+        try expect_equal(made, s.places.count);
+        for i: u64 in 1..made + 1 { try expect_equal(i, s&.find(i, u64)?*) }
+    }
+    return .ok;
+};
+
+// Random states asked for, or not, frame after frame, against a list of
+// what should be there.
+Kept := struct { value: u32 = 0, seen: u64 = 0, keep: bool = false, there: bool = false };
+
+One := struct { value: u32 };
+Two := struct { value: u32 };
+
+test_random := proc() -> Result(Error) {
+    a := testing.allocator;
+    rng := std.random.Xoshiro256.new(5);
+    r := rng mut&.random();
+    s: state.States = .{ };
+    defer s mut&.drop(a);
+    want: [3][40]Kept = [[Kept{ }].repeat(40)].repeat(3);
+    for f: u64 in 1..3000 {
+        share := r.below(u32, 5);
+        for i: usize in 0..40 {
+            for kind: usize in 0..3 {
+                if r.below(u32, 4) >= share { continue }
+                w := want mut&[kind][i];
+                keep := r.below(u32, 10) == 0;
+                start := r.integer(u32);
+                at: *mut u32 = undefined;
+                switch kind {
+                    0 do { at = try s mut&.get(a, u64.from(i), f, start, .{ .keep = keep }) }
+                    1 do { at = (try s mut&.get(a, u64.from(i), f, One{ .value = start }, .{ .keep = keep }))*.value mut& }
+                    else { at = (try s mut&.get(a, u64.from(i), f, Two{ .value = start }, .{ .keep = keep }))*.value mut& }
+                }
+                try expect_equal(w*.value if w*.there else start, at*);
+                at* = r.integer(u32);
+                w* = .{ .value = at*, .seen = f, .keep = keep, .there = true };
+            }
+        }
+        try s mut&.forget(a, f);
+        left: usize = 0;
+        for kind: usize in 0..3 {
+            for w: in want[kind] mut& {
+                if w*.there and w*.seen + 1 < f and !w*.keep { w*.there = false }
+                if w*.there { left += 1 }
+            }
+        }
+        try expect_equal(left, s.places.count);
+    }
+    return .ok;
+};
+
+// The box of the frame before, also of an element out of view; and a
+// scroll area moved by the program.
+test_rects_and_scrolling := proc() -> Result(Error) {
+    u := ui.Ui.new(testing.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    rects := [ui.Rect{ }].repeat(3);
+    at: f32 = 0.0;
+    for i: usize in 0..3 {
+        frame(u mut&, proc(p: *mut ui.Ui) {
+            id := p.peek_id("log"&);
+            p.scroll("log"&, .{ .width = .{ .fixed = 100.0 }, .height = .{ .fixed = 80.0 } }, proc() {
+                for line: u64 in 0..10 { _ = p.leaf(100 + line, .{ .width = .grow, .height = .{ .fixed = 20.0 } }) }
+                rects[i] = p.last_rect(109);
+            });
+            log := p.scrolled(id);
+            at = log*.y;
+            log*.y = f32.inf;       // at its end, however long it gets
+        });
+    }
+    try expect_equal(0.0, rects[0].w);
+    try expect_equal(60.0, rects[1].y);         // the last line, at the bottom of 80
+    try expect_equal(60.0, rects[2].y);
+    try expect_equal(20.0, rects[2].h);
+    try expect_equal(120.0, at);                // ten lines of 20 in 80
+    return .ok;
+};
+
+// A closed section that was open to begin with stays closed while the one
+// around it is closed.
+test_sections_remember := proc() -> Result(Error) {
+    u := ui.Ui.new(testing.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    u.motion = false;
+    App := struct { u: *mut ui.Ui };
+    app := App{ .u = u mut& };
+    d := ui.Driver.new(u mut&, [400, 300], usize.from(app&), proc(_ctx: usize, p: *mut ui.Ui) {
+        _ = p.collapsing("Outer", proc() {
+            _ = p.collapsing("Inner", proc() { p.label("within") }, true);
+        }, true);
+    }&);
+    r := d mut&;
+    try expect(r.has(.label, "within"&));
+    _ = r.click(.button, "Inner"&);
+    try expect(!r.has(.label, "within"&));
+    _ = r.click(.button, "Outer"&);
+    for _ in 0..5 { r.idle() }
+    try expect(!r.has(.button, "Inner"&));
+    _ = r.click(.button, "Outer"&);
+    try expect(r.has(.button, "Inner"&) and !r.has(.label, "within"&));
+    return .ok;
+};
+
+test_knobs := proc() -> Result(Error) {
+    a := testing.allocator;
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    u.motion = false;
+    app: knobs.Knobs = .{ };
+    defer app mut&.drop(a);
+    d := ui.Driver.new(u mut&, [420, 400], usize.from(app mut&), proc(ctx: usize, p: *mut ui.Ui) {
+        (*mut knobs.Knobs).from(ctx).describe(p);
+    }&);
+    r := d mut&;
+    // dragged: a fifth of its way up, from where it was
+    at := r.center(.slider, "Bass"&)? orelse return testing.fail();
+    r.drag_points(at, [at[0] + 5.0, at[1] - 30.0]);
+    try expect(near(app.values[1], 0.7));
+    try expect(near(app.values[0], 0.7));       // (the others stay)
+    r.drag_points(at, [at[0], at[1] + 400.0]);
+    try expect(near(app.values[1], 0.0));
+    // the keyboard, and a screen reader
+    _ = r.click(.slider, "Echo"&);
+    r.press_key(.up);
+    r.press_key(.up);
+    r.press_key(.down);
+    try expect(near(app.values[3], 0.15));
+    try expect(r.has_focus(.slider, "Echo"&));
+    _ = r.ask(.slider, "Treble"&, .set_value, 0.8);
+    try expect(near(app.values[2], 0.8));
+    // the line holds what is typed, also while its section is closed
+    _ = r.type_into(.text_input, "tag"&, "night"&);
+    try expect_equal(0, app.tags&.len());
+    _ = r.click(.button, "Tags"&);
+    for _ in 0..5 { r.idle() }
+    _ = r.click(.button, "Tags"&);
+    try expect(r.value_is(.text_input, "tag"&, "night"&));
+    _ = r.click(.button, "Add the tag"&);
+    try expect_equal(1, app.tags&.len());
+    try expect_equal_text("night"&, app.tags.elems[0]*.text);
+    try expect(r.value_is(.text_input, "tag"&, ""&));
+    _ = r.type_into(.text_input, "tag"&, "slow"&);
+    r.press_key(.enter);
+    try expect_equal(2, app.tags&.len());
+    _ = r.click(.button, "night"&);
+    try expect_equal(1, app.tags&.len());
+    try expect_equal_text("slow"&, app.tags.elems[0]*.text);
+    _ = r.type_into(.text_input, "tag"&, "left behind"&);       // (the Ui frees it)
+    return .ok;
+};
+
+near := proc(a: f32, b: f32) -> bool {
+    return a - b < 0.001 and b - a < 0.001;
+};
+
+expect_equal_text := proc(want: *str, got: *str) -> Result(Error) {
+    return testing.expect_equal_strings(want, got);
+};

@@ -158,8 +158,8 @@ Run.rect := proc(this: *mut Self, i: u32) -> ui.Rect {
 };
 
 Run.scrolled := proc(this: *mut Self) -> [2]f32 {
-    m := this*.u mut&.recall(this*.st.pane);
-    return [m.scroll_x, m.scroll];
+    m := this*.u mut&.scrolled(this*.st.pane);
+    return [m*.x, m*.y];
 };
 
 Run.check := proc(this: *mut Self, ok: bool, what: *str) {

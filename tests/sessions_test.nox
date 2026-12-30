@@ -14,6 +14,7 @@ settings := import("../examples/demo.nox");
 desk := import("../examples/desk_demo.nox");
 drawing := import("../examples/drawing_demo.nox");
 gallery := import("../examples/gallery_demo.nox");
+knobs := import("../examples/knob_demo.nox");
 look := import("../examples/look_demo.nox");
 rich := import("../examples/rich_demo.nox");
 text := import("../examples/text_demo.nox");
@@ -259,6 +260,19 @@ test_gallery := proc() -> Result(Error) {
         app: gallery.Gallery = .{ };
         defer app mut&.drop(counting);
         try session("gallery"&, seed, proc(u: *mut ui.Ui) {
+            app mut&.describe(u);
+        });
+    }
+    return .ok;
+};
+
+test_knobs := proc() -> Result(Error) {
+    for seed: u64 in 1..4 {
+        start();
+        defer finish();
+        app: knobs.Knobs = .{ };
+        defer app mut&.drop(counting);
+        try session("knobs"&, seed, proc(u: *mut ui.Ui) {
             app mut&.describe(u);
         });
     }

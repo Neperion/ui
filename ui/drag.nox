@@ -74,8 +74,7 @@ Ui.drag_source := proc(this: *mut Self, i: u32, kind: *str, value: u64, label: F
     if e*.interact == .none { e*.interact = .click }
     id := e*.id;
     k := kind_of(kind);
-    m := this.recall(id);           // (its box in the frame before)
-    this.remember(id, m);
+    box := this.last_rect(id);
     input := this*.input&;
     mouse := input*.mouse;
     if this*.hovered == id and input*.pressed[0] and !this*.drag.on {
@@ -85,8 +84,8 @@ Ui.drag_source := proc(this: *mut Self, i: u32, kind: *str, value: u64, label: F
         this*.drag.value = value;
         this*.drag.source = id;
         this*.drag.from = mouse;
-        this*.drag.grab = [mouse[0] - m.rect.x, mouse[1] - m.rect.y];
-        this*.drag.size = [m.rect.w, m.rect.h];
+        this*.drag.grab = [mouse[0] - box.x, mouse[1] - box.y];
+        this*.drag.size = [box.w, box.h];
     }
     d := this*.drag mut&;
     if d*.source == id and d*.kind == k and !d*.on and this*.active == id and input*.down[0] {
@@ -125,8 +124,7 @@ drop_on := proc(this: *mut Ui, i: u32, kind: *str, how: u8) -> ?Drop {
     k := kind_of(kind);
     e*.drop_kind = k;
     id := e*.id;
-    m := this.recall(id);
-    this.remember(id, m);
+    box := this.last_rect(id);
     d := this*.drag&;
     if !d*.on or d*.kind != k { return null }
     t := this*.theme;
@@ -139,8 +137,8 @@ drop_on := proc(this: *mut Ui, i: u32, kind: *str, how: u8) -> ?Drop {
         return null;
     }
     mouse := this*.input.mouse;
-    at := [mouse[0] - m.rect.x, mouse[1] - m.rect.y];
-    after := at[0] > m.rect.w / 2.0 if how == 2 else at[1] > m.rect.h / 2.0;
+    at := [mouse[0] - box.x, mouse[1] - box.y];
+    after := at[0] > box.w / 2.0 if how == 2 else at[1] > box.h / 2.0;
     if how == 1 {
         this.deco(.{ .element = i, .fy = 1.0 if after else 0.0, .fw = 1.0, .py = -1.5, .ph = 3.0, .fill = t.accent, .radius = 1.5, .over = true });
     } else if how == 2 {
@@ -154,7 +152,7 @@ drop_on := proc(this: *mut Ui, i: u32, kind: *str, how: u8) -> ?Drop {
         .source = d*.source,
         .dropped = this*.dropped,
         .at = at,
-        .size = [m.rect.w, m.rect.h],
+        .size = [box.w, box.h],
         .after = after,
         .system = d*.system,
     };

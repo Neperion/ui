@@ -79,7 +79,7 @@ Ui.inspector := proc(this: *mut Self, open: *mut bool) {
     ins = this*.inspect mut&;
     this.caption(f"frame {this*.frame - 1}: {ins*.seen.elems.len} elements, {ins*.cmds} draw commands");
     this.caption(f"described in {ms(ins*.describe_ms)} ms; layout and drawing {ms(ins*.layout_ms)} ms");
-    this.caption(f"{ins*.hits} pointer boxes, {this*.memory.count} ids remembered, {ins*.texts} bytes of text");
+    this.caption(f"{ins*.hits} pointer boxes, {this*.states.places.count} states kept, {ins*.texts} bytes of text");
     this.caption(f"pointer over {hex(this*.hovered)}, keyboard on {hex(this*.focus)}");
     // the elements, indented
     count := ins*.seen.elems.len;
