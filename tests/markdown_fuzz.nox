@@ -1,0 +1,32 @@
+// markdown of any bytes: ui shows it, whatever it is (never a panic).
+//
+//     nox test -O safe tests/markdown_fuzz.nox              the texts below
+//     nox test -O safe tests/markdown_fuzz.nox --fuzz=1m    looks for more
+//
+// A text that fails is kept in tests/testdata/fuzz/, and run from then on.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media/platform/types.nox");
+
+SEEDS := [
+    "# Title\nSome *italic*, **bold**, `code`, ~~gone~~ and a [link](https://example.com \"t\").  \nx\n\n- one\n  - two\n\n1. a\n\n> quoted\n\n[r]: https://ref.example\n<https://auto.example> &amp; [ref][r]\n"&[..],
+    "```\ncode\n```\n\n| N | S |\n|:--|--:|\n| a | 1 |\n\n- [x] done\n\nUnderlined\n---\n***\n"&[..],
+    "&x; [] ![] [[]] [&amp;] [][] []()"&[..],
+    "| a | b |\n|:|-|\n| x | y\\"&[..],
+];
+
+show := proc(bytes: *[]u8) -> Result(Error) {
+    text := (*str).parse(bytes).ok orelse return .ok;
+    u := ui.Ui.new(std.heap.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    none: [0]media.Event = [];
+    u mut&.begin([400, 900], none&[..]);
+    _ = u mut&.markdown(text);
+    _ = u mut&.end();
+    return .ok;
+};
+
+test_markdown := proc() -> Result(Error) {
+    return std.testing.fuzz(show, .{ .name = "markdown"&, .seeds = SEEDS&, .max_len = 2048 });
+};

@@ -795,6 +795,7 @@ nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toast
 nox run tests/reach_test.nox      # the arrows, a gamepad (made-up events), menus' keys and shortcuts
 nox run tests/look_test.nox       # grids, wrapping, aspect, scrolling both ways, motion with a made-up clock, theme files
 nox run tests/rich_test.nox       # rich text, markdown, links clicked, ui's words in a field's menu and a confirmation
+nox test -O safe tests/markdown_fuzz.nox --fuzz=1m    # markdown of any bytes: looks for text that stops ui
 nox run tests/access_test.nox     # what screen readers are told and what they ask, the system's text size, contrast and motion
 nox run tests/desk_test.nox       # drag and drop, docking, the layout as text, files dropped, file dialogs, links (and a picture)
 nox run tests/driver_test.nox     # the test driver on two examples

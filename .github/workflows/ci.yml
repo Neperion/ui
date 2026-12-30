@@ -63,6 +63,7 @@ jobs:
           nox run tests/reach_test.nox
           nox run tests/fonts_test.nox
           nox run tests/rich_test.nox
+          nox test -O safe tests/markdown_fuzz.nox --fuzz=20s
           nox run tests/access_test.nox
           nox run tests/desk_test.nox -- /tmp/ui-out
           nox run tests/driver_test.nox
