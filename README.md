@@ -67,7 +67,7 @@ need `libwayland-dev libxcb1-dev libasound2-dev`. In your program's folder:
 
 ```sh
 nox fetch --save ui https://github.com/Neperion/ui/archive/COMMIT.tar.gz
-nox fetch --save media https://github.com/Neperion/media/archive/d20fb1e09fe21961054145a6bb988cf0351c47c3.tar.gz
+nox fetch --save media https://github.com/Neperion/media/archive/8ad38a7c3fe2da092546efdb6598154465f4fa99.tar.gz
 ```
 
 COMMIT is the newest one of [ui's page](https://github.com/Neperion/ui/commits/main).
