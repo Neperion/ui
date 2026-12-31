@@ -31,10 +31,11 @@ oom := proc(r: Result(AllocError)) {
     if r == .err { panic("ui: out of memory") }
 };
 
-// The height of a row of a list, a table, a tree or a menu.
+// The height of a row of a list, a table, a tree or a menu: a pixel or
+// more, whatever the theme says.
 Ui.row_height := proc(this: *Self) -> f32 {
-    if this*.theme.row_height? => h: { return h }
-    return f32.from(math.ceil(f64.from(this*.fonts.regular.line_height + this*.theme.spacing)));
+    h := this*.theme.row_height? orelse f32.from(math.ceil(f64.from(this*.fonts.regular.line_height + this*.theme.spacing)));
+    return h if h > 1.0 else 1.0;
 };
 
 // ---------------------------------------------------------------- split
@@ -168,8 +169,8 @@ rows_begin := proc(this: *mut Ui, id: u64, b: Box, count: usize, selected: *mut 
     view_h := m.rect.h if m.rect.h > 0.0 else this*.size[1];
     if focused { this.keep_arrows(false, true) }
     if focused and count > 0 {
-        page := f32.from(math.floor(f64.from(view_h / row_h)));
-        step: usize = usize.from(page) - 1 if page > 1.0 else 1;
+        page := types.row_at(view_h, row_h, count);
+        step: usize = page - 1 if page > 1 else 1;
         at: ?usize = selected*;
         for typed: in this*.input.typed.elems {
             k := typed*.key orelse continue;
@@ -213,9 +214,8 @@ rows_begin := proc(this: *mut Ui, id: u64, b: Box, count: usize, selected: *mut 
     if m.scroll < 0.0 { m.scroll = 0.0 }
     this.remember(id, m);
     // the rows in view, between two spacers as tall as the rows not shown
-    first := usize.from(m.scroll / row_h);
-    if first > count { first = count }
-    last := usize.from((m.scroll + view_h) / row_h) + 1;
+    first := types.row_at(m.scroll, row_h, count);
+    last := types.row_at(m.scroll + view_h, row_h, count) + 1;
     if last > count { last = count }
     bb := b;
     bb.scroll = true;

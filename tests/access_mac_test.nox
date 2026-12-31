@@ -1,0 +1,206 @@
+// What VoiceOver gets from a window on macOS (ui/access_mac.nox): a real
+// window, asked as AppKit asks for a screen reader, by sending its content
+// view and the elements in it the messages of NSAccessibility.
+//
+//     nox test tests/access_mac_test.nox       (elsewhere there is nothing to test)
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+media := import("media");
+ui := import("../ui.nox");
+objc := std.objc;
+testing := std.testing;
+
+CGPoint := struct.ordered { x: f64 = 0.0, y: f64 = 0.0 };
+CGSize := struct.ordered { width: f64 = 0.0, height: f64 = 0.0 };
+CGRect := struct.ordered { origin: CGPoint = .{ }, size: CGSize = .{ } };
+_NSRange := struct.ordered { location: usize = 0, length: usize = 0 };
+
+App := struct {
+    win: media.Window,
+    u: ui.Ui,
+    saves: u32 = 0,
+    agree: bool = false,
+    volume: f32 = 0.5,
+    name: String = .{ },
+    going: bool = true,                     // its last button is there
+};
+
+App.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.column(.{ .width = .grow, .padding = ui.Insets.all(10.0), .gap = 6.0 }, proc() {
+        u.heading("Settings");
+        u.label("Plain words, d\u{e9}j\u{e0} vu");
+        if u.button("Save") { this*.saves += 1 }
+        u.tooltip("Writes the file");
+        _ = u.checkbox("I agree", this*.agree mut&);
+        _ = u.slider("Volume"&, this*.volume mut&, 0.0, 1.0);
+        _ = u.text_field("Name"&, this*.name mut&);
+        if this*.going { _ = u.button("Going") }
+    });
+};
+
+// What clients asked is done in the next frame, which the one after shows.
+App.frames := proc(this: *mut Self) {
+    for _ in 0..2 {
+        events: [64]media.Event = undefined;
+        got := this*.win mut&.poll(events mut&[..]);
+        this*.u mut&.begin(this*.win&.size(), got);
+        this.describe(this*.u mut&);
+        _ = this*.u mut&.end();
+    }
+};
+
+App.drop := proc(this: *mut Self) {
+    this*.u mut&.drop();
+    this*.win mut&.close();
+    this*.name mut&.drop(testing.allocator);
+};
+
+// The view that media put in the program's window.
+content_view := proc(title: *str) -> Result(Error, objc.Object) {
+    app := objc.send(objc.Object, objc.class("NSApplication"), "sharedApplication", ());
+    windows := objc.send(objc.Object, app, "windows", ());
+    for i: in 0..objc.send(usize, windows, "count", ()) {
+        window := objc.send(objc.Object, windows, "objectAtIndex:", (i,));
+        name := objc.send(objc.Object, window, "title", ());
+        if objc.send(bool, name, "isEqualToString:", (objc.string(title),)) {
+            return objc.send(objc.Object, window, "contentView", ());
+        }
+    }
+    println(f"no window '{title*}' among the program's");
+    return testing.fail();
+};
+
+// The element with this role and name in `of`, at any depth.
+find := proc(of: objc.Object, role: *str, name: *str) -> ?objc.Object {
+    kids := objc.send(?objc.Object, of, "accessibilityChildren", ())? orelse return null;
+    for i: in 0..objc.send(usize, kids, "count", ()) {
+        kid := objc.send(objc.Object, kids, "objectAtIndex:", (i,));
+        if says(kid, "accessibilityRole", role) and (says(kid, "accessibilityLabel", name) or says(kid, "accessibilityValue", name)) { return kid }
+        if find(kid, role, name)? => deeper: { return deeper }
+    }
+    return null;
+};
+
+// Whether the text that `message` gives is `text`.
+says := proc(of: objc.Object, message: compl str, text: *str) -> bool {
+    got := objc.send(?objc.Object, of, message, ())? orelse return false;
+    if !objc.send(bool, got, "isKindOfClass:", (objc.class("NSString"),)) { return false }
+    return objc.send(bool, got, "isEqualToString:", (objc.string(text),));
+};
+
+// The number that `message` gives.
+number := proc(of: objc.Object, message: compl str) -> f64 {
+    got := objc.send(?objc.Object, of, message, ())? orelse return -1.0;
+    return objc.send(f64, got, "doubleValue", ());
+};
+
+allowed := proc(of: objc.Object, message: compl str) -> bool {
+    return objc.send(bool, of, "isAccessibilitySelectorAllowed:", (objc.selector(message),));
+};
+
+TITLE := "access_mac_test";
+
+test_voice_over := proc() -> Result(Error) {
+    if builtin.target.os == .macos {
+        return as_a_client();
+    } else {
+        return testing.skip("macOS's screen reader"&);
+    }
+};
+
+as_a_client := proc() -> Result(Error) {
+    if objc.load("AppKit") == .err { return testing.fail() }
+    pool := objc.pool();
+    defer pool.drop();
+    opened := media.Window.open(.{ .title = TITLE&, .size = [400, 300], .scaled = true });
+    app := App{ .win = opened.ok orelse return testing.skip("no screen"&), .u = ui.Ui.new(testing.allocator, ui.Theme.dark()) };
+    defer app mut&.drop();
+    app.u mut&.use_window(app.win mut&);
+    app.u.scale = app.win&.scale();
+    view := try content_view(TITLE&);
+
+    // Nothing is told before somebody asks.
+    app mut&.frames();
+    try testing.expect(app.u.reader != null);
+    _ = objc.send(objc.Object, view, "accessibilityChildren", ());
+    app mut&.frames();
+
+    // Names, roles and values
+    _ = try there(find(view, "AXHeading"&, "Settings"&));
+    _ = try there(find(view, "AXStaticText"&, "Plain words, d\u{e9}j\u{e0} vu"&));
+    save := try there(find(view, "AXButton"&, "Save"&));
+    agree := try there(find(view, "AXCheckBox"&, "I agree"&));
+    volume := try there(find(view, "AXSlider"&, "Volume"&));
+    name := try there(find(view, "AXTextField"&, "Name"&));
+    going := try there(find(view, "AXButton"&, "Going"&));
+    try testing.expect(says(save, "accessibilityHelp", "Writes the file"&));
+    try testing.expect(objc.send(bool, save, "isAccessibilityElement", ()));
+    try testing.expect(objc.send(bool, save, "isAccessibilityEnabled", ()));
+    try testing.expect(!objc.send(bool, save, "isAccessibilityFocused", ()));
+    try testing.expect(number(agree, "accessibilityValue") == 0.0);
+    try testing.expect(number(volume, "accessibilityValue") == 0.5);
+    try testing.expect(number(volume, "accessibilityMinValue") == 0.0);
+    try testing.expect(number(volume, "accessibilityMaxValue") == 1.0);
+    id := objc.send(objc.Object, save, "accessibilityIdentifier", ());
+    try testing.expect_equal(objc.send(usize, id, "length", ()), 16);
+    spoken := objc.send(objc.Object, save, "accessibilityRoleDescription", ());
+    try testing.expect(objc.send(usize, spoken, "length", ()) > 0);
+
+    // What can be done with each
+    try testing.expect(allowed(save, "accessibilityPerformPress"));
+    try testing.expect(!allowed(save, "accessibilityPerformIncrement"));
+    try testing.expect(!allowed(save, "setAccessibilityValue:"));
+    try testing.expect(allowed(volume, "accessibilityPerformIncrement"));
+    try testing.expect(allowed(name, "setAccessibilityValue:"));
+
+    // A press, a value and the focus reach the program in the next frame.
+    try testing.expect(objc.send(bool, save, "accessibilityPerformPress", ()));
+    try testing.expect(objc.send(bool, agree, "accessibilityPerformPress", ()));
+    quarter := objc.send(objc.Object, objc.class("NSNumber"), "numberWithDouble:", (0.25,));
+    objc.send((), volume, "setAccessibilityValue:", (quarter,));
+    objc.send((), name, "setAccessibilityValue:", (objc.string("Zo\u{eb}"&),));
+    objc.send((), name, "setAccessibilityFocused:", (true,));
+    try testing.expect(app.saves == 0);
+    app mut&.frames();
+    try testing.expect(app.saves == 1);
+    try testing.expect(app.agree);
+    try testing.expect(app.volume == 0.25);
+    try testing.expect_equal_strings(app.name.text, "Zo\u{eb}"&);
+    try testing.expect(number(agree, "accessibilityValue") == 1.0);
+    try testing.expect(number(volume, "accessibilityValue") == 0.25);
+    try testing.expect(says(name, "accessibilityValue", "Zo\u{eb}"&));
+    try testing.expect_equal(objc.send(isize, name, "accessibilityNumberOfCharacters", ()), 3);
+    selected := objc.send(_NSRange, name, "accessibilitySelectedTextRange", ());
+    try testing.expect(selected.location + selected.length <= 3);
+
+    // Where each is: on the window, one under the other, and found there
+    window := objc.send(objc.Object, save, "accessibilityWindow", ());
+    outer := objc.send(CGRect, window, "frame", ());
+    for one: in [save, agree, volume, name]& {
+        at := objc.send(CGRect, one*, "accessibilityFrame", ());
+        try testing.expect(at.size.width > 0.0 and at.size.height > 0.0);
+        try testing.expect(at.origin.x >= outer.origin.x and at.origin.x + at.size.width <= outer.origin.x + outer.size.width);
+        try testing.expect(at.origin.y >= outer.origin.y and at.origin.y + at.size.height <= outer.origin.y + outer.size.height);
+        middle := CGPoint{ .x = at.origin.x + at.size.width / 2.0, .y = at.origin.y + at.size.height / 2.0 };
+        try testing.expect(objc.send(objc.Object, view, "accessibilityHitTest:", (middle,)) == one*);
+    }
+    above := objc.send(CGRect, save, "accessibilityFrame", ());
+    below := objc.send(CGRect, name, "accessibilityFrame", ());
+    try testing.expect(above.origin.y > below.origin.y);            // (macOS counts from the bottom)
+    try testing.expect(objc.send(objc.Object, view, "accessibilityFocusedUIElement", ()) == name);
+
+    // One that a client still holds when it is gone answers nothing.
+    _ = objc.retain(going);
+    defer objc.release(going);
+    app.going = false;
+    app mut&.frames();
+    try testing.expect(!objc.send(bool, going, "isAccessibilityElement", ()));
+    try testing.expect(objc.send(?objc.Object, going, "accessibilityLabel", ()) == null);
+    try testing.expect(!objc.send(bool, going, "accessibilityPerformPress", ()));
+    return testing.expect(find(view, "AXButton"&, "Going"&) == null);
+};
+
+there := proc(found: ?objc.Object) -> Result(Error, objc.Object) {
+    return found? orelse return testing.fail();
+};

@@ -1,11 +1,12 @@
 // The website of ui, made from this folder and the README:
 //
-//   nox run site/gen/site.nox -O safe -- --media DIR --nox DIR --www DIR --out DIR
+//   nox run site/gen/site.nox -O safe -- --media DIR --codec DIR --nox DIR --www DIR --out DIR
 //
 // (from the repository's root; site/README.md has the whole build). `--media`
-// is the media library at the commit build.nox names, `--nox` the compiler's
-// repository, `--www` the Nox website's, whose Markdown reader, colours,
-// playground worker and brand this site shares.
+// is the media library at the commit build.nox names, `--codec` the codec
+// library at the one media's names, `--nox` the compiler's repository,
+// `--www` the Nox website's, whose Markdown reader, colours, playground
+// worker and brand this site shares.
 //
 //   content/*.html, *.md   a page each, between the bar and the footer
 //   README.md, "Use"       the guide: a page for each `###` section
@@ -97,6 +98,7 @@ Site := struct {
     a: Allocator,
     s: Stream,
     media: *str = "../media"&,
+    codec: *str = "../codec"&,
     nox: *str = "../nox"&,
     www: *str = "../noxlang"&,
     out: *str = "_site"&,
@@ -116,6 +118,7 @@ main := proc() -> Result(Error) {
         name := args[i]*;
         value := try (*str).parse(args[i + 1]*);
         if name.eq("--media"&) { site.media = value }
+        else if name.eq("--codec"&) { site.codec = value }
         else if name.eq("--nox"&) { site.nox = value }
         else if name.eq("--www"&) { site.www = value }
         else if name.eq("--out"&) { site.out = value }
@@ -618,7 +621,7 @@ Site.write_styles := proc(this: *mut Self) -> Result(Error) {
 };
 
 // play/lib.txt: what the compiler in the page (play/worker.js) reads. The
-// standard library, ui with its fonts, media, and the demos' stage:
+// standard library, ui with its fonts, media, codec, and the demos' stage:
 // "PATH\nLENGTH\nBYTES\n" for each file.
 Site.write_library := proc(this: *mut Self) -> Result(Error) {
     a := this*.a;
@@ -644,6 +647,12 @@ Site.write_library := proc(this: *mut Self) -> Result(Error) {
         if !f*.contains("/"&) or f*.starts_with("platform/"&) or f*.starts_with("text/"&) or f*.starts_with("image/"&) or f*.starts_with("sound/"&) {
             if f*.eq("build.nox"&) { continue }
             try put(try f"media/{f*}".allocate(a), try fs.read_file(this*.s, a, try f"{this*.media}/{f*}".allocate(a)));
+        }
+    }
+    try put("media/build.nox"&, "deps := .{ .codec = .{ .path = \"../codec\" } };\n"&);
+    for f: in try this.files(this*.codec, NOX&) {
+        if f*.eq("image.nox"&) or f*.eq("sound.nox"&) or f*.starts_with("image/"&) or f*.starts_with("sound/"&) {
+            try put(try f"codec/{f*}".allocate(a), try fs.read_file(this*.s, a, try f"{this*.codec}/{f*}".allocate(a)));
         }
     }
     for name: in ["stage.nox"&, "look.nox"&, "paints.nox"&] {
