@@ -191,6 +191,38 @@ sample := proc(im: *Image, u: f32, v: f32) -> [4]f32 {
     return out;
 };
 
+whole := proc(v: f32) -> bool { return v == math.floor(v) and absf(v) < 1.0e6 };
+
+// Whether each pixel of the picture is one of the window's.
+exact := proc(ic: ImageCmd) -> bool {
+    return whole(ic.rect.x) and whole(ic.rect.y) and absf(ic.source.w - ic.rect.w) < 0.01 and absf(ic.source.h - ic.rect.h) < 0.01 and whole(ic.source.x) and whole(ic.source.y);
+};
+
+// A picture at its own size: nothing to work out between its pixels, and
+// what is opaque is copied.
+copy_image := proc(t: Target, area: Area, im: *Image, ic: ImageCmd) {
+    left := snap(ic.source.x - ic.rect.x);
+    top := snap(ic.source.y - ic.rect.y);
+    // (never beyond the picture, or the part of it that is shown)
+    (x0:, y0:) = (area.x0 if area.x0 + left > 0 else -left, area.y0 if area.y0 + top > 0 else -top);
+    (x1:, y1:) = (area.x1, area.y1);
+    if x1 + left > i32.from(im*.width) { x1 = i32.from(im*.width) - left }
+    if y1 + top > i32.from(im*.height) { y1 = i32.from(im*.height) - top }
+    if x1 <= x0 { return }
+    n := usize.from(x1 - x0);
+    for y: in y0..y1 {
+        from := im*.pixels[usize.from(y + top) * usize.from(im*.width) + usize.from(x0 + left)..][..n];
+        to := t.pixels[usize.from(y) * usize.from(t.width) + usize.from(x0)..][..n];
+        all: u32 = 0xffffffff;
+        for p: in from { all &= p* }
+        if all >> 24 == 255 {
+            for p: in from, q: in to { q* = (p* & 0xff) << 16 | p* & 0xff00 | p* >> 16 & 0xff }
+        } else {
+            for p: in from, q: in to { blend_pm(q, p*, 1.0) }
+        }
+    }
+};
+
 draw_image := proc(t: Target, clip: Area, images: *[]Image, ic: ImageCmd) {
     if ic.image == 0 or usize.from(ic.image) > images.len { return }
     im := images[usize.from(ic.image) - 1];
@@ -225,6 +257,10 @@ draw_image := proc(t: Target, clip: Area, images: *[]Image, ic: ImageCmd) {
         v_hi = v_lo;
     }
     width := usize.from(t.width);
+    if r <= 0.0 and ic.tint == types.WHITE and exact(ic) {
+        copy_image(t, area, im, ic);
+        return;
+    }
     for y: in area.y0..area.y1 {
         row := usize.from(y) * width;
         py := f32.from(y) + 0.5;

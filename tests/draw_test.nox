@@ -163,6 +163,39 @@ Run.pictures := proc(this: *mut Self) {
     this.is(230.0, 152.0, BG, 0, "only where its lines are"&);
 };
 
+// A picture at its own size is copied and not sampled. The pixels are the
+// same: `radius` (too small to round anything) asks for the other way.
+Run.at_its_size := proc(this: *mut Self) {
+    bytes: [9 * 7 * 4]u8 = undefined;
+    for b: in bytes mut&, i: usize in 0.. {
+        // (some opaque, some clear, most between)
+        alpha := 255 if i / 4 % 3 == 0 else i * 11 % 256;
+        b* = u8.from(alpha if i % 4 == 3 else i * 37 % 256);
+    }
+    id := this*.u mut&.add_image(9, 7, bytes&[..]);
+    // whole, and part of it, over each edge of the window
+    for where: in [[20.0, 30.0], [-4.0, -3.0], [395.0, 296.0], [-9.0, 10.0]]& {
+        for part: in [ui.Rect{ .w = 9.0, .h = 7.0 }, ui.Rect{ .x = 2.0, .y = 1.0, .w = 5.0, .h = 4.0 }]& {
+            seen: [2]*mut []u32 = [this*.pixels[W * H..][..W * H], this*.pixels[W * H * 2..][..W * H]];
+            for view: in seen&, k: usize in 0.. {
+                for p: in view*, i: usize in 0.. { p* = u32.truncate(i * 2654435) & 0xffffff }
+                rect := ui.Rect{ .x = f32.from(where*[0]), .y = f32.from(where*[1]), .w = part*.w, .h = part*.h };
+                cmds := [ui.Cmd{ .image = .{ .rect = rect, .image = id, .source = part*, .radius = 0.0 if k == 0 else 1.0e-3 } }];
+                ui.render(.{ .cmds = cmds&[..], .text = ""&, .images = this*.u.images.elems }, this*.u.fonts mut&, view*, W, H);
+            }
+            same := true;
+            for p: in seen[0], q: in seen[1] {
+                for shift: u5 in [0, 8, 16] {
+                    (a:, b:) = (i32.from(p* >> shift & 0xff), i32.from(q* >> shift & 0xff));
+                    same = same and a - b <= 1 and b - a <= 1;
+                }
+            }
+            this.check(same, "a picture at its own size is drawn as any other"&);
+        }
+    }
+    this*.u mut&.remove_image(id);
+};
+
 // Writes `pixels` (`w` x `h`) as a PNG file.
 save := proc(a: Allocator, s: std.Stream, pixels: *[]u32, w: u32, h: u32, path: *str) -> Result(Error) {
     pic := image.Image.new(a, w, h).ok orelse panic("no memory");
@@ -213,6 +246,7 @@ body := proc(a: Allocator, s: std.Stream, dir: *[]u8, r: *mut Run) -> Result(Err
     r.idle();
     r.check(r*.scene.canvas_size[0] == 200.0 and r*.scene.canvas_size[1] == 200.0, "a canvas knows its size"&);
     r.pictures();
+    r.at_its_size();
     scene := try f"{dir*#s}/ui-draw-scene.png".allocate(a);
     defer a.free(scene);
     try save(a, s, r*.pixels, W, H, scene);
