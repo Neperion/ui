@@ -845,15 +845,21 @@ makes it, and the inspector (F12).
 
 ## Speed
 
-A frame of 1920x1080 described, laid out and drawn on the processor, on one
-core of a 2.3 GHz Xeon (`nox test -O fast tests/speed_test.nox --bench`):
+A frame of 1920x1080 on one core of a 2.1 GHz Xeon, described and laid out,
+and drawn on the processor too (`nox test -O fast tests/speed_test.nox
+--bench`). Beside it the same frame described and laid out by
+[Dear ImGui](https://github.com/ocornut/imgui) 1.90, the usual library of
+this kind in C++ (`tools/against_imgui.cpp`):
 
-| Frame | Time |
-|---|---|
-| Every widget (the gallery) | 6.1 ms |
-| A thousand widgets, in a hundred rows | 3.1 ms |
-| A list of a million rows | 1.8 ms |
-| A hundred wrapped paragraphs, 20,000 characters | 5.2 ms |
+| Frame | Described and laid out | By Dear ImGui | Drawn too |
+|---|---|---|---|
+| Every widget (the gallery) | 0.05 ms | | 7.5 ms |
+| A thousand widgets, in a hundred rows | 0.18 ms | 0.10 ms | 3.9 ms |
+| A list of a million rows | 0.017 ms | 0.012 ms | 2.2 ms |
+| A hundred wrapped paragraphs, 20,000 characters | 0.021 ms | 0.18 ms | 6.4 ms |
+
+ImGui leaves the drawing to the graphics card, as `ui_gpu` does. Its
+built-in font has no kerning.
 
 A program that waits for events while `Ui.busy` is false, as the one above,
 takes no time while nothing happens. A text is measured once, and again only
