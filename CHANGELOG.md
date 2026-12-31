@@ -6,6 +6,13 @@ which may break code. What does is marked **breaking** here.
 
 ## Unreleased
 
+- **`ui.run` is a window and its loop in one call**: a program with a button
+  takes 14 lines instead of 40, needs only ui in its `build.nox`, sleeps
+  while nothing happens, and works in a page too. `u.window` is the window,
+  `u.closing` says that the person closes it and lets the program refuse,
+  `u.due()` how long until the Ui wants a frame.
+- [Everyday tasks](docs/everyday.md): seven programs to copy, from a form to
+  a table of a hundred thousand rows, built and run by the tests.
 - **Events keep their order**, however many come in a frame: two clicks
   between two frames are two clicks.
 - **Widgets with the same name each get their own id** (breaking for a
@@ -23,6 +30,8 @@ which may break code. What does is marked **breaking** here.
 - Undo in a text field's menu undoes that field, and what the menu itself
   changed. It gave back the last text typed in another field.
 - `Ui.table` takes any number of columns (it stopped at 32).
+- On Windows a Ui that is dropped gives back all its memory: what screen
+  readers read stayed, a few hundred bytes for each window.
 - `ThemeError` has `describe` and `line`.
 - The README starts with a whole program, which the tests build and run,
   and says how long frames take and what ui's limits are.

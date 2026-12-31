@@ -1,67 +1,88 @@
-// The program of the README's Getting started, built and run as a reader
-// would: in a folder of its own, with a build.nox that names ui and media.
-// It runs until its window is closed, so it is stopped after some seconds;
-// without a screen it is only built. Runs `nox`, or the compiler named as
+// The whole programs of README.md and docs/everyday.md, built and run as a
+// reader would: in a folder of their own, with a build.nox that names ui and
+// media. Those made of `test_...` procedures run as tests. The others run
+// until their window is closed, so they are stopped after some seconds;
+// without a screen they are only built. Runs `nox`, or the compiler named as
 // the first argument, in ui's folder.
 std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");
+fs := std.fs;
+process := std.process;
 
-SECONDS := 5;
+SECONDS := 3;
+FENCE := "```nox\nstd := "&;         // (a whole program starts so)
 
 main := proc() -> Result(std.Error) {
     a := std.heap.allocator;
     s := std.Stream.blocking();
     nox: *[]u8 = "nox"&;
-    args := std.process.args();
-    if args.len > 1 {
-        nox = args[1]*;
-    }
-    page := try (*str).parse(try std.fs.read_file(s, a, "README.md"&));
-    program := between(page, "```nox\nstd :="&, "```"&);
-    pins := try (*str).parse(try std.fs.read_file(s, a, "build.nox"&));
+    args := process.args();
+    if args.len > 1 { nox = args[1]* }
 
     // the README names the media that ui uses
+    pins := try (*str).parse(try fs.read_file(s, a, "build.nox"&));
     media := between(pins, "    .media = .{"&, "\n    }"&);
     url := between(media, ".url = \""&, "\""&);
-    if !page.contains(url) {
+    if !(try (*str).parse(try fs.read_file(s, a, "README.md"&))).contains(url) {
         std.panic("README.md names another commit of media than build.nox");
     }
 
     buffer: [std.os.path_max + 1]u8 = undefined;
     here := try std.os.current_dir(buffer mut&);
-    tmp := try std.fs.TempDir.create(s, a, "ui-readme-"&);
+    tmp := try fs.TempDir.create(s, a, "ui-readme-"&);
     defer tmp mut&.drop(s, a);
-    file := try tmp&.join(a, "counter.nox"&);
-    try std.fs.write_file(s, file, try f"std :={program}".allocate(a));
     path := try f"{here#s}".allocate(a);
-    for c: in path.bytes_unchecked() {
-        c* = '/' if c* == '\\' else c*;               // (Windows)
-    }
-    try std.fs.write_file(s, try tmp&.join(a, "build.nox"&), try f"deps := .\{\n    .ui = .\{ .path = \"{path}\" \},\n    .media = .\{{media}\n    \},\n\};\n".allocate(a));
+    for c: in path.bytes_unchecked() { c* = '/' if c* == '\\' else c* }      // (Windows)
+    try fs.write_file(s, try tmp&.join(a, "build.nox"&), try f"deps := .\{\n    .ui = .\{ .path = \"{path}\" \},\n    .media = .\{{media}\n    \},\n\};\n".allocate(a));
+    font := try fs.read_file(s, a, "fonts/Inter-Regular-ui.otf"&);
+    try fs.write_file(s, try tmp&.join(a, "Go-Regular.ttf"&), font);
 
-    out := try tmp&.join(a, "counter.exe"&);
-    built := try std.process.run(s, a, [nox, "build"&, file, "-o"&, out]&, .{ });
-    if built.term != .{ .exited = 0 } {
-        eprintln(f"README.md's program doesn't build:\n{built.stderr#s}");
-        std.process.exit(1);
+    screen := builtin.target.os != .linux or std.os.getenv("DISPLAY"&) != null or std.os.getenv("WAYLAND_DISPLAY"&) != null;
+    n := 0;
+    failed := 0;
+    for name: in ["README.md"&, "docs/everyday.md"&] {
+        page := try fs.read_file(s, a, name);
+        at: usize = 0;
+        while page[at..].index_of(FENCE)? => next: {
+            from := at + next + 7;               // (after the fence)
+            program := page[from..][0..page[from..].index_of("\n```"&)? orelse page.len - from];
+            at = from + program.len;
+            n += 1;
+            why := try run_one(s, a, nox, tmp&, program, screen);
+            println(f"{"ok"& if why == null else "FAILED"&}: {name}:{page[0..from].count("\n"&) + 1}");
+            if why? => said: {
+                println(f"{said#s}");
+                failed += 1;
+            }
+        }
     }
-    if builtin.target.os == .linux and std.os.getenv("DISPLAY"&) == null and std.os.getenv("WAYLAND_DISPLAY"&) == null {
-        println("README.md's program builds (no screen to run it on)");
-        return .ok;
-    }
-    r := try std.process.run(s, a, [out]&, .{ .timeout = SECONDS * std.time.ns_per_s });
-    if !r.timed_out or r.stderr.len > 0 {
-        eprintln(f"README.md's program ended by itself:\n{r.stdout#s}{r.stderr#s}");
-        std.process.exit(1);
-    }
-    println(f"README.md's program builds, and its window stays open");
+    println(f"{n} programs, {failed} failed");
+    if failed > 0 or n == 0 { process.exit(1) }
     return .ok;
+};
+
+// Null when it did as it should, else what went wrong.
+run_one := proc(s: std.Stream, a: Allocator, nox: *[]u8, tmp: *fs.TempDir, program: *[]u8, screen: bool) -> Result(std.Error, ?*[]u8) {
+    file := try tmp.join(a, "task.nox"&);
+    try fs.write_file(s, file, program);
+    if program.index_of("\nmain := "&) == null {
+        r := try process.run(s, a, [nox, "test"&, file]&, .{ .cwd = tmp*.path });
+        if r.term == .{ .exited = 0 } { return .{ .ok = null } }
+        return .{ .ok = try f"{r.stdout#s}{r.stderr#s}".allocate(a) };
+    }
+    out := try tmp.join(a, "task.exe"&);
+    built := try process.run(s, a, [nox, "build"&, file, "-o"&, out]&, .{ .cwd = tmp*.path });
+    if built.term != .{ .exited = 0 } { return .{ .ok = built.stderr } }
+    if !screen { return .{ .ok = null } }
+    r := try process.run(s, a, [out]&, .{ .cwd = tmp*.path, .timeout = SECONDS * std.time.ns_per_s });
+    if r.timed_out and r.stderr.len == 0 { return .{ .ok = null } }
+    return .{ .ok = try f"{"stopped"& if r.timed_out else "ended"&}: {r.stdout#s}{r.stderr#s}".allocate(a) };
 };
 
 // What stands between `from` and the next `to`.
 between := proc(text: *str, from: *str, to: *str) -> *str {
-    start := text.index_of(from)? orelse std.panic(f"no {from} in README.md or build.nox");
+    start := text.index_of(from)? orelse std.panic(f"no {from} in build.nox");
     rest := text.part(start + from.len, text.len);
     return rest.part(0, rest.index_of(to)? orelse rest.len);
 };

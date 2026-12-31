@@ -26,6 +26,7 @@ dock := import("ui/dock.nox");
 driver := import("ui/driver.nox");
 _inspect := import("ui/inspect.nox");     // (Ui.inspector)
 windows := import("ui/windows.nox");
+running := import("ui/run.nox");
 
 export {
     Ui,
@@ -101,6 +102,10 @@ export {
     CLEAR,
     WHITE,
     render,
+    run,
+    RunOptions,
+    Window,
+    MediaError,
 }
 
 core := import("ui/core.nox");
@@ -178,3 +183,7 @@ Fit := core.Fit;
 CLEAR := types.CLEAR;
 WHITE := types.WHITE;
 render := render_cpu.render;
+run := running.run;                 // a window and its loop (ui/run.nox)
+RunOptions := running.RunOptions;
+Window := running.Window;           // media's: `Ui.window`
+MediaError := running.MediaError;   // media's: what `run` says when there is no window

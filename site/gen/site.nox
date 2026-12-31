@@ -39,6 +39,7 @@ NOX_SITE := "https://neperion.github.io/noxlang/";
 // The reference: a page for each of ui's files, called so.
 PARTS := [
     library.Part{ .path = "ui/core.nox"&, .title = "The Ui"&, .page = "ui"& },
+    library.Part{ .path = "ui/run.nox"&, .title = "A whole program"&, .page = "run"& },
     library.Part{ .path = "ui/types.nox"&, .title = "Boxes, colours and shapes"&, .page = "boxes"& },
     library.Part{ .path = "ui/widgets.nox"&, .title = "Layout, text and buttons"&, .page = "widgets"& },
     library.Part{ .path = "ui/controls.nox"&, .title = "Choices, numbers and dialogs"&, .page = "controls"& },

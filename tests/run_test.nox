@@ -1,0 +1,103 @@
+// `ui.run`: a window and its loop, in a real window (without a screen, only
+// what needs none).
+//
+//     nox test tests/run_test.nox
+//
+// (With Xvfb, `xvfb-run -a -s "-noreset -screen 0 1280x1024x24"`: it would
+// start again after each window, and drop the next one.)
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+ui := import("../ui.nox");
+running := import("../ui/run.nox");
+media := import("media");
+testing := std.testing;
+
+// No screen here: an error to say so, or nothing to test.
+screen := proc() -> bool {
+    return builtin.target.os != .linux or std.os.getenv("DISPLAY"&) != null or std.os.getenv("WAYLAND_DISPLAY"&) != null;
+};
+
+Seen := struct {
+    mode: union { still:, moving:, timer: },
+    frames: u32 = 0,
+    first: f64 = 0.0,
+    last: f64 = 0.0,
+    window: bool = false,
+    waker: ?std.thread.Thread = null,
+};
+
+SECONDS := 0.5;
+
+Seen.show := proc(this: *mut Self, u: *mut ui.Ui) {
+    this*.frames += 1;
+    this*.last = media.seconds();
+    if this*.first == 0.0 {
+        this*.first = this*.last;
+        this*.window = u*.window != null;
+        if this*.mode == .still { this*.waker = std.thread.Thread.spawn(testing.allocator, wake_later, (u*.window?,)).ok }
+    }
+    // (asked for in every frame: one may come sooner, which forgets it)
+    if this*.mode == .timer { u.wake(u*.now + SECONDS - (this*.last - this*.first)) }
+    u.label("Hello");
+    if this*.mode == .moving { u*.changed = true }
+    if this*.last - this*.first >= SECONDS { u*.closing = true }
+};
+
+wake_later := proc(win: *mut media.Window) {
+    _ = std.time.sleep(std.Stream.blocking(), u64.from(SECONDS * 1.0e9));
+    win.wake();
+};
+
+run := proc(seen: *mut Seen) -> Result(Error) {
+    result := ui.run(.{ .title = "run_test"&, .size = [200, 100], .allocator = testing.allocator }, seen, Seen.show);
+    if seen*.waker? mut& => thread: { thread*.join() }
+    try testing.expect(result == .ok);
+    try testing.expect(seen*.frames > 0);
+    try testing.expect(seen*.window);
+    return testing.expect(seen*.last - seen*.first < SECONDS + 1.0);
+};
+
+// Nothing happens: it sleeps until another thread wakes the window.
+test_still := proc() -> Result(Error) {
+    if !screen() { return testing.skip("no screen"&) }
+    seen := Seen{ .mode = .still };
+    try run(seen mut&);
+    return testing.expect(seen.frames < 12);        // (a window that opens says a few things)
+};
+
+// Something moves: sixty pictures a second, not thousands.
+test_moving := proc() -> Result(Error) {
+    if !screen() { return testing.skip("no screen"&) }
+    seen := Seen{ .mode = .moving };
+    try run(seen mut&);
+    return testing.expect(seen.frames > 10 and seen.frames < 45);
+};
+
+// A frame asked for later comes then, with nothing else happening.
+test_timer := proc() -> Result(Error) {
+    if !screen() { return testing.skip("no screen"&) }
+    seen := Seen{ .mode = .timer };
+    try run(seen mut&);
+    return testing.expect(seen.frames < 12);
+};
+
+// The person closes the window, and the desktop turns dark.
+test_hear := proc() -> Result(Error) {
+    r: running.Runner = undefined;
+    r.u = ui.Ui.new(testing.allocator, ui.Theme.light());
+    defer r.u mut&.drop();
+    r.follow = true;
+    r mut&.hear([media.Event{ .quit }]&);
+    try testing.expect(r.u.closing);
+    r mut&.hear([media.Event{ .focus = true }]&);
+    try testing.expect(!r.u.closing);
+    dark := media.Event{ .appearance = .{ .dark = true } };
+    r mut&.hear([dark]&);
+    try testing.expect(r.u.theme.background == ui.Theme.dark().background);
+    // a theme of the program's own stays
+    r.follow = false;
+    r.u.theme = ui.Theme.light();
+    r mut&.hear([dark]&);
+    return testing.expect(r.u.theme.background == ui.Theme.light().background);
+};
