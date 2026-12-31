@@ -342,6 +342,48 @@ main := proc() -> i32 {
     bar := notes*.text.index_of("|"&)? orelse 0;
     println(f"     the bar went in at byte {bar}");
     r.check(bar > 5 and bar < 40 and notes*.text[bar + 1]* == ' ', "End goes to the end of the line as drawn (before the space it wraps at)"&);
+
+    // ---- a word wider than the area is cut: the place where it goes on is
+    // the end of one line and the start of the next
+    notes.clear();
+    for _ in 0..8 { _ = notes.append(a, "0123456789"&) }
+    r.idle();
+    r.idle();
+    area := r.widget(5);
+    row := proc() -> f32 {
+        return r*.u&.element(r*.u.caret_element)*.y;
+    }; // the line the caret is on
+    cut := r*.u.lines.elems[0]*.end;
+    fits := r*.u.lines.elems.len >= 3;
+    for l: in r*.u.lines.elems {
+        if font.measure(notes*.text[l*.start..l*.end]) > area.w { fits = false }
+    }
+    r.check(fits and r*.u.lines.elems[1]*.start == cut, "80 digits in lines that fit"&);
+    r.keys_with(CTRL, [media.Key{ .home }]&);
+    top := row();
+    r.keys([media.Key{ .end }]&);
+    r.check(st*.notes.text.len == 80 and row() == top, "End stays on the line that is cut"&);
+    r.keys([media.Key{ .end }]&);
+    r.check(row() == top, "and so does a second End"&);
+    r.keys([media.Key{ .home }]&);
+    r.type_text("<"&);
+    r.check(notes*.text.starts_with("<0"&), "Home goes back to its start"&);
+    r.keys([media.Key{ .backspace }, media.Key{ .end }, media.Key{ .down }]&);
+    r.check(row() == top + font*.line_height, "Down from its end goes to the line below"&);
+    r.keys([media.Key{ .up }, media.Key{ .right }]&);
+    r.check(row() == top + font*.line_height, "Right goes on to the next line"&);
+    r.click_at([area.x + area.w - 24.0, area.y + 10.0]);
+    r.check(row() == top, "a click past its end is on it"&);
+    r.type_text("|"&);
+    r.check(notes*.text.index_of("|"&)? orelse 0 == cut, "and types there"&);
+    // spaces past the edge stay out of sight, the caret doesn't
+    notes.clear();
+    _ = notes.append(a, "words to the edge, and"&);
+    r.idle();
+    r.keys_with(CTRL, [media.Key{ .end }]&);
+    r.type_text("                                                            "&);
+    line := r*.u&.element(r*.u.caret_element);
+    r.check(r*.u.lines.elems.len <= 2 and r*.u.caret_box[0] <= line*.w, "spaces at the end of a line start no line, the caret stays in view"&);
     notes.clear();
     for i: in 0..40 { _ = notes.print(a, f"line {i}\n") }
     r.idle();

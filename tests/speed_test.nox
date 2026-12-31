@@ -2,7 +2,8 @@
 //
 //     nox test -O fast tests/speed_test.nox --bench
 //
-// Without `--bench` each runs once.
+// Without `--bench` each runs once. Those named `described` stop before
+// drawing, as `tools/against_imgui.cpp` does.
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
@@ -26,52 +27,90 @@ frame := proc(describe: proc(*mut ui.Ui)) -> Result(std.Error) {
     return .ok;
 };
 
+// The same, not drawn.
+frame_described := proc(describe: proc(*mut ui.Ui)) -> Result(std.Error) {
+    none: [0]media.Event = [];
+    u mut&.begin([W, H], none&);
+    describe(u mut&);
+    testing.keep(u mut&.end().cmds.len);
+    return .ok;
+};
+
 // Every widget there is, each with the call that makes it.
 test_gallery := proc() -> Result(std.Error) {
     u = ui.Ui.new(std.heap.allocator, ui.Theme.dark());
     defer u mut&.drop();
     app = .{ };
-    return testing.bench(proc() -> Result(std.Error) { return frame(proc(p: *mut ui.Ui) { app mut&.describe(p) }) }, .{ });
+    return testing.bench(proc() -> Result(std.Error) { return frame(all_widgets) }, .{ });
+};
+
+test_gallery_described := proc() -> Result(std.Error) {
+    u = ui.Ui.new(std.heap.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    app = .{ };
+    return testing.bench(proc() -> Result(std.Error) { return frame_described(all_widgets) }, .{ });
+};
+
+all_widgets := proc(p: *mut ui.Ui) {
+    app mut&.describe(p);
 };
 
 // A thousand widgets in a hundred rows, none left out.
 test_thousand_widgets := proc() -> Result(std.Error) {
     u = ui.Ui.new(std.heap.allocator, ui.Theme.dark());
     defer u mut&.drop();
-    return testing.bench(proc() -> Result(std.Error) {
-        return frame(proc(p: *mut ui.Ui) {
-            for i: in 0..100 {
-                p.row(.{ .gap = 8.0 }, proc() {
-                    for j: in 0..8 { p.label(f"cell {i} {j}") }
-                    _ = p.button("Open");
-                });
-            }
+    return testing.bench(proc() -> Result(std.Error) { return frame(thousand_widgets) }, .{ });
+};
+
+test_thousand_widgets_described := proc() -> Result(std.Error) {
+    u = ui.Ui.new(std.heap.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    return testing.bench(proc() -> Result(std.Error) { return frame_described(thousand_widgets) }, .{ });
+};
+
+thousand_widgets := proc(p: *mut ui.Ui) {
+    for i: in 0..100 {
+        p.row(.{ .gap = 8.0 }, proc() {
+            for j: in 0..8 { p.label(f"cell {i} {j}") }
+            _ = p.button("Open");
         });
-    }, .{ });
+    }
 };
 
 // A list of a million rows, of which some forty are in view.
 test_million_rows := proc() -> Result(std.Error) {
     u = ui.Ui.new(std.heap.allocator, ui.Theme.dark());
     defer u mut&.drop();
-    return testing.bench(proc() -> Result(std.Error) {
-        return frame(proc(p: *mut ui.Ui) {
-            _ = p.list("rows"&, .{ .width = .grow, .height = .grow }, 1_000_000, picked mut&, proc(r: usize) {
-                p.label(f"Row {r}");
-            });
-        });
-    }, .{ });
+    return testing.bench(proc() -> Result(std.Error) { return frame(million_rows) }, .{ });
+};
+
+test_million_rows_described := proc() -> Result(std.Error) {
+    u = ui.Ui.new(std.heap.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    return testing.bench(proc() -> Result(std.Error) { return frame_described(million_rows) }, .{ });
+};
+
+million_rows := proc(p: *mut ui.Ui) {
+    _ = p.list("rows"&, .{ .width = .grow, .height = .grow }, 1_000_000, picked mut&, proc(r: usize) {
+        p.label(f"Row {r}");
+    });
 };
 
 // Twenty thousand characters of text, wrapped.
 test_text := proc() -> Result(std.Error) {
     u = ui.Ui.new(std.heap.allocator, ui.Theme.dark());
     defer u mut&.drop();
-    return testing.bench(proc() -> Result(std.Error) {
-        return frame(proc(p: *mut ui.Ui) {
-            for _ in 0..100 {
-                p.paragraph("Text in a paragraph wraps to the width of its box, at spaces, as the window gets narrower or wider. A page of it is a hundred of these, each some two hundred characters long, one below the other.");
-            }
-        });
-    }, .{ });
+    return testing.bench(proc() -> Result(std.Error) { return frame(hundred_paragraphs) }, .{ });
+};
+
+test_text_described := proc() -> Result(std.Error) {
+    u = ui.Ui.new(std.heap.allocator, ui.Theme.dark());
+    defer u mut&.drop();
+    return testing.bench(proc() -> Result(std.Error) { return frame_described(hundred_paragraphs) }, .{ });
+};
+
+hundred_paragraphs := proc(p: *mut ui.Ui) {
+    for _ in 0..100 {
+        p.paragraph("Text in a paragraph wraps to the width of its box, at spaces, as the window gets narrower or wider. A page of it is a hundred of these, each some two hundred characters long, one below the other.");
+    }
 };

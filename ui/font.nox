@@ -35,6 +35,7 @@ export {
     GlyphImage,
     ShapedLine,
     Placed,
+    Cut,
     complex,
     BitmapFont,
     BitmapGlyph,
@@ -47,6 +48,7 @@ BUILTIN_PX: f32 = 14.0;
 
 // The character at byte `i` and its length in bytes (U+FFFD, 1 for bad bytes).
 decode_utf8 := proc(text: *[]u8, i: usize) -> (char, usize) {
+    if text[i]* < 0x80 { return (char.from(text[i]*), 1) }
     if std.unicode.utf8_decode(text[i..]).ok => d: {
         return (d.char, d.len);
     }
@@ -135,45 +137,117 @@ Face.bitmap := proc(b: *BitmapFont, px: f32, id: u32) -> Self {
 
 // How wide a line of text is, in layout pixels (kerning included).
 Face.measure := proc(this: *Self, bytes: *[]u8) -> f32 {
+    none: [0]Cut = undefined;
+    return this.pens(bytes, 0, none mut&[..]);
+};
+
+// A character after another one, in its font's units.
+Pair := struct {
+    key: u64 = 0,           // the font and both characters (0: nothing here)
+    glyph: u32 = 0,         // 0: the font hasn't it
+    kern: f32 = 0.0,        // between them
+    advance: f32 = 0.0,
+};
+
+PAIRS: usize = 4096;
+
+// Character `code` after `prev` (null: none). A font's tables are slow to
+// search, and a language has a few hundred pairs: each is searched for
+// once, and kept while no other takes its place.
+Face.pair := proc(this: *Self, font: *text.Font, prev: ?char, code: char) -> Pair {
+    fb := this*.fallbacks? orelse return find_pair(font, prev, code);
+    if fb*.pairs.elems.len == 0 {
+        if fb*.pairs mut&.append_n(fb*.a, .{ }, PAIRS) == .err { panic("ui: out of memory") }
+    }
+    before: u64 = 0x1f_ffff;        // (no character has this number)
+    if prev? => p: { before = u64.from(p) }
+    key := 1 << 63 | u64.from(this*.id) << 42 | before << 21 | u64.from(code);
+    at := fb*.pairs.elems[usize.truncate(u64.wrapping.mul(key, 0x9e3779b97f4a7c15) >> 52)];
+    if at*.key != key {
+        at* = find_pair(font, prev, code);
+        at*.key = key;
+    }
+    return at*;
+};
+
+find_pair := proc(font: *text.Font, prev: ?char, code: char) -> Pair {
+    g := font.glyph_index(code);
+    if g == 0 { return .{ .advance = font.advance(0) } }
+    before: u32 = 0;
+    if prev? => p: { before = font.glyph_index(p) }
+    return .{ .glyph = g, .advance = font.advance(g), .kern = font.kerning(before, g) if before != 0 else 0.0 };
+};
+
+// A place in a line, for `Face.pens`: a byte that starts a character, or
+// the line's end.
+// Internal.
+Cut := struct {
+    at: u32,
+    right: f32 = 0.0,       // the pen after the character before it
+    left: f32 = 0.0,        // the pen for the one that starts there (kerning in between)
+};
+
+// As `measure`, and where the pen is at the places `cuts`, which are in
+// order. `base` is the place of the line's first byte.
+// Internal.
+Face.pens := proc(this: *Self, bytes: *[]u8, base: u32, cuts: *mut []Cut) -> f32 {
+    if this.shape(bytes)? => l: { return l.pens(base, cuts) }
+    k: usize = 0;               // the next cut
+    i: usize = 0;
     switch this*.source {
         .outline => font: do {
-            if this.shape(bytes)? => l: { return l*.width }
-            fb := this*.fallbacks? orelse return text.width(font&, this*.px, bytes);
-            // as text.width, with the characters the font hasn't from fallbacks
-            total: f32 = 0.0;
+            scale := font&.scale(this*.px);
+            total: f32 = 0.0;           // in the font's units
             other: f32 = 0.0;           // pixels from other fonts
-            prev: u32 = 0;
-            i: usize = 0;
+            prev: ?char = null;
             while i < bytes.len {
                 (code:, n:) = decode_utf8(bytes, i);
+                g := this.pair(font&, prev, code);
+                while k < cuts.len and usize.from(cuts[k]*.at - base) <= i {
+                    cuts[k]*.right = total * scale + other;
+                    cuts[k]*.left = (total + g.kern) * scale + other;
+                    k += 1;
+                }
                 i += n;
-                g := font&.glyph_index(code);
-                if g == 0 {
+                if g.glyph == 0 and this*.fallbacks != null {
+                    fb := this*.fallbacks?;
                     if ignorable(code) {
-                        prev = 0;
+                        prev = null;
                         continue;
                     }
-                    if fb.find(code)? => k: {
-                        f := fb*.fonts.elems[k]*.font? orelse panic("ui: a fallback font that was not read");
+                    if fb.find(code)? => one: {
+                        f := fb*.fonts.elems[one]*.font? orelse panic("ui: a fallback font that was not read");
                         other += f&.advance(f&.glyph_index(code)) * f&.scale(this*.px);
-                        prev = 0;
+                        prev = null;
                         continue;
                     }
                 }
-                if prev != 0 { total += font&.kerning(prev, g) }
-                total += font&.advance(g);
-                prev = g;
+                total += g.kern + g.advance;
+                prev = code;
             }
-            return total * font&.scale(this*.px) + other;
+            w := total * scale + other;
+            for c: in cuts[k..] {
+                c*.right = w;
+                c*.left = w;
+            }
+            return w;
         }
         .bitmap => b: do {
-            k := this*.px / b*.px;
+            scale := this*.px / b*.px;
             w: f32 = 0.0;
-            i: usize = 0;
             while i < bytes.len {
+                while k < cuts.len and usize.from(cuts[k]*.at - base) <= i {
+                    cuts[k]*.right = w;
+                    cuts[k]*.left = w;
+                    k += 1;
+                }
                 (code:, n:) = decode_utf8(bytes, i);
-                w += b.glyph(code).advance * k;
+                w += b.glyph(code).advance * scale;
                 i += n;
+            }
+            for c: in cuts[k..] {
+                c*.right = w;
+                c*.left = w;
             }
             return w;
         }
@@ -379,6 +453,7 @@ Fonts.set_variations := proc(this: *mut Self, f: Font, values: *[]text.Variation
         .bitmap do { return }
     }
     this*.atlas mut&.clear();
+    this*.fallbacks*.pairs mut&.clear();
     this*.fallbacks*.shaped mut&.clear(this*.fallbacks*.a);
     serials += 1;
     this*.serial = serials;
@@ -457,22 +532,20 @@ Fonts.glyph := proc(this: *mut Self, f: Font, prev: ?char, code: char, color: ty
 
 // Internal.
 Fonts.outline_glyph := proc(this: *mut Self, face: *Face, font: *text.Font, prev: ?char, code: char, color: types.Color) -> GlyphImage {
-    gid := font.glyph_index(code);
+    g := face.pair(font, prev, code);
     px := face*.px * this*.scale;
-    if gid == 0 {
+    if g.glyph == 0 {
         if ignorable(code) { return empty_glyph(0.0, 0.0) }
         if face*.fallbacks? => fb: {
             if fb.find(code)? => i: {
                 one := fb*.fonts.elems[i];
                 f := one*.font? orelse panic("ui: a fallback font that was not read");
-                return this.drawn(f&, FALLBACK_ID + u32.truncate(u64.from(i)), f&.glyph_index(code), px, 0.0, one*.color, color);
+                gid := f&.glyph_index(code);
+                return this.drawn(f&, FALLBACK_ID + u32.truncate(u64.from(i)), gid, px, f&.advance(gid), 0.0, one*.color, color);
             }
         }
     }
-    k := font.scale(px);
-    kern: f32 = 0.0;
-    if prev? => p: { kern = font.kerning(font.glyph_index(p), gid) * k }
-    return this.drawn(font, face*.id, gid, px, kern, face*.color, color);
+    return this.drawn(font, face*.id, g.glyph, px, g.advance, g.kern, face*.color, color);
 };
 
 FALLBACK_ID: u32 = 0xf00;       // atlas ids of fallback fonts: this + their number
@@ -484,8 +557,10 @@ empty_glyph := proc(advance: f32, kern: f32) -> GlyphImage {
 // Glyph `gid` of `font` at `px` device pixels, from the atlas (the colour
 // atlas when the font has colour glyphs and this one has a colour form).
 // Internal.
-Fonts.drawn := proc(this: *mut Self, font: *text.Font, id: u32, gid: u32, px: f32, kern: f32, colored: bool, color: types.Color) -> GlyphImage {
-    advance := font.advance(gid) * font.scale(px);
+Fonts.drawn := proc(this: *mut Self, font: *text.Font, id: u32, gid: u32, px: f32, advance_units: f32, kern_units: f32, colored: bool, color: types.Color) -> GlyphImage {
+    k := font.scale(px);
+    advance := advance_units * k;
+    kern := kern_units * k;
     if colored {
         fg: [4]u8 = [color.r, color.g, color.b, 255];
         colors := this*.fallbacks.colors();
@@ -643,6 +718,7 @@ Fallbacks := struct {
     looked: bool = false,               // looked for them
     color_atlas: text.ColorAtlas,       // width 0 until a colour glyph is drawn
     shaped: ShapeCache = .{ },          // lines shaped (by all the faces sharing these)
+    pairs: List(Pair) = .{ },           // characters looked up (theirs too: see `Face.pair`)
 };
 
 Fallback := struct {
@@ -672,6 +748,7 @@ Fallbacks.drop := proc(this: *mut Self) {
     this*.fonts mut&.drop(a);
     this*.found mut&.drop(a);
     this*.shaped mut&.drop(a);
+    this*.pairs mut&.drop(a);
     if this*.color_atlas.width > 0 { this*.color_atlas mut&.drop(a) }
     this* = undefined;
 };
@@ -1010,6 +1087,30 @@ grapheme_font := proc(fb: *mut Fallbacks, font: *text.Font, g: *[]u8) -> u16 {
     return u16.truncate(u64.from(k)) + 1;
 };
 
+// How wide the characters before each place are, whichever way they run:
+// a line broken there is as wide as what it takes.
+ShapedLine.pens := proc(this: *Self, base: u32, cuts: *mut []Cut) -> f32 {
+    if cuts.len == 0 { return this*.width }
+    for c: in cuts { c*.left = 0.0 }
+    for g: in this*.glyphs.elems {
+        // the first place past it
+        lo: usize = 0;
+        hi := cuts.len;
+        while lo < hi {
+            mid := (lo + hi) / 2;
+            if cuts[mid]*.at - base <= g*.cluster { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < cuts.len { cuts[lo]*.left += g*.advance }
+    }
+    w: f32 = 0.0;
+    for c: in cuts {
+        w += c*.left;
+        c*.left = w;
+        c*.right = w;
+    }
+    return this*.width;
+};
+
 // How far from the line's left the caret before byte `at` is (a grapheme
 // boundary): the left of a left-to-right cluster, the right of a
 // right-to-left one; inside a ligature, a share of it.
@@ -1074,11 +1175,11 @@ Fonts.placed_glyph := proc(this: *mut Self, f: Font, p: *Placed, color: types.Co
     px := face*.px * this*.scale;
     if p*.font == 0 {
         font := face.outline()? orelse return empty_glyph(0.0, 0.0);
-        return this.drawn(font&, face*.id, p*.glyph, px, 0.0, face*.color, color);
+        return this.drawn(font&, face*.id, p*.glyph, px, 0.0, 0.0, face*.color, color);
     }
     fb := face*.fallbacks? orelse return empty_glyph(0.0, 0.0);
     i := usize.from(p*.font) - 1;
     one := fb*.fonts.elems[i];
     font := one*.font? orelse return empty_glyph(0.0, 0.0);
-    return this.drawn(font&, FALLBACK_ID + u32.truncate(u64.from(i)), p*.glyph, px, 0.0, one*.color, color);
+    return this.drawn(font&, FALLBACK_ID + u32.truncate(u64.from(i)), p*.glyph, px, 0.0, 0.0, one*.color, color);
 };

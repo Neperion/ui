@@ -85,7 +85,7 @@ Edit.composing := proc(this: *Self) -> bool {
 // ---------------------------------------------------------------- lines
 
 // The lines of the text as drawn: one for a text field; for a text area
-// broken at spaces to fit `width` and at line breaks.
+// broken to fit `width` (`break_text`).
 Edit.lines := proc(this: *mut Self) -> *[]Line {
     if !this*.fresh {
         u := this*.u;
@@ -94,8 +94,11 @@ Edit.lines := proc(this: *mut Self) -> *[]Line {
         if this*.multi {
             a := u*.a;
             lines := u*.lines mut&;
-            core.break_lines(this*.font, text, this*.width, proc(s: usize, e: usize) {
-                oom(lines.append(a, .{ .start = s, .end = e }));
+            core.break_text(u, text, this*.field.font, this*.width, proc(s: usize, e: usize, next: usize) {
+                // (the spaces a line is broken at are on it, out of sight, but
+                // for the last: after that one the caret is on the next line)
+                end := next if next == e or next == text.len or text[next]* == '\n' else char_before(text, next);
+                oom(lines.append(a, .{ .start = s, .end = end }));
             });
         } else {
             oom(u*.lines mut&.append(u*.a, .{ .start = 0, .end = text.len }));
@@ -105,7 +108,40 @@ Edit.lines := proc(this: *mut Self) -> *[]Line {
     return this*.u*.lines.elems;
 };
 
-// The line the caret at byte `at` is on.
+// Where the character that ends at byte `at` starts.
+char_before := proc(text: *[]u8, at: usize) -> usize {
+    i := at - 1;
+    while i > 0 and text[i]* & 0xc0 == 0x80 { i -= 1 }
+    return i;
+};
+
+// The line the caret is on: where a line ends without a space or a line
+// break, the place is both its end and the start of the next.
+Edit.caret_line := proc(this: *mut Self) -> usize {
+    at := this*.m*.cursor;
+    n := this.line_of(at);
+    if this*.m*.late and n > 0 and this.lines()[n - 1]*.end == at { return n - 1 }
+    return n;
+};
+
+// How far from the start of its line the caret is drawn.
+Edit.caret_x := proc(this: *mut Self) -> f32 {
+    return this.x_on(this.lines()[this.caret_line()]*, this*.m*.cursor);
+};
+
+// Spaces past the edge of a text area are drawn at it.
+Edit.in_view := proc(this: *Self, x: f32) -> f32 {
+    most := this*.width + 2.0;
+    return most if this*.multi and x > most else x;
+};
+
+// The caret went to a place on line `n` (its end, when that is the start
+// of the next one too).
+Edit.stay_on := proc(this: *mut Self, n: usize) {
+    this*.m*.late = this.lines()[n]*.end == this*.m*.cursor;
+};
+
+// The line that byte `at` is on.
 Edit.line_of := proc(this: *mut Self, at: usize) -> usize {
     lines := this.lines();
     lo: usize = 0;
@@ -148,9 +184,13 @@ Edit.show := proc(this: *mut Self, l: Line, at: usize) -> usize {
 
 // How far from the start of its line byte `at` is drawn.
 Edit.x_of := proc(this: *mut Self, at: usize) -> f32 {
-    l := this.lines()[this.line_of(at)]*;
+    return this.x_on(this.lines()[this.line_of(at)]*, at);
+};
+
+// How far from the start of line `l` byte `at` on it is drawn.
+Edit.x_on := proc(this: *mut Self, l: Line, at: usize) -> f32 {
     n := this.show(l, at);
-    return this*.font.x_at(this*.disp.elems, n);
+    return this.in_view(this*.font.x_at(this*.disp.elems, n));
 };
 
 // The character boundary of line `index` nearest to `x`.
@@ -158,7 +198,7 @@ Edit.at_x := proc(this: *mut Self, index: usize, x: f32) -> usize {
     lines := this.lines();
     l := lines[index if index < lines.len else lines.len - 1]*;
     text := this.text();
-    n := this.show(l, l.end);
+    _ = this.show(l, l.end);
     if this*.font.shape(this*.disp.elems)? => shaped: {
         // mixed directions: the boundary drawn nearest to x
         best := l.start;
@@ -177,16 +217,28 @@ Edit.at_x := proc(this: *mut Self, index: usize, x: f32) -> usize {
         }
         return best;
     }
-    before: f32 = 0.0;
+    // where each character starts, in the text and as drawn
+    cuts: List(fonts_mod.Cut) = .{ };
+    a := this*.u*.a;
+    defer cuts mut&.drop(a);
+    c := this*.m*.cursor;
+    comp := this*.u*.composition.text.len if this.composing() and c >= l.start and c <= l.end else 0;
     i := l.start;
+    drawn: usize = 0;
     while i < l.end {
         next := unicode.grapheme_end(text, i);
-        if next > l.end { next = l.end }
-        n = this.show(l, next);
-        after := this*.font.measure(this*.disp.elems[0..n]);
-        if x < (before + after) / 2.0 { return i }
-        before = after;
-        i = next;
+        i = next if next < l.end else l.end;
+        drawn = drawn + DOT.len if this*.field.password else i - l.start + (comp if i > c else 0);
+        oom(cuts mut&.append(a, .{ .at = u32.truncate(u64.from(drawn)) }));
+    }
+    _ = this*.font.pens(this*.disp.elems, 0, cuts.elems);
+    before: f32 = 0.0;
+    i = l.start;
+    for cut: in cuts.elems {
+        if x < (before + cut*.right) / 2.0 { return i }
+        before = cut*.right;
+        next := unicode.grapheme_end(text, i);
+        i = next if next < l.end else l.end;
     }
     return l.end;
 };
@@ -289,10 +341,10 @@ Edit.unit_at := proc(this: *Self, at: usize) -> (usize, usize) {
 // another's, or when the program changed the text since the last edit.
 Edit.own_history := proc(this: *mut Self) {
     h := this*.u*.history mut&;
-    if h*.id != this*.id or h*.after != core.hash_bytes(0, this.text()) {
+    if h*.id != this*.id or h*.after != std.hash.bytes(this.text()) {
         clear_history(this*.u, h);
         h*.id = this*.id;
-        h*.after = core.hash_bytes(0, this.text());
+        h*.after = std.hash.bytes(this.text());
     }
 };
 
@@ -411,6 +463,7 @@ Edit.replace := proc(this: *mut Self, lo: usize, hi: usize, text: *str, kind: u8
     this*.m*.anchor = this*.m*.cursor;
     this*.m*.goal = -1.0;
     this*.u*.select_unit = 1;           // (a drag that goes on: from the caret, the words are others)
+    this*.m*.late = false;
     this*.fresh = false;
     this*.changed = true;
     this*.moved = true;
@@ -420,6 +473,7 @@ Edit.replace := proc(this: *mut Self, lo: usize, hi: usize, text: *str, kind: u8
 // Moves the caret to `at`; with `extend` (Shift held) the selection grows.
 Edit.go := proc(this: *mut Self, at: usize, extend: bool) {
     this*.m*.cursor = at;
+    this*.m*.late = false;
     if !extend { this*.m*.anchor = at }
     this*.u*.history.kind = 0;
     this*.moved = true;
@@ -475,8 +529,8 @@ Edit.keys := proc(this: *mut Self) -> bool {
             }
             .up, .down, .page_up, .page_down do {
                 if this*.multi {
-                    x := goal if goal >= 0.0 else this.x_of(cursor);
-                    line := this.line_of(cursor);
+                    x := goal if goal >= 0.0 else this.caret_x();
+                    line := this.caret_line();
                     n := this.lines().len;
                     step: usize = 1;
                     if k.key == .page_up or k.key == .page_down { step = this*.page }
@@ -488,20 +542,23 @@ Edit.keys := proc(this: *mut Self) -> bool {
                     } else {
                         to := (line - step if line > step else 0) if up else (line + step if line + step < n else n - 1);
                         this.go(this.at_x(to, x), shift);
+                        this.stay_on(to);
                         this*.m*.goal = x;
                     }
                 }
             }
             .home do {
                 if this*.multi and !ctrl {
-                    this.go(this.lines()[this.line_of(cursor)]*.start, shift);
+                    this.go(this.lines()[this.caret_line()]*.start, shift);
                 } else {
                     this.go(0, shift);
                 }
             }
             .end do {
                 if this*.multi and !ctrl {
-                    this.go(this.lines()[this.line_of(cursor)]*.end, shift);
+                    line := this.caret_line();
+                    this.go(this.lines()[line]*.end, shift);
+                    this.stay_on(line);
                 } else {
                     this.go(text.len, shift);
                 }
@@ -735,7 +792,7 @@ text_field_of := proc(this: *mut Ui, id: u64, name: *str, s: *mut String, field:
     if focused { this.keep_arrows(!this*.input.from_pad, false) }  // (a gamepad's go on)
     if focused and !(this*.input.pressed[0] and !p.hover) {
         entered = e mut&.keys();
-        this*.history.after = core.hash_bytes(0, s*.text);
+        this*.history.after = std.hash.bytes(s*.text);
     }
     e mut&.menu(i);
     // keep the caret in view
@@ -855,20 +912,22 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
         row := types.row_at(y, lh, n);
         if row == n { row = n - 1 }
         x := this*.input.mouse[0] - lm.rect.x - pad.left;
-        e mut&.mouse(p.hover and this*.input.pressed[0], p.held, e mut&.at_x(row, x));
+        at := e mut&.at_x(row, x);
+        e mut&.mouse(p.hover and this*.input.pressed[0], p.held, at);
+        if m.cursor == at { e mut&.stay_on(row) }
     }
     m.had_focus = focused;
     if focused { this.keep_arrows(!this*.input.from_pad, !this*.input.from_pad) }
     if focused and !(this*.input.pressed[0] and !p.hover) {
         _ = e mut&.keys();
-        this*.history.after = core.hash_bytes(0, s*.text);
+        this*.history.after = std.hash.bytes(s*.text);
     }
     e mut&.menu(i);
     // the wheel, and the caret kept in view
     lines := e mut&.lines();
     whole := f32.from(lines.len) * lh;
     this.scroll_input(lid, lm mut&, lh * 3.0);
-    caret_line := e mut&.line_of(m.cursor);
+    caret_line := e mut&.caret_line();
     if e.moved {
         top := f32.from(caret_line) * lh;
         if top < lm.scroll { lm.scroll = top }
@@ -905,13 +964,13 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
             if lo != hi and !e&.composing() and lo <= l.end and hi >= l.start {
                 from := lo if lo > l.start else l.start;
                 to := hi if hi < l.end else l.end;
-                left := e mut&.x_of(from);
-                right := e mut&.x_of(to);
+                left := e mut&.x_on(l, from);
+                right := e mut&.x_on(l, to);
                 if hi > l.end { right += space }
                 if right > left { this.deco(.{ .element = ri, .px = left, .pw = right - left, .fh = 1.0, .fill = t.selection }) }
             }
             if r == caret_line {
-                x := e mut&.x_of(m.cursor);
+                x := e mut&.caret_x();
                 if e&.composing() {
                     comp := this*.composition.text;
                     this.deco(.{ .element = ri, .px = x, .py = lh - 2.0, .pw = font.measure(comp), .ph = 1.0, .fill = t.text, .over = true });

@@ -40,7 +40,7 @@ Span := struct {
 //     u.span("the guide", .{ .link = 1 });
 //     if u.rich_close() == 1 { open_guide() }
 //
-// It wraps to its box's width when `wrap` (at spaces, and always at
+// It wraps to its box's width when `wrap` (where `break_text` may, and always at
 // '\n'). Nothing else may be added before `Ui.rich_close`.
 Ui.rich_open := proc(this: *mut Self, b: Box, wrap: bool = true) {
     if this*.making.element != NONE { panic("ui: rich_open inside rich text") }

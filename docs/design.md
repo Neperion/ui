@@ -75,6 +75,46 @@ label or name, and its place among those with the same one.
 - **What it costs**: about 50 ns a widget.
 - **Shown by**: `tests/ids_test.nox`.
 
+## Texts are measured once
+
+A paragraph is measured the first frame it is there and broken into lines
+the first time it has a width. Every frame after that finds what was found,
+by the paragraph's bytes and fonts.
+
+- **The mistake elsewhere**: an immediate library is described anew every
+  frame, and the simple ones measure anew too. Dear ImGui does, and leaves
+  it to the program to skip what is out of view (`ImGuiListClipper`). egui
+  has kept laid-out texts for long, but whole ones: until version 0.32
+  (2025) a letter typed in a long text laid all of it out again. This
+  library measured each word of a paragraph from the start of its line,
+  several times a frame.
+- **Here**: the unit is the paragraph, so typing in a long note measures the
+  line typed on. A text area looks its paragraphs up and describes the lines
+  in view. What the last frames didn't show is forgotten once it takes more
+  room than what they did.
+- **What it costs** (one core, `-O fast`): laying out 100 paragraphs of
+  40 words: 112 ms a frame before, 0.012 ms now, and 0.5 ms the first time.
+  A text area with a note of 20 KB: 38 ms before, 0.06 ms now; of 1 MB:
+  0.55 ms, and 18 ms the first frame.
+- **Shown by**: `tests/wrap_test.nox`: thousands of random texts, plain and
+  rich, broken into the lines that measuring each piece by itself gives, and
+  100,000 frames of new texts in 160 KB.
+
+## Lines end where the script lets them
+
+- **The mistake elsewhere**: breaking at spaces only. A Japanese paragraph
+  is then one line, drawn past its box, and so is a long address. Breaking
+  at any character once a line is full, the other shortcut, puts a full stop
+  at the start of a line and cuts words that would have fitted.
+- **Here**: Unicode's line breaking rules (UAX #14, in the standard library,
+  tested with Unicode's own 19,000 cases). A word is cut only when nothing
+  else in the window can give it room, between two whole characters.
+- **The caret**: where a line is broken without a space, the end of one line
+  and the start of the next are the same place in the text. The caret
+  remembers which of the two it was put at: End and a click past the end
+  stay on their line.
+- **Shown by**: `tests/wrap_test.nox`, `tests/edit_test.nox`.
+
 ## A theme is a struct
 
 `Theme` has a typed field for each colour and measure, and a style for each
