@@ -25,6 +25,8 @@ which may break code. What does is marked **breaking** here.
 - Undo in a text field's menu undoes that field, and what the menu itself
   changed. It gave back the last text typed in another field.
 - `Ui.table` takes any number of columns (it stopped at 32).
+- On Windows a Ui that is dropped gives back all its memory: what screen
+  readers read stayed, about a kilobyte for each window.
 - `ThemeError` has `describe` and `line`.
 - The README starts with a whole program, which the tests build and run,
   and says how long frames take and what ui's limits are.
