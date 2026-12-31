@@ -102,22 +102,16 @@ Renderer := struct {
     // Internal.
     a: Allocator,
     pipeline: gpu.RenderPipeline,
-    view: gpu.Buffer,                   // the target's size, for the shader
     atlas: gpu.Texture,
     atlas_view: gpu.TextureView,
     colors: gpu.Texture,                // colour glyphs: red, green, blue, opacity
     colors_view: gpu.TextureView,
     sampler: gpu.Sampler,
-    group: ?gpu.BindGroup = null,       // made again when `points` grows
     group_layout: gpu.BindGroupLayout,
     picture_layout: gpu.BindGroupLayout,
     blank: gpu.Texture,                 // the picture of quads without one
     blank_view: gpu.TextureView,
     blank_group: gpu.BindGroup,
-    instances: ?gpu.Buffer = null,
-    capacity: usize = 0,                // quads `instances` holds
-    points: gpu.Buffer,
-    point_capacity: usize,              // points `points` holds
     pictures: List(Picture) = .{ },     // by ImageId - 1
     quads: List(Quad) = .{ },
     spans: List(Span) = .{ },
@@ -158,7 +152,6 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
             .targets = [gpu.ColorTarget{ .format = format, .blend = gpu.BlendState{ .color = over, .alpha = over } }]&,
         },
     });
-    view := device.buffer(.{ .label = "ui view"&, .size = 16, .usage = .{ .uniform = true, .copy_dst = true } });
     atlas := device.texture(.{
         .label = "ui glyphs"&,
         .size = .{ .width = ATLAS, .height = ATLAS },
@@ -183,7 +176,6 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
         .device = device,
         .format = format,
         .pipeline = pipeline,
-        .view = view,
         .atlas = atlas,
         .atlas_view = atlas_view,
         .colors = colors,
@@ -194,8 +186,6 @@ Renderer.new := proc(a: Allocator, device: gpu.Device, format: gpu.TextureFormat
         .blank = blank,
         .blank_view = blank_view,
         .blank_group = device.bind_group("ui blank"&, picture_layout, [gpu.BindGroupEntry.view(0, blank_view)]&),
-        .points = points_buffer(device, 256),
-        .point_capacity = 256,
     };
     return this;
 };
@@ -207,29 +197,6 @@ picture_texture := proc(device: gpu.Device, width: u32, height: u32) -> gpu.Text
         .format = .rgba8unorm,
         .usage = .{ .texture_binding = true, .copy_dst = true },
     });
-};
-
-points_buffer := proc(device: gpu.Device, capacity: usize) -> gpu.Buffer {
-    return device.buffer(.{
-        .label = "ui points"&,
-        .size = u64.from(capacity) * 8,
-        .usage = .{ .storage = true, .copy_dst = true },
-    });
-};
-
-// The bind group of the target's size, the glyphs and the points.
-// Internal.
-Renderer.main_group := proc(this: *mut Self) -> gpu.BindGroup {
-    if this*.group? => g: { return g }
-    g := this*.device.bind_group("ui"&, this*.group_layout, [
-        gpu.BindGroupEntry.buffer(0, this*.view),
-        gpu.BindGroupEntry.view(1, this*.atlas_view),
-        gpu.BindGroupEntry.buffer(2, this*.points),
-        gpu.BindGroupEntry.sampler(3, this*.sampler),
-        gpu.BindGroupEntry.view(4, this*.colors_view),
-    ]&);
-    this*.group = g;
-    return g;
 };
 
 // Draws picture `id` with `view` from now on, in place of its pixels: a
@@ -314,13 +281,8 @@ Renderer.picture_group := proc(this: *mut Self, images: *[]Image, id: ImageId) -
 // Lets go of its textures and buffers.
 Renderer.drop := proc(this: *mut Self) {
     a := this*.a;
-    if this*.instances? => b: {
-        b.destroy();
-        b.drop();
-    }
     for i: in 0..this*.pictures.elems.len { this.release(u32.from(i + 1)) }
     this*.pictures mut&.drop(a);
-    if this*.group? => g: { g.drop() }
     this*.group_layout.drop();
     this*.blank_group.drop();
     this*.picture_layout.drop();
@@ -328,16 +290,12 @@ Renderer.drop := proc(this: *mut Self) {
     this*.blank.destroy();
     this*.blank.drop();
     this*.sampler.drop();
-    this*.points.destroy();
-    this*.points.drop();
     this*.atlas_view.drop();
     this*.atlas.destroy();
     this*.atlas.drop();
     this*.colors_view.drop();
     this*.colors.destroy();
     this*.colors.drop();
-    this*.view.destroy();
-    this*.view.drop();
     this*.pipeline.drop();
     this*.quads mut&.drop(a);
     this*.spans mut&.drop(a);
@@ -347,7 +305,8 @@ Renderer.drop := proc(this: *mut Self) {
 // Records a render pass drawing `list` into `target` (`width` x `height`
 // pixels, of the renderer's format) in `encoder`; the caller submits it.
 // With `clear`, the target is cleared to it first; without, the frame is
-// drawn over what is there.
+// drawn over what is there. Several lists (two windows', or one over
+// another) can go into one encoder.
 Renderer.draw := proc(
     this: *mut Self,
     list: DrawList,
@@ -363,38 +322,8 @@ Renderer.draw := proc(
         if !this*.full { break }
         this.forget_glyphs();       // the atlas filled up: start it again
     }
-    q := this*.device.queue;
     n := this*.quads.elems.len;
-    if n > this*.capacity {
-        if this*.instances? => old: {
-            old.destroy();
-            old.drop();
-        }
-        capacity: usize = 256;
-        while capacity < n { capacity *= 2 }
-        this*.instances = this*.device.buffer(.{
-            .label = "ui quads"&,
-            .size = u64.from(capacity) * Quad.size,
-            .usage = .{ .vertex = true, .copy_dst = true },
-        });
-        this*.capacity = capacity;
-    }
     srgb := is_srgb(this*.format);
-    view: [4]f32 = [f32.from(width), f32.from(height), 1.0 if srgb else 0.0, 0.0];
-    q.write(this*.view, 0, view[..]&);
-    if list.points.len > this*.point_capacity {
-        this*.points.destroy();
-        this*.points.drop();
-        capacity := this*.point_capacity;
-        while capacity < list.points.len { capacity *= 2 }
-        this*.points = points_buffer(this*.device, capacity);
-        this*.point_capacity = capacity;
-        if this*.group? => g: {
-            g.drop();
-            this*.group = null;
-        }
-    }
-    if list.points.len > 0 { q.write(this*.points, 0, list.points) }
     load: gpu.LoadOp = .load;
     background := gpu.Color{ };
     if clear? => c: {
@@ -406,11 +335,21 @@ Renderer.draw := proc(
         .colors = [gpu.ColorAttachment{ .view = target, .load = load, .clear = background }]&,
     });
     if n > 0 {
-        instances := this*.instances? orelse panic("ui: no instance buffer");
-        q.write(instances, 0, this*.quads.elems);
+        // (what is uploaded belongs to `encoder`: several lists can go into one)
+        view := encoder.upload([[f32.from(width), f32.from(height), 1.0 if srgb else 0.0, 0.0]]&);
+        none: [1][2]f32 = [[0.0, 0.0]];
+        points := encoder.upload(list.points if list.points.len > 0 else none&[..]);
+        group := this*.device.bind_group("ui"&, this*.group_layout, [
+            gpu.BindGroupEntry.buffer(0, view),
+            gpu.BindGroupEntry.view(1, this*.atlas_view),
+            gpu.BindGroupEntry.buffer(2, points),
+            gpu.BindGroupEntry.sampler(3, this*.sampler),
+            gpu.BindGroupEntry.view(4, this*.colors_view),
+        ]&);
+        defer group.drop();
         pass.set_pipeline(this*.pipeline);
-        pass.set_bind_group(0, this.main_group());
-        pass.set_vertex_buffer(0, instances);
+        pass.set_bind_group(0, group);
+        pass.set_vertex_buffer(0, encoder.upload(this*.quads.elems));
         bound: ImageId = 0xffffffff;
         for s: in this*.spans.elems {
             c := s*.clip;

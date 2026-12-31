@@ -42,6 +42,9 @@ which may break code. What does is marked **breaking** here.
   lay out and take 0.2.
 - A section that is open to begin with (`Ui.collapsing`) and was closed stays
   closed while a closed section around it hides it.
+- Two lists drawn by one `ui_gpu.Renderer` into the same frame each show
+  their own boxes: both showed the second one's. ui needs a gpu with
+  `encoder.upload` for it.
 - A dock layout read from a file that isn't one is refused
   (`Dock.read`): some crashed when they were shown.
 - Any number in a theme file draws something. Rows of height 0, padding

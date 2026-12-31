@@ -5,8 +5,8 @@ nox_version := "0.1.0-dev.1";
 
 deps := .{
     .gpu = .{
-        .url = "https://github.com/Neperion/gpu/archive/22a2c5f053cb3212de6bf4dcc7c928c05206fec8.tar.gz",
-        .hash = "sha256-741a83943a808ea3f1f5a1f8004838ac838147810d3b786337e4dc024d1d5202",
+        .url = "https://github.com/Neperion/gpu/archive/a690e1237acbad85f0c20abb4fd7f4536e8fbce2.tar.gz",
+        .hash = "sha256-8b42e04ed5ef23ec4bb193fafb4b059824cb5726efa1c687b0505cda7e2c824b",
         .strip = 1,
     },
     .media = .{
