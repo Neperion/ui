@@ -394,7 +394,7 @@ draw_text := proc(t: Target, clip: Area, fonts: *mut Fonts, text: *[]u8, tc: Tex
         return;
     }
     pen := tc.x;
-    prev: u32 = 0;
+    prev: ?char = null;
     i: usize = 0;
     while i < bytes.len {
         (code:, n:) = fonts_mod.decode_utf8(bytes, i);

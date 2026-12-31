@@ -237,7 +237,7 @@ Popup := struct {
 
 // What the keyboard gave: a character typed, or a key that went down (or
 // repeats).
-Typed := union { char: u32, key: media.KeyEvent };
+Typed := union { char: char, key: media.KeyEvent };
 
 // The input of one frame, from its events. A frame shows one step of them,
 // so that nothing in it hides or overtakes something else: one button that
@@ -269,7 +269,7 @@ Input.key := proc(this: *Self, k: media.Key) -> bool {
 };
 
 // The first character typed (null: none).
-Input.first_char := proc(this: *Self) -> ?u32 {
+Input.first_char := proc(this: *Self) -> ?char {
     for t: in this*.typed.elems {
         if t*.char => c: { return c }
     }

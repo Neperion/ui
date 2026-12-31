@@ -23,7 +23,7 @@ let_go := proc(p: [2]f32) -> Ev { return .{ .button = .{ .button = .left, .down 
 key := proc(k: media.Key, mods: media.Mods = NO_MODS) -> Ev { return .{ .key = .{ .key = k, .down = true, .repeat = false, .mods = mods } } };
 key_up := proc(k: media.Key, mods: media.Mods = NO_MODS) -> Ev { return .{ .key = .{ .key = k, .down = false, .repeat = false, .mods = mods } } };
 again := proc(k: media.Key) -> Ev { return .{ .key = .{ .key = k, .down = true, .repeat = true, .mods = NO_MODS } } };
-text := proc(c: u32) -> Ev { return .{ .text = c } };
+text := proc(c: char) -> Ev { return .{ .text = c } };
 wheel := proc(dy: f32) -> Ev { return .{ .wheel = .{ .dx = 0.0, .dy = dy } } };
 
 still := proc() -> f64 { return 100.0 };
@@ -183,7 +183,7 @@ Person.act := proc(this: *mut Self, app: *App) {
             for _ in 0..this*.r.below(u32, 4) + 1 {
                 n := this*.r.below(u16, 26);
                 this.add(key(media.Key.from(4 + n)));
-                this.add(text(u32.from(n) + 'a'));
+                this.add(text(char.from(u32.from(n) + 'a')));
                 this.add(key_up(media.Key.from(4 + n)));
             }
         }

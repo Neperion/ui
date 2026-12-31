@@ -83,7 +83,7 @@ KEYS := [
     media.Key{ .z },
     media.Key{ .left_alt },
 ];
-TYPED: [15]u32 = ['a', ' ', 'Z', '0', '-', '.', 0xe9, 0x301, 0x5d0, 0x627, 0x1f600, 0x200d, 0xfe0f, 0x4e2d, 0];
+TYPED: [15]char = ['a', ' ', 'Z', '0', '-', '.', 'é', '\u{301}', 'א', 'ا', '😀', '\u{200d}', '\u{fe0f}', '中', '\u{0}'];
 PADS := [
     media.PadButton{ .south },
     media.PadButton{ .east },

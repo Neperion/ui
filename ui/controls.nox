@@ -434,7 +434,7 @@ jump_to := proc(this: *mut Ui, id: u64, items: *[]*str, from: usize) -> ?usize {
     if this*.jump_id != id or this*.now - this*.jump_at > JUMP_SECONDS { this*.jump mut&.clear() }
     for t: in input*.typed.elems {
         c := t*.char orelse continue;
-        if c < 0x20 or c == 0x20 and this*.jump&.len() == 0 { continue }
+        if c < ' ' or c == ' ' and this*.jump&.len() == 0 { continue }
         oom(this*.jump mut&.append_char(this*.a, c));
     }
     this*.jump_id = id;
@@ -579,7 +579,7 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     old := value*;
     input := this*.input&;
     // typing a number in it starts the text field
-    if this*.number_edit != id and this*.focus == id and starts_number(input.first_char()? orelse 0) {
+    if this*.number_edit != id and this*.focus == id and starts_number(input.first_char()? orelse ' ') {
         this*.number_edit = id;
         this*.number_text mut&.clear();
         m := this.recall(id);
@@ -703,7 +703,7 @@ trim := proc(text: *[]u8) -> *[]u8 {
     return text[lo..hi];
 };
 
-starts_number := proc(c: u32) -> bool {
+starts_number := proc(c: char) -> bool {
     return c >= '0' and c <= '9' or c == '-' or c == '.' or c == '+';
 };
 

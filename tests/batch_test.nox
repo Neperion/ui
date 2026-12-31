@@ -407,7 +407,7 @@ memory_check := proc() {
             v := rng mut&.next();
             p* = .{ .r = u8.truncate(v), .g = u8.truncate(v >> 8), .b = 90, .a = 255 };
         }
-        bytes := image.jpeg.encode_with(counting, pic&, .{ .chroma = .full }).ok orelse panic("no memory");
+        bytes := image.jpeg.encode(counting, pic&, .{ .chroma = .full }).ok orelse panic("no memory");
         defer counting.free(bytes);
         write(dir&, "wide.jpg"&, bytes);
     }

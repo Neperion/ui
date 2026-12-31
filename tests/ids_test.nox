@@ -85,8 +85,8 @@ App.click := proc(this: *mut Self, p: [2]f32) {
 };
 
 App.type_text := proc(this: *mut Self, text: *str) {
-    for c: in text {
-        e := [Ev{ .text = u32.from(c*) }];
+    with it := text.chars() while it mut&.next()? => c: {
+        e := [Ev{ .text = c }];
         this.frame(e&[..]);
     }
 };

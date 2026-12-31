@@ -6,6 +6,11 @@ which may break code. What does is marked **breaking** here.
 
 ## Unreleased
 
+- A character is a `char`, Nox's new type for one, where it was a `u32`
+  (**breaking**): what was typed (`Typed.char`, `Input.first_char`) and
+  what `Fonts.glyph` and `BitmapFont.glyph` take. The character before,
+  for kerning, is `null` at the start of a line, not 0. ui needs a Nox
+  that has `char`, and media's version with it.
 - **Events keep their order**, however many come in a frame: two clicks
   between two frames are two clicks.
 - **Widgets with the same name each get their own id** (breaking for a

@@ -65,13 +65,13 @@ main := proc() -> Result(Error, i32) {
     check(p*.fonts&.get(go)*.px, 30.0, "TrueType face at 30 px"&);
     check(p*.fonts&.get(.regular)*.px, 14.0, "the widgets' font unchanged"&);
 
-    g := p*.fonts mut&.glyph(big, 0, 'A');
+    g := p*.fonts mut&.glyph(big, null, 'A');
     check(f32.from(g.w), 8.0, "A's glyph width at 16 px"&);
     check(f32.from(g.h), 12.0, "A's glyph height at 16 px"&);
     check(f32.from(g.top), -12.0, "A's glyph top at 16 px"&);
     check(f32.from(g.pixels[g.stride * 5 + 3]*), 255.0, "A's coverage inside"&);
     // the same glyph again comes from the atlas, at the same place
-    g2 := p*.fonts mut&.glyph(big, 0, 'A');
+    g2 := p*.fonts mut&.glyph(big, null, 'A');
     check(f32.from(g2.w), f32.from(g.w), "A found again in the atlas"&);
 
     // laid out and drawn: the label is as big as the face says, and lit
@@ -100,18 +100,18 @@ main := proc() -> Result(Error, i32) {
         defer a.free(emoji);
         if f mut&.add_fallback(emoji, 0, .emoji) == .err { panic("add_fallback emoji") }
         go_font := media_text.Font.parse(regular).ok orelse panic("Go");
-        omega := go_font&.advance(go_font&.glyph_index(0x3A9)) * go_font&.scale(14.0);
+        omega := go_font&.advance(go_font&.glyph_index('Ω')) * go_font&.scale(14.0);
         ab := f&.get(.regular).measure("AB"&);
         check(f&.get(.regular).measure("AΩB"&), ab + omega, "AΩB: A and B from Inter, Ω from Go"&);
         check(f32.from(u32.from(before != ab + omega)), 1.0, "without the fallback Ω was Inter's missing glyph"&);
-        og := f mut&.glyph(.regular, 'A', 0x3A9);
+        og := f mut&.glyph(.regular, 'A', 'Ω');
         check(og.advance, omega, "Ω's glyph advance"&);
         check(f32.from(u32.from(og.w > 4 and !og.color)), 1.0, "Ω drawn, in coverage"&);
         check(f32.from(u32.from(og.kern == 0.0)), 1.0, "no kerning across fonts"&);
-        joiner := f mut&.glyph(.regular, 0, 0x200D);
+        joiner := f mut&.glyph(.regular, null, '\u{200d}');
         check(joiner.advance + f32.from(joiner.w), 0.0, "a zero width joiner is nothing"&);
         check(f&.get(.regular).measure("A\u{200D}B"&), ab, "and measures nothing"&);
-        eg := f mut&.glyph(.regular, 0, 0x1F600);
+        eg := f mut&.glyph(.regular, null, '😀');
         check(f32.from(u32.from(eg.color)), 1.0, "the emoji is a colour glyph"&);
         check(f32.from(eg.w), 18.0, "the emoji's width at 14 px (136 * 14 / 109)"&);
         yellow: u32 = 0;
@@ -240,7 +240,7 @@ main := proc() -> Result(Error, i32) {
         key2 := f&.key(noto);
         f mut&.set_variations(noto, [ui.Variation{ .axis = "wght"&, .value = 900.0 }]&);
         check(f32.from(u32.from(f&.key(noto) == key2)), 1.0, "not moved: glyphs kept"&);
-        g := f mut&.glyph(noto, 0, u32.from('H'));
+        g := f mut&.glyph(noto, null, 'H');
         check(f32.from(u32.from(g.w > 10)), 1.0, "H drawn black"&);
     }
 
@@ -250,7 +250,7 @@ main := proc() -> Result(Error, i32) {
     if builtin.target.os != .linux or std.fs.exists(s, wqy) {
         f := ui.Fonts.builtin(a);
         defer f mut&.drop();
-        g := f mut&.glyph(.regular, 0, 0x4E2D);
+        g := f mut&.glyph(.regular, null, '中');
         check(f32.from(u32.from(g.w > 6 and g.advance > 10.0)), 1.0, "中 from the system's fonts"&);
         w := f&.get(.regular).measure("中文"&);
         check(f32.from(u32.from(w > 20.0)), 1.0, "中文 measured with them"&);

@@ -436,12 +436,11 @@ Edit.keys := proc(this: *mut Self) -> bool {
     u*.typing_in = u*.focus;
     for typed: in input*.typed.elems {
         if typed*.char => c: {
-            if c >= 32 and c != 127 {
+            if c >= ' ' and c != '\u{7f}' {
                 buffer: [4]u8;
-                if unicode.utf8_encode(c, buffer mut&).ok => n: {
-                    (lo:, hi:) = this.range();
-                    this.replace(lo, hi, (*str).from_unchecked(buffer&[0..n]), 3 if c == ' ' else 1);
-                }
+                n := unicode.utf8_encode(c, buffer mut&);
+                (lo:, hi:) = this.range();
+                this.replace(lo, hi, (*str).from_unchecked(buffer&[0..n]), 3 if c == ' ' else 1);
             }
         }
         k := typed*.key orelse continue;

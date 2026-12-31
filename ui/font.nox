@@ -45,12 +45,12 @@ INTER := builtin.read_file("../fonts/Inter-Regular-ui.otf");
 INTER_SEMIBOLD := builtin.read_file("../fonts/Inter-SemiBold-ui.otf");
 BUILTIN_PX: f32 = 14.0;
 
-// The code point at byte `i` and its length in bytes (U+FFFD, 1 for bad bytes).
-decode_utf8 := proc(text: *[]u8, i: usize) -> (u32, usize) {
+// The character at byte `i` and its length in bytes (U+FFFD, 1 for bad bytes).
+decode_utf8 := proc(text: *[]u8, i: usize) -> (char, usize) {
     if std.unicode.utf8_decode(text[i..]).ok => d: {
-        return (d.code_point, d.len);
+        return (d.char, d.len);
     }
-    return (0xfffd, 1);
+    return (std.unicode.replacement, 1);
 };
 
 // One glyph of a picture font: where it is in the picture, and how it
@@ -81,7 +81,8 @@ BitmapFont := struct {
 };
 
 // The glyph of a character, the question mark's when it has none.
-BitmapFont.glyph := proc(this: *Self, code: u32) -> BitmapGlyph {
+BitmapFont.glyph := proc(this: *Self, character: char) -> BitmapGlyph {
+    code := u32.from(character);
     c := code if code < u32.truncate(u64.from(this*.glyphs.len)) else u32.from('?');
     g := this*.glyphs[usize.from(c)]*;
     if g.w == 0 and g.advance == 0.0 and c != u32.from('?') and usize.from('?') < this*.glyphs.len { return this*.glyphs[usize.from('?')]* }
@@ -443,10 +444,10 @@ Fonts.key := proc(this: *Self, f: Font) -> u64 {
 };
 
 // A character's glyph, drawn into the atlas the first time, in device
-// pixels. `prev` is the character before it on the line (0 at the start),
-// for kerning.
+// pixels. `prev` is the character before it on the line (null at the
+// start), for kerning.
 // `color` is the text's, for colour glyphs that take it.
-Fonts.glyph := proc(this: *mut Self, f: Font, prev: u32, code: u32, color: types.Color = .{ .r = 0, .g = 0, .b = 0 }) -> GlyphImage {
+Fonts.glyph := proc(this: *mut Self, f: Font, prev: ?char, code: char, color: types.Color = .{ .r = 0, .g = 0, .b = 0 }) -> GlyphImage {
     face := this.get(f);
     switch face*.source {
         .outline => font: do { return this.outline_glyph(face, font&, prev, code, color) }
@@ -455,7 +456,7 @@ Fonts.glyph := proc(this: *mut Self, f: Font, prev: u32, code: u32, color: types
 };
 
 // Internal.
-Fonts.outline_glyph := proc(this: *mut Self, face: *Face, font: *text.Font, prev: u32, code: u32, color: types.Color) -> GlyphImage {
+Fonts.outline_glyph := proc(this: *mut Self, face: *Face, font: *text.Font, prev: ?char, code: char, color: types.Color) -> GlyphImage {
     gid := font.glyph_index(code);
     px := face*.px * this*.scale;
     if gid == 0 {
@@ -469,7 +470,8 @@ Fonts.outline_glyph := proc(this: *mut Self, face: *Face, font: *text.Font, prev
         }
     }
     k := font.scale(px);
-    kern := font.kerning(font.glyph_index(prev), gid) * k if prev != 0 else 0.0;
+    kern: f32 = 0.0;
+    if prev? => p: { kern = font.kerning(font.glyph_index(p), gid) * k }
     return this.drawn(font, face*.id, gid, px, kern, face*.color, color);
 };
 
@@ -534,14 +536,14 @@ Fonts.drawn := proc(this: *mut Self, font: *text.Font, id: u32, gid: u32, px: f3
 // (bilinear, as a game's renderer samples it) into the atlas the first
 // time. Picture fonts have no kerning.
 // Internal.
-Fonts.bitmap_glyph := proc(this: *mut Self, face: *Face, b: *BitmapFont, code: u32) -> GlyphImage {
+Fonts.bitmap_glyph := proc(this: *mut Self, face: *Face, b: *BitmapFont, code: char) -> GlyphImage {
     g := b.glyph(code);
     k := face*.px * this*.scale / b*.px;
     advance := g.advance * k;
     none := GlyphImage{ .pixels = std.mem.empty(u8), .stride = 0, .w = 0, .h = 0, .left = 0, .top = 0, .advance = advance, .kern = 0.0 };
     if g.w == 0 or g.h == 0 { return none }
     atlas := this*.atlas mut&;
-    key := atlas_key(face*.id, code, face*.px * this*.scale);
+    key := atlas_key(face*.id, u32.from(code), face*.px * this*.scale);
     e: text.AtlasGlyph = undefined;
     if atlas*.glyphs&.get(key)? => known: {
         e = known;
@@ -636,7 +638,7 @@ Fallbacks := struct {
     a: Allocator,
     fonts: List(Fallback) = .{ },
     given: usize = 0,                   // the program's, first in `fonts`
-    found: HashMap(u32, u16) = .{ },    // a character: its font's number + 1; 0: none has it
+    found: HashMap(char, u16) = .{ },    // a character: its font's number + 1; 0: none has it
     system: bool = true,                // look for the system's fonts (false: only the program's)
     looked: bool = false,               // looked for them
     color_atlas: text.ColorAtlas,       // width 0 until a colour glyph is drawn
@@ -683,7 +685,7 @@ Fallbacks.colors := proc(this: *mut Self) -> *mut text.ColorAtlas {
 };
 
 // The number of the fallback font that has character `code`, or null.
-Fallbacks.find := proc(this: *mut Self, code: u32) -> ?usize {
+Fallbacks.find := proc(this: *mut Self, code: char) -> ?usize {
     if this*.found&.get(code)? => k: {
         if k == 0 { return null }
         return usize.from(k) - 1;
@@ -718,7 +720,7 @@ Fallbacks.find := proc(this: *mut Self, code: u32) -> ?usize {
     return got;
 };
 
-Fallbacks.search := proc(this: *mut Self, code: u32, kind: text.FontKind) -> ?usize {
+Fallbacks.search := proc(this: *mut Self, code: char, kind: text.FontKind) -> ?usize {
     for f: in this*.fonts.elems, i: usize in 0.. {
         if f*.kind == kind and this.has(i, code) { return i }
     }
@@ -726,7 +728,7 @@ Fallbacks.search := proc(this: *mut Self, code: u32, kind: text.FontKind) -> ?us
 };
 
 // Whether fallback `i` has character `code` (read now if it wasn't).
-Fallbacks.has := proc(this: *mut Self, i: usize, code: u32) -> bool {
+Fallbacks.has := proc(this: *mut Self, i: usize, code: char) -> bool {
     if i >= 0xff { return false }       // the atlas numbers no more
     f := this*.fonts.elems[i];
     if !f*.tried {
@@ -773,7 +775,8 @@ Fallbacks.look := proc(this: *mut Self) {
 
 // Characters drawn as nothing when the font hasn't them (joiners, marks
 // of direction, variation selectors...).
-ignorable := proc(code: u32) -> bool {
+ignorable := proc(c: char) -> bool {
+    code := u32.from(c);
     return code == 0x00ad or code == 0x034f or code >= 0x200b and code <= 0x200f or code >= 0x202a and code <= 0x202e or code >= 0x2060 and code <= 0x206f or code >= 0xfe00 and code <= 0xfe0f or code == 0xfeff or code >= 0x180b and code <= 0x180f or code >= 0xe0000 and code <= 0xe0fff;
 };
 
@@ -837,7 +840,8 @@ complex := proc(bytes: *[]u8) -> bool {
             i += 1;
             continue;
         }
-        (c:, n:) = decode_utf8(bytes, i);
+        (ch:, n:) = decode_utf8(bytes, i);
+        c := u32.from(ch);
         i += n;
         if c >= 0x0300 and c <= 0x036f or c >= 0x0590 and c <= 0x0dff or c >= 0x0e00 and c <= 0x0eff or c >= 0x1000 and c <= 0x109f or c >= 0x1780 and c <= 0x18af or c >= 0x1ab0 and c <= 0x1aff or c >= 0x1dc0 and c <= 0x1dff or c >= 0x200c and c <= 0x200f or c >= 0x202a and c <= 0x202e or c >= 0x2066 and c <= 0x2069 or c == 0x20e3 or c >= 0x20d0 and c <= 0x20ff or c >= 0xfb1d and c <= 0xfdff or c >= 0xfe00 and c <= 0xfe0f or c >= 0xfe20 and c <= 0xfe2f or c >= 0xfe70 and c <= 0xfeff or c >= 0x10800 and c <= 0x10fff or c >= 0x1f1e6 and c <= 0x1f1ff or c >= 0x1f3fb and c <= 0x1f3ff or c >= 0xe0020 and c <= 0xe007f {
             return true;
@@ -991,11 +995,12 @@ grapheme_font := proc(fb: *mut Fallbacks, font: *text.Font, g: *[]u8) -> u16 {
     emoji := false;
     i := n;
     while i < g.len {
-        (c:, m:) = decode_utf8(g, i);
+        (part:, m:) = decode_utf8(g, i);
+        c := u32.from(part);
         i += m;
         if c == 0xfe0f or c == 0x20e3 or c == 0x200d or c >= 0x1f3fb and c <= 0x1f3ff or c >= 0xe0020 and c <= 0xe007f { emoji = true }
     }
-    if code >= 0x1f1e6 and code <= 0x1f1ff { emoji = true }
+    if code >= '\u{1f1e6}' and code <= '\u{1f1ff}' { emoji = true }
     if emoji and !text.has_color(font) {
         if fb*.system and !fb*.looked { fb.look() }
         if fb.search(code, .emoji)? => k: { return u16.truncate(u64.from(k)) + 1 }
