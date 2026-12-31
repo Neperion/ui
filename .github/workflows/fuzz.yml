@@ -1,0 +1,52 @@
+# Once a week, a long search for markdown, theme files, words and dock
+# layouts that make ui panic, leak or never end, and for a use of the
+# examples that does (point 1 of Nox's docs/reference/libraries.md): two
+# minutes for each fuzz test. An input that fails is in the run's artifacts:
+# put it in tests/testdata/fuzz, in the folder it names, and `nox test` runs
+# it from then on.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ui
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/nox
+          path: nox
+      - name: Build Nox
+        run: cd nox && sh bootstrap/build.sh
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libwayland-dev libasound2-dev
+      - name: The packages that ui uses
+        working-directory: ui
+        run: ../nox/bin/nox fetch
+      - name: Two minutes for each test
+        working-directory: ui
+        run: |
+          failed=
+          for file in $(grep -l "fuzz(" tests/*.nox); do
+            echo "== $file"
+            ../nox/bin/nox test -O safe "$file" --fuzz=2m || failed="$failed $file"
+          done
+          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
+      - name: Keep the inputs that failed
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-inputs
+          path: ui/tests/testdata/fuzz
