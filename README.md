@@ -62,26 +62,80 @@ subset, and a typed theme.
 ## Getting started
 
 You need [Nox](https://github.com/Neperion/nox) (its README says how to
-install it or build it from source with a C compiler) and a C compiler.
-ui uses [media](https://github.com/Neperion/media) for windows, input,
-the clipboard and fonts, and [gpu](https://github.com/Neperion/gpu) only
-when it draws on the GPU (`ui_gpu.nox`). Its `build.nox` names both, at a
-known commit, and Nox fetches them when it first builds ui.
+install it or build it from source) and a C compiler. On Linux, windows
+need `libwayland-dev libxcb1-dev libasound2-dev`. In your program's folder:
+
+```sh
+nox fetch --save ui https://github.com/Neperion/ui/archive/COMMIT.tar.gz
+nox fetch --save media https://github.com/Neperion/media/archive/d20fb1e09fe21961054145a6bb988cf0351c47c3.tar.gz
+```
+
+COMMIT is the newest one of [ui's page](https://github.com/Neperion/ui/commits/main).
+[media](https://github.com/Neperion/media) opens the window; this is the
+commit that ui uses itself, so that both talk about the same window. This
+downloads them and writes them into the program's `build.nox`. Then, in
+`counter.nox`:
+
+```nox
+std := import("std.nox");
+using std.prelude;
+media := import("media");
+ui := import("ui");
+
+main := proc() -> Result(media.MediaError) {
+    a := std.heap.allocator;
+    win := try media.Window.open(.{ .title = "Counter"&, .size = [320, 160], .scaled = true });
+    defer win mut&.close();
+    u := ui.Ui.new(a, ui.Theme.light());
+    defer u mut&.drop();
+    u mut&.use_window(win mut&);                    // the clipboard, the pointer's shape
+    pixels: List(u32) = .{ };
+    defer pixels mut&.drop(a);
+    count := 0;                                     // the program's own data
+    events: [64]media.Event = undefined;
+
+    while true {
+        // sleep until something happens, unless something still moves
+        got := win mut&.poll(events mut&[..]) if u&.busy() else win mut&.wait(events mut&[..]);
+        for e: in got {
+            if e* == .quit { return .ok }
+        }
+
+        // what the window shows, from the program's data
+        size := win&.size();
+        u.scale = win&.scale();
+        u mut&.begin(size, got);
+        u mut&.panel(.{ .width = .grow, .height = .grow, .align_x = .center, .align_y = .center }, proc() {
+            u mut&.label(f"Clicked {count} times");
+            if u mut&.button_primary("Click me") { count += 1 }
+        });
+        list := u mut&.end();
+
+        // draw it
+        if pixels mut&.resize(a, usize.from(size[0]) * usize.from(size[1])) == .err { std.panic("out of memory") }
+        ui.render(list, u.fonts mut&, pixels.elems, size[0], size[1]);
+        win mut&.present(pixels.elems, size[0], size[1]);
+    }
+};
+```
+
+`nox run counter.nox` opens a window with a button that counts its clicks.
+The [tutorials](https://neperion.github.io/ui/tutorials/) go on from here,
+and `examples/` has a program for each part of ui: `nox run
+examples/gallery.nox`, in a clone of this repository, shows every widget
+with the call that makes it.
 
 ## Use
-
-Name ui in your program's `build.nox` (`nox fetch --save ui URL` with an
-archive of a commit), then import it by name:
 
 ```nox
 ui := import("ui");
 ui_gpu := import("ui/ui_gpu.nox");      // to draw on the GPU
 ```
 
-A program that uses media or gpu itself should name the same commits as
-ui's `build.nox`, so that both use one copy (one `media.Event`, one
-`gpu.Device`). To work on ui beside a program, point the program's entry
-at a folder: `.ui = .{ .path = "../ui" }`.
+A program that draws on the GPU names [gpu](https://github.com/Neperion/gpu)
+in its `build.nox` too, at the commit in ui's `build.nox`. To work on ui
+beside a program, point the program's entry at a folder:
+`.ui = .{ .path = "../ui" }`.
 
 ### A frame
 
@@ -359,12 +413,12 @@ from `media.Appearance`; `Ui.follow_look = false` keeps the program's.
 
 ### Drawing on the GPU
 
-`ui_gpu.nox` draws a frame with gpu (which sits next to ui). It is
-apart from `ui.nox` because gpu needs wgpu-native to build on the
-desktop; a program drawing on the processor doesn't.
+`ui_gpu.nox` draws a frame with gpu. It is apart from `ui.nox` because gpu
+comes with wgpu-native on the desktop; a program drawing on the processor
+doesn't need it.
 
 ```nox
-ui_gpu := import("../ui/ui_gpu.nox");
+ui_gpu := import("ui/ui_gpu.nox");
 r := ui_gpu.Renderer.new(allocator, device, format);   // a surface's format, say
 ...each frame:
 list := u mut&.end();
@@ -768,6 +822,36 @@ prints the tree as text (`dump`: a line a node, its role, name, value and
 states). `examples/gallery.nox` shows every widget with the call that
 makes it, and the inspector (F12).
 
+## Speed
+
+A frame of 1920x1080 described, laid out and drawn on the processor, on one
+core of a 2.1 GHz Xeon (`nox test -O fast tests/speed_test.nox --bench`):
+
+| Frame | Time |
+|---|---|
+| Every widget (the gallery) | 8.7 ms |
+| A thousand widgets, in a hundred rows | 5.4 ms |
+| A list of a million rows | 2.3 ms |
+| A hundred wrapped paragraphs, 20,000 characters | 133 ms |
+
+A program that waits for events while `Ui.busy` is false, as the one above,
+takes no time while nothing happens. Text that is wrapped is measured again
+each frame, which is why a long page is slow; that is being changed. A
+`Ui.text_area` lays out the lines in view only.
+
+## Limits
+
+| What | At most |
+|---|---|
+| Panes in one group of tabs of a `Dock` | 16 (the next one floats) |
+| Menus inside menus that the keys walk | 8 |
+| Toasts shown at once | 5 (the oldest goes) |
+| Undo in a text field | 200 steps, 4 MB of text |
+
+Lists, tables, trees and text areas take as many items as there is memory
+for what is in view. A program that runs out of memory stops with "ui: out
+of memory": the widgets have no way to say so.
+
 ## Layout of the repository
 
 - `ui.nox`: what programs import.
@@ -814,13 +898,15 @@ makes it, and the inspector (F12).
 
 ## Tests
 
-From the repository's root, with the media library (`media`) next to it:
+From the repository's root, with a clone of [media](https://github.com/Neperion/media)
+next to it, at the commit in `build.nox` (the tests read its test fonts):
 
 ```sh
 nox run tests/layout_test.nox     # sizes, places, wrapping, as numbers
 nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, replayed as events
 nox run tests/order_test.nox      # events that come together do what they do one at a time: named cases and random sessions
 nox run tests/ids_test.nox        # names that are there twice, labels that change, items that come and go, the mistakes ui tells of
+nox test -O safe tests/sessions_test.nox    # every example used at random, thousands of frames: no panic, no memory left behind
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)
 nox run tests/edit_test.nox       # text fields and areas: characters, words, clicks, undo, passwords, lines, input methods, the pointer
 nox run tests/controls_test.nox   # tooltips, dialogs, dropdowns, numbers, toasts... with a made-up clock
@@ -828,14 +914,17 @@ nox run tests/reach_test.nox      # the arrows, a gamepad (made-up events), menu
 nox run tests/look_test.nox       # grids, wrapping, aspect, scrolling both ways, motion with a made-up clock, theme files
 nox run tests/rich_test.nox       # rich text, markdown, links clicked, ui's words in a field's menu and a confirmation
 nox test -O safe tests/markdown_fuzz.nox --fuzz=1m    # markdown of any bytes: looks for text that stops ui
+nox test -O safe tests/files_fuzz.nox --fuzz=1m       # theme files, words and dock layouts of any bytes
 nox run tests/access_test.nox     # what screen readers are told and what they ask, the system's text size, contrast and motion
 nox run tests/desk_test.nox       # drag and drop, docking, the layout as text, files dropped, file dialogs, links (and a picture)
 nox run tests/driver_test.nox     # the test driver on two examples
 nox run tests/batch_test.nox      # the worker example: its limits, stopping and going on, real pictures, its window
 nox run tests/gallery_test.nox    # the widget gallery and the inspector, through the driver (and pictures)
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
-nox run tests/render_test.nox     # the demo drawn into /tmp/ui-builtin.png and /tmp/ui-truetype.png (or the directory after --)
-nox run tests/render_gpu_test.nox WGPU_FLAGS    # the GPU's pictures against the processor's (gpu next to it too)
+nox run tests/render_test.nox     # the demo drawn into ui-builtin.png and ui-truetype.png, in the directory after -- (or the system's for temporary files)
+nox test tests/speed_test.nox     # how long a frame takes (with -O fast and --bench)
+nox run tests/readme.nox          # the program of Getting started, built and run
+nox run tests/render_gpu_test.nox # the GPU's pictures against the processor's
 ```
 
 In a page: `nox build --target wasm32-freestanding -O fast examples/page.nox -o examples/web/page.wasm` and
@@ -855,8 +944,9 @@ In a page: build `examples/access.nox` for `wasm32-freestanding` and run `tests/
 
 The website: `sh site/build.sh`, then `node tests/page/site.mjs _site`.
 
-WGPU_FLAGS are wgpu-native's, as in gpu's README. Without a GPU, Mesa's
-lavapipe (`VK_ICD_FILENAMES=.../lvp_icd.json`) runs them on the processor.
+Without a graphics card, Mesa's lavapipe
+(`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`) runs the GPU's
+on the processor.
 
 On Linux without a screen: `Xvfb :7 &`, `DISPLAY=:7 nox run examples/settings.nox`,
 input with `xdotool`.

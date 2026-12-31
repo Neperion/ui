@@ -18,7 +18,7 @@ types := import("types.nox");
 core := import("core.nox");
 access := import("access.nox");
 drag := import("drag.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 Ui := drag.Ui;
 Role := access.Role;
@@ -342,16 +342,34 @@ dump_node := proc(tree: *Tree, i: u32, depth: usize, a: Allocator, s: *mut Strin
     if n*.number? => r: { ok = ok and s.print(a, f" = {r.value}") == .ok }
     marks: [8]*str = undefined;
     nm: usize = 0;
-    if n*.toggle == .on { marks[nm] = "on"&; nm += 1 }
-    if n*.toggle == .off { marks[nm] = "off"&; nm += 1 }
-    if n*.selected == true { marks[nm] = "selected"&; nm += 1 }
+    if n*.toggle == .on {
+        marks[nm] = "on"&;
+        nm += 1;
+    }
+    if n*.toggle == .off {
+        marks[nm] = "off"&;
+        nm += 1;
+    }
+    if n*.selected == true {
+        marks[nm] = "selected"&;
+        nm += 1;
+    }
     if n*.expanded? => e: {
         marks[nm] = "open"& if e else "closed"&;
         nm += 1;
     }
-    if tree*.focus == i { marks[nm] = "focus"&; nm += 1 }
-    if n*.disabled { marks[nm] = "disabled"&; nm += 1 }
-    if n*.offscreen { marks[nm] = "out of view"&; nm += 1 }
+    if tree*.focus == i {
+        marks[nm] = "focus"&;
+        nm += 1;
+    }
+    if n*.disabled {
+        marks[nm] = "disabled"&;
+        nm += 1;
+    }
+    if n*.offscreen {
+        marks[nm] = "out of view"&;
+        nm += 1;
+    }
     if nm > 0 {
         ok = ok and s.append(a, " ["&) == .ok;
         for m: in marks&[0..nm], k: usize in 0.. {

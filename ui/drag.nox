@@ -27,7 +27,7 @@ using std.prelude;
 types := import("types.nox");
 core := import("core.nox");
 widgets := import("widgets.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 Ui := widgets.Ui;
 
@@ -150,8 +150,13 @@ drop_on := proc(this: *mut Ui, i: u32, kind: *str, how: u8) -> ?Drop {
     }
     if this*.dropped { this*.changed = true }
     return .{
-        .value = d*.value, .source = d*.source, .dropped = this*.dropped, .at = at, .size = [m.rect.w, m.rect.h],
-        .after = after, .system = d*.system,
+        .value = d*.value,
+        .source = d*.source,
+        .dropped = this*.dropped,
+        .at = at,
+        .size = [m.rect.w, m.rect.h],
+        .after = after,
+        .system = d*.system,
     };
 };
 

@@ -285,6 +285,23 @@ ThemeError := union {
     bad_base: u32,              // `base` is not dark or light
 };
 
+// What the error means, in a few words: `e.describe()`. Its line is `e.line()`.
+ThemeError.describe := proc(self: Self) -> *str {
+    switch self {
+        .unknown_key do { return "no such key"& }
+        .bad_value do { return "a value that doesn't read"& }
+        .bad_line do { return "a line without `key = value`"& }
+        .bad_base do { return "`base` is dark or light"& }
+    }
+};
+
+// The line of the text it is on, from 1.
+ThemeError.line := proc(self: Self) -> u32 {
+    switch self {
+        .unknown_key, .bad_value, .bad_line, .bad_base => n: do { return n }
+    }
+};
+
 // A theme from the text of a theme file: `key = value` lines, over the dark
 // theme or, with `base = light`, the light one. Keys are the fields' names
 // (`accent`, `button.radius`), and `Theme.write` writes every one of them.

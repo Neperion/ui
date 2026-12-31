@@ -2,10 +2,8 @@
 // (examples/web/, which falls back to examples/page.nox without it) or in
 // a window.
 //
-//     nox run examples/page_gpu.nox WGPU_FLAGS           (close the window to quit)
+//     nox run examples/page_gpu.nox           (close the window to quit)
 //     nox build --target wasm32-freestanding -O fast examples/page_gpu.nox -o examples/web/page_gpu.wasm --js examples/web/page_gpu.js
-//
-// WGPU_FLAGS: wgpu-native's, as in gpu's README.
 std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");

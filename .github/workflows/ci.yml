@@ -1,15 +1,26 @@
 name: CI
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
+# Only the newest commit is tested: a push to a pull request stops the run
+# of the push before it, and on main it takes the place of those waiting.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    runs-on: ubuntu-latest
-    env:
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
-      WGPU: https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,8 +35,90 @@ jobs:
           ref: ${{ steps.pins.outputs.media }}
       - uses: actions/checkout@v4
         with:
+          repository: Neperion/nox
+          path: nox
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Put gcc on the PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "${{ runner.temp }}\msys64\ucrt64\bin" >> $env:GITHUB_PATH
+      - id: nox
+        run: echo "sha=$(git -C nox rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: nox-cache
+        with:
+          path: nox/bin
+          key: nox-${{ runner.os }}-${{ runner.arch }}-${{ steps.nox.outputs.sha }}
+      - name: Build Nox
+        if: steps.nox-cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: cd nox && sh bootstrap/build.sh
+      - name: Build Nox (macOS)
+        if: steps.nox-cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
+        run: cd nox && sh bootstrap/build.sh --from seed
+      - name: Build Nox (Windows)
+        if: steps.nox-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: cmd
+        run: cd nox && call bootstrap\build.cmd --from seed
+      - name: Put Nox on the PATH
+        if: runner.os != 'Windows'
+        run: echo "$GITHUB_WORKSPACE/nox/bin" >> "$GITHUB_PATH"
+      - name: Put Nox on the PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "$env:GITHUB_WORKSPACE\nox\bin" >> $env:GITHUB_PATH
+      - name: Packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libwayland-dev libasound2-dev xvfb fonts-wqy-zenhei
+      - name: Tests
+        working-directory: ui
+        run: |
+          failed=
+          run() { echo "== $*"; "$@" || failed="$failed
+          $*"; }
+          # (none of these opens a window)
+          for t in layout input order ids tools edit controls look reach fonts rich access desk driver batch gallery draw render; do
+            run nox run tests/${t}_test.nox
+          done
+          run nox test -O safe tests/sessions_test.nox
+          run nox test -O safe tests/speed_test.nox
+          fuzz=
+          if [ "$RUNNER_OS" = Linux ]; then fuzz=--fuzz=20s; fi
+          run nox test -O safe tests/markdown_fuzz.nox $fuzz
+          run nox test -O safe tests/files_fuzz.nox $fuzz
+          if [ "$RUNNER_OS" = Linux ]; then run xvfb-run -a nox run tests/readme.nox; else run nox run tests/readme.nox; fi
+          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
+
+  # The GPU, screen readers, pages, and builds for the other systems
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      # Mesa's lavapipe: Vulkan on the processor
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ui
+      - id: pins
+        run: |
+          for p in media gpu; do
+            echo "$p=$(sed -n "s|.*Neperion/$p/archive/\([0-9a-f]*\)\.tar\.gz.*|\1|p" ui/build.nox)" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/media
+          path: media
+          ref: ${{ steps.pins.outputs.media }}
+      - uses: actions/checkout@v4
+        with:
           repository: Neperion/gpu
           path: gpu
+          ref: ${{ steps.pins.outputs.gpu }}
       - uses: actions/checkout@v4
         with:
           repository: Neperion/nox
@@ -36,7 +129,7 @@ jobs:
         id: nox-cache
         with:
           path: nox/bin
-          key: nox-${{ runner.os }}-${{ steps.nox.outputs.sha }}
+          key: nox-${{ runner.os }}-${{ runner.arch }}-${{ steps.nox.outputs.sha }}
       - name: Build Nox
         if: steps.nox-cache.outputs.cache-hit != 'true'
         run: cd nox && sh bootstrap/build.sh
@@ -48,45 +141,25 @@ jobs:
           # compiler-rt for wasm32 of the clang that `clang` runs (the runner's may be newer than Ubuntu's)
           v=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -1)
           sudo apt-get install -y libclang-rt-$v-dev-wasm32
-      - name: wgpu-native
-        run: curl -sSL "$WGPU" -o /tmp/wgpu.zip && mkdir -p /tmp/wgpu && unzip -q /tmp/wgpu.zip -d /tmp/wgpu
-      - name: Tests
+      # (imports: ui/access_atspi.nox and ui/access_mac.nox still use media's own D-Bus and Objective-C
+      # code. The first becomes a library, the second std.objc)
+      - name: Quality bar (docs/reference/libraries.md in Nox)
         working-directory: ui
-        run: |
-          mkdir -p /tmp/ui-out
-          nox run tests/layout_test.nox
-          nox run tests/input_test.nox
-          nox run tests/order_test.nox
-          nox run tests/ids_test.nox
-          nox run tests/tools_test.nox
-          nox run tests/edit_test.nox
-          nox run tests/controls_test.nox
-          nox run tests/look_test.nox
-          nox run tests/reach_test.nox
-          nox run tests/fonts_test.nox
-          nox run tests/rich_test.nox
-          nox test -O safe tests/markdown_fuzz.nox --fuzz=20s
-          nox run tests/access_test.nox
-          nox run tests/desk_test.nox -- /tmp/ui-out
-          nox run tests/driver_test.nox
-          nox run tests/batch_test.nox
-          nox run tests/gallery_test.nox -- /tmp/ui-out
-          nox run tests/draw_test.nox -- /tmp/ui-out
-          nox run tests/render_test.nox -- /tmp/ui-out
-          nox run tests/render_gpu_test.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
-            --cflag -L/tmp/wgpu/lib --cflag -Wl,-rpath,/tmp/wgpu/lib
+        run: nox run ../nox/tools/library.nox -- --skip imports --target x86_64-windows --target aarch64-macos --target wasm32-freestanding
+      - name: The GPU's pictures against the processor's
+        working-directory: ui
+        run: nox run tests/render_gpu_test.nox
       - name: The window example drawn by the GPU (Vulkan, then OpenGL)
         working-directory: ui
         run: |
-          nox build examples/settings_gpu.nox --cflag -I/tmp/wgpu/include -l wgpu_native \
-            --cflag -L/tmp/wgpu/lib --cflag -Wl,-rpath,/tmp/wgpu/lib -o /tmp/settings_gpu
+          nox build examples/settings_gpu.nox -o /tmp/settings_gpu
           xvfb-run -a /tmp/settings_gpu 60 | grep 'errors: 0$'
           VK_ICD_FILENAMES=/none.json xvfb-run -a /tmp/settings_gpu 60 | grep 'errors: 0$'
       - name: Screen readers on Linux (AT-SPI)
         working-directory: ui
         env:
           PYTHON: /usr/bin/python3
-        run: sh tests/access/atspi.sh /tmp/ui-out
+        run: mkdir -p /tmp/ui-out && sh tests/access/atspi.sh /tmp/ui-out
       - name: Build the examples (Windows, page)
         working-directory: ui
         run: |

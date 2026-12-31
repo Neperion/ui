@@ -287,7 +287,10 @@ Renderer.release := proc(this: *mut Self, id: ImageId) {
     if p*.group? => g: { g.drop() }
     if !p*.shown {
         if p*.view? => v: { v.drop() }
-        if p*.texture? => t: { t.destroy(); t.drop() }
+        if p*.texture? => t: {
+            t.destroy();
+            t.drop();
+        }
     }
     p* = .{ };
 };
@@ -334,7 +337,10 @@ Renderer.picture_group := proc(this: *mut Self, images: *[]Image, id: ImageId) -
 // Lets go of its textures and buffers.
 Renderer.drop := proc(this: *mut Self) {
     a := this*.a;
-    if this*.instances? => b: { b.destroy(); b.drop() }
+    if this*.instances? => b: {
+        b.destroy();
+        b.drop();
+    }
     for i: in 0..this*.pictures.elems.len { this.release(u32.from(i + 1)) }
     this*.pictures mut&.drop(a);
     if this*.group? => g: { g.drop() }
@@ -383,7 +389,10 @@ Renderer.draw := proc(
     q := this*.device.queue;
     n := this*.quads.elems.len;
     if n > this*.capacity {
-        if this*.instances? => old: { old.destroy(); old.drop() }
+        if this*.instances? => old: {
+            old.destroy();
+            old.drop();
+        }
         capacity: usize = 256;
         while capacity < n { capacity *= 2 }
         this*.instances = this*.device.buffer(.{
@@ -403,7 +412,10 @@ Renderer.draw := proc(
         while capacity < list.points.len { capacity *= 2 }
         this*.points = points_buffer(this*.device, capacity);
         this*.point_capacity = capacity;
-        if this*.group? => g: { g.drop(); this*.group = null }
+        if this*.group? => g: {
+            g.drop();
+            this*.group = null;
+        }
     }
     if list.points.len > 0 { q.write(this*.points, 0, list.points) }
     load: gpu.LoadOp = .load;

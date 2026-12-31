@@ -2,7 +2,7 @@
 // its widgets are all there and work, and the inspector shows the frame
 // and picks an element. Writes pictures of both.
 //
-//     nox run tests/gallery_test.nox [-- out-directory]    (default /tmp)
+//     nox run tests/gallery_test.nox [-- out-directory]    (default: the system's for temporary files)
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
@@ -35,7 +35,7 @@ picture := proc(d: *mut ui.Driver, a: Allocator, path: *[]u8) {
 main := proc() -> i32 {
     a := std.heap.allocator;
     args := std.process.args();
-    dir := args[1]* if args.len > 1 else "/tmp"&;
+    dir := args[1]* if args.len > 1 else std.fs.temp_dir();
     g: gallery.Gallery = .{ };
     defer g mut&.drop(a);
     u := ui.Ui.new(a, ui.Theme.dark());

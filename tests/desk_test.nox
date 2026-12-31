@@ -5,13 +5,13 @@
 // dropped from another program and chosen in a file dialog. Writes a
 // picture.
 //
-//     nox run tests/desk_test.nox [-- out-directory]    (default /tmp)
+//     nox run tests/desk_test.nox [-- out-directory]    (default: the system's for temporary files)
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
 desk := import("../examples/desk_demo.nox");
 image := import("media/image.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 W := 960;
 H := 640;
@@ -154,14 +154,19 @@ main := proc() -> Result(Error) {
     a := std.heap.allocator;
     s := std.Stream.blocking();
     args := std.process.args();
-    dir := args[1]* if args.len > 1 else "/tmp"&;
+    dir := args[1]* if args.len > 1 else std.fs.temp_dir();
     pixels := try a.alloc(u32, W * H);
     defer a.free(pixels);
     run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .t = desk.Desk.new(a) };
     run.u.motion = false;
     run.u.host = .{
-        .ctx = 0, .set_cursor = fake_cursor&, .text_input = fake_input&, .composition = fake_composition&,
-        .files = fake_files&, .choose_file = fake_choose&, .open_link = fake_link&,
+        .ctx = 0,
+        .set_cursor = fake_cursor&,
+        .text_input = fake_input&,
+        .composition = fake_composition&,
+        .files = fake_files&,
+        .choose_file = fake_choose&,
+        .open_link = fake_link&,
     };
     defer run.u mut&.drop();
     defer run.t mut&.drop();
@@ -279,6 +284,15 @@ main := proc() -> Result(Error) {
     r.check(!dock.read("dock 1 0\nsplit 0 4294967295 1 0.5 1 2\n"&), "a layout that doesn't hang together isn't read"&);
     r.check(!dock.read("hello\n"&) and dock.write(a).len == text.len, "nor what isn't one: the layout stays"&);
     r.idle();
+    r.idle();
+
+    // ---- a button in a floating pane that makes the dock anew
+    dock.float(desk.LAYOUT, .{ .x = 300.0, .y = 200.0, .w = 420.0, .h = 200.0 });
+    dock.float(desk.NOTES, .{ .x = 20.0, .y = 20.0, .w = 200.0, .h = 120.0 });
+    r.idle();
+    r.idle();
+    r.click("Reset"&);
+    r.check(!dock.floating(desk.LAYOUT) and !dock.floating(desk.NOTES) and dock.group_of(desk.NOTES) != null, "Reset pressed in a floating pane puts all back"&);
     r.idle();
 
     // ---- files from another program

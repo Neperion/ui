@@ -3,13 +3,13 @@
 // edges, the tree, the panes' bars, the log's wheel. Writes pictures of it
 // with menus open.
 //
-//     nox run tests/tools_test.nox [-- out-directory]    (default /tmp)
+//     nox run tests/tools_test.nox [-- out-directory]    (default: the system's for temporary files)
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
 tools := import("../examples/tools_demo.nox");
 image := import("media/image.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 W := 900;
 H := 600;
@@ -131,11 +131,50 @@ Run.picture := proc(this: *mut Self, a: Allocator, s: std.Stream, pixels: *mut [
     return .ok;
 };
 
+// Forty columns, and a table in a cell of another.
+wide := proc(r: *mut Run, a: Allocator) {
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    p := u mut&;
+    names: [40]*str = undefined;
+    columns: [40]ui.Column = undefined;
+    for n: in names mut&, c: in columns mut&, i: usize in 0.. {
+        n* = f"col {i}".allocate(a).ok orelse panic("out of memory");
+        c* = .{ .name = n*, .width = 50.0 + f32.from(u16.truncate(i)) };
+    }
+    defer {
+        for n: in names { a.free(n) }
+    }
+    inner := [ui.Column{ .name = "in 1"&, .width = 33.0 }, ui.Column{ .name = "in 2"&, .width = 34.0 }];
+    row: ?usize = null;
+    small_row: ?usize = null;
+    sort: ui.Sort = .{ };
+    small_sort: ui.Sort = .{ };
+    none: [0]media.Event = [];
+    for _ in 0..2 {
+        p.begin([4000, 300], none&);
+        _ = p.table("wide"&, .{ .width = .grow, .height = .grow }, columns&, 2, row mut&, sort mut&, proc(y: usize, x: usize) {
+            if y == 0 and x == 1 {
+                _ = p.table("small"&, .{ .width = .grow, .height = .grow }, inner&, 1, small_row mut&, small_sort mut&, proc(_: usize, c: usize) {
+                    p.label(f"small {c}");
+                });
+            } else {
+                p.label(f"cell {y} {x}");
+            }
+        });
+        _ = p.end();
+    }
+    name := u&.rect_of_text("col 39"&)? orelse ui.Rect{ };
+    cell := u&.rect_of_text("cell 0 39"&)? orelse ui.Rect{ };
+    r.check(name.x > 2500.0 and cell.x == name.x, "a table's columns aren't counted"&);
+    r.check(u&.rect_of_text("small 1"&) != null, "a cell can have a table of its own"&);
+};
+
 main := proc() -> Result(Error) {
     a := std.heap.allocator;
     s := std.Stream.blocking();
     args := std.process.args();
-    dir := args[1]* if args.len > 1 else "/tmp"&;
+    dir := args[1]* if args.len > 1 else std.fs.temp_dir();
     pixels := try a.alloc(u32, W * H);
     defer a.free(pixels);
     run := Run{ .u = ui.Ui.new(a, ui.Theme.dark()) };
@@ -268,6 +307,8 @@ main := proc() -> Result(Error) {
     r.wheel(log, -10.0);
     r.check(!r.shows("compiled core.nox in 0 ms"&), "the wheel scrolls the log"&);
     r.check(r*.u.elements.elems.len < 400, "still only the rows in view"&);
+
+    wide(r, a);
 
     path3 := try f"{dir*#s}/ui-tools.png".allocate(a);
     defer a.free(path3);

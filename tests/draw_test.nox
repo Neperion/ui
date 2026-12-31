@@ -5,13 +5,13 @@
 // pointer. Writes the drawing demo (examples/drawing_demo.nox) as PNG
 // files to look at.
 //
-//     nox run tests/draw_test.nox [-- out-directory]    (default /tmp)
+//     nox run tests/draw_test.nox [-- out-directory]    (default: the system's for temporary files)
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
 drawing := import("../examples/drawing_demo.nox");
 image := import("media/image.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 W: u32 = 400;
 H: u32 = 300;
@@ -180,7 +180,7 @@ main := proc() -> Result(Error) {
     a := std.heap.allocator;
     s := std.Stream.blocking();
     args := std.process.args();
-    dir := args[1]* if args.len > 1 else "/tmp"&;
+    dir := args[1]* if args.len > 1 else std.fs.temp_dir();
     pixels := try a.alloc(u32, usize.from(W * H * 4));
     defer a.free(pixels);
     r := Run{ .u = ui.Ui.new(a, ui.Theme.dark()), .pixels = pixels };
@@ -189,7 +189,6 @@ main := proc() -> Result(Error) {
 };
 
 body := proc(a: Allocator, s: std.Stream, dir: *[]u8, r: *mut Run) -> Result(Error) {
-
     // the picture store
     four: [16]u8 = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
     tall_bytes := try a.alloc(u8, 10 * 40 * 4);

@@ -1,6 +1,8 @@
 // ui's packages: media (windows, input, fonts) and gpu (only for
 // ui_gpu.nox), from their GitHub repositories at a known commit. To work
 // on one beside ui, point it at a folder: `.media = .{ .path = "../media" }`.
+nox_version := "0.1.0-dev.1";
+
 deps := .{
     .gpu = .{
         .url = "https://github.com/Neperion/gpu/archive/22a2c5f053cb3212de6bf4dcc7c928c05206fec8.tar.gz",

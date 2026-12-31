@@ -17,7 +17,6 @@
 // UIAutomationCore.dll is loaded when the window is attached.
 std := import("std.nox");
 using std.prelude;
-types := import("types.nox");
 core := import("core.nox");
 access := import("access.nox");
 media_lib := import("media");
@@ -27,7 +26,6 @@ export { Adapter, attach }
 Ui := core.Ui;
 Tree := access.Tree;
 Node := access.Node;
-Role := access.Role;
 Allocator := std.mem.Allocator;
 NO_NODE := access.NO_NODE;
 Handle := [*mut]u8;
@@ -91,10 +89,8 @@ VT_I4: u16 = 3;
 VT_R8: u16 = 5;
 VT_BSTR: u16 = 8;
 VT_BOOL: u16 = 11;
-VT_UNKNOWN: u16 = 13;
 
 // property ids
-P_RUNTIME_ID: i32 = 30000;
 P_CONTROL_TYPE: i32 = 30003;
 P_NAME: i32 = 30005;
 P_ACCELERATOR_KEY: i32 = 30006;
@@ -120,7 +116,6 @@ P_LEVEL: i32 = 30154;
 P_FULL_DESCRIPTION: i32 = 30159;
 P_HEADING_LEVEL: i32 = 30173;
 P_IS_DIALOG: i32 = 30174;
-P_IS_MODAL: i32 = 30078;            // UIA_WindowIsModalPropertyId
 
 // pattern ids
 PAT_INVOKE: i32 = 10000;
@@ -131,7 +126,6 @@ PAT_SELECTION_ITEM: i32 = 10010;
 PAT_TOGGLE: i32 = 10015;
 
 // event ids
-E_STRUCTURE_CHANGED: i32 = 20002;
 E_MENU_OPENED: i32 = 20003;
 E_FOCUS_CHANGED: i32 = 20005;
 E_LIVE_REGION_CHANGED: i32 = 20024;
@@ -547,9 +541,18 @@ AT_SELECT: usize = 64;
 Adapter.provider := proc(this: *mut Self, id: u64, root: bool) -> *mut Provider {
     p := this*.a.create(Provider).ok orelse panic("ui: out of memory");
     p* = .{
-        .simple = SIMPLE&, .fragment = FRAGMENT&, .root_table = ROOT&, .invoke = INVOKE&, .toggle = TOGGLE&,
-        .value = VALUE&, .range = RANGE&, .expand = EXPAND&, .select = SELECT&,
-        .adapter = this, .id = id, .is_root = root,
+        .simple = SIMPLE&,
+        .fragment = FRAGMENT&,
+        .root_table = ROOT&,
+        .invoke = INVOKE&,
+        .toggle = TOGGLE&,
+        .value = VALUE&,
+        .range = RANGE&,
+        .expand = EXPAND&,
+        .select = SELECT&,
+        .adapter = this,
+        .id = id,
+        .is_root = root,
     };
     this*.live += 1;
     return p;
@@ -565,7 +568,9 @@ QueryFn := *proc.callconv(.winapi)(this: usize, iid: *Guid, out: *mut usize) -> 
 RefFn := *proc.callconv(.winapi)(this: usize) -> u32;
 
 SimpleTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     options: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
     pattern: *proc.callconv(.winapi)(this: usize, id: i32, out: *mut usize) -> u32,
     property: *proc.callconv(.winapi)(this: usize, id: i32, out: *mut Variant) -> u32,
@@ -573,7 +578,9 @@ SimpleTable := struct.ordered {
 };
 
 FragmentTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     navigate: *proc.callconv(.winapi)(this: usize, direction: i32, out: *mut usize) -> u32,
     runtime_id: *proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u8) -> u32,
     bounds: *proc.callconv(.winapi)(this: usize, out: *mut UiaRect) -> u32,
@@ -583,31 +590,41 @@ FragmentTable := struct.ordered {
 };
 
 RootTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     at_point: *proc.callconv(.winapi)(this: usize, x: f64, y: f64, out: *mut usize) -> u32,
     focus: *proc.callconv(.winapi)(this: usize, out: *mut usize) -> u32,
 };
 
 InvokeTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     invoke: *proc.callconv(.winapi)(this: usize) -> u32,
 };
 
 ToggleTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     toggle: *proc.callconv(.winapi)(this: usize) -> u32,
     state: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
 };
 
 ValueTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     set: *proc.callconv(.winapi)(this: usize, text: [*]u16) -> u32,
     get: *proc.callconv(.winapi)(this: usize, out: *mut ?[*mut]u16) -> u32,
     read_only: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
 };
 
 RangeTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     set: *proc.callconv(.winapi)(this: usize, v: f64) -> u32,
     get: *proc.callconv(.winapi)(this: usize, out: *mut f64) -> u32,
     read_only: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
@@ -618,14 +635,18 @@ RangeTable := struct.ordered {
 };
 
 ExpandTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     expand: *proc.callconv(.winapi)(this: usize) -> u32,
     collapse: *proc.callconv(.winapi)(this: usize) -> u32,
     state: *proc.callconv(.winapi)(this: usize, out: *mut i32) -> u32,
 };
 
 SelectTable := struct.ordered {
-    query: QueryFn, add_ref: RefFn, release: RefFn,
+    query: QueryFn,
+    add_ref: RefFn,
+    release: RefFn,
     select: *proc.callconv(.winapi)(this: usize) -> u32,
     add: *proc.callconv(.winapi)(this: usize) -> u32,
     remove: *proc.callconv(.winapi)(this: usize) -> u32,
@@ -663,27 +684,51 @@ x_expand := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this,
 x_select := proc.callconv(.winapi)(this: usize) -> u32 { return release(of(this, AT_SELECT)) };
 
 static SIMPLE: SimpleTable = .{
-    .query = q_simple&, .add_ref = r_simple&, .release = x_simple&,
-    .options = simple_options&, .pattern = simple_pattern&, .property = simple_property&, .host = simple_host&,
+    .query = q_simple&,
+    .add_ref = r_simple&,
+    .release = x_simple&,
+    .options = simple_options&,
+    .pattern = simple_pattern&,
+    .property = simple_property&,
+    .host = simple_host&,
 };
 static FRAGMENT: FragmentTable = .{
-    .query = q_fragment&, .add_ref = r_fragment&, .release = x_fragment&,
-    .navigate = fragment_navigate&, .runtime_id = fragment_runtime_id&, .bounds = fragment_bounds&,
-    .embedded = fragment_embedded&, .set_focus = fragment_set_focus&, .root = fragment_root&,
+    .query = q_fragment&,
+    .add_ref = r_fragment&,
+    .release = x_fragment&,
+    .navigate = fragment_navigate&,
+    .runtime_id = fragment_runtime_id&,
+    .bounds = fragment_bounds&,
+    .embedded = fragment_embedded&,
+    .set_focus = fragment_set_focus&,
+    .root = fragment_root&,
 };
 static ROOT: RootTable = .{ .query = q_root&, .add_ref = r_root&, .release = x_root&, .at_point = root_at_point&, .focus = root_focus& };
 static INVOKE: InvokeTable = .{ .query = q_invoke&, .add_ref = r_invoke&, .release = x_invoke&, .invoke = invoke_invoke& };
 static TOGGLE: ToggleTable = .{ .query = q_toggle&, .add_ref = r_toggle&, .release = x_toggle&, .toggle = toggle_toggle&, .state = toggle_state_of& };
 static VALUE: ValueTable = .{ .query = q_value&, .add_ref = r_value&, .release = x_value&, .set = value_set&, .get = value_get&, .read_only = value_read_only& };
 static RANGE: RangeTable = .{
-    .query = q_range&, .add_ref = r_range&, .release = x_range&,
-    .set = range_set&, .get = range_get&, .read_only = range_read_only&,
-    .max = range_max&, .min = range_min&, .large = range_large&, .small = range_small&,
+    .query = q_range&,
+    .add_ref = r_range&,
+    .release = x_range&,
+    .set = range_set&,
+    .get = range_get&,
+    .read_only = range_read_only&,
+    .max = range_max&,
+    .min = range_min&,
+    .large = range_large&,
+    .small = range_small&,
 };
 static EXPAND: ExpandTable = .{ .query = q_expand&, .add_ref = r_expand&, .release = x_expand&, .expand = expand_expand&, .collapse = expand_collapse&, .state = expand_state_of& };
 static SELECT: SelectTable = .{
-    .query = q_select&, .add_ref = r_select&, .release = x_select&,
-    .select = select_select&, .add = select_select&, .remove = select_remove&, .selected = select_selected&, .container = select_container&,
+    .query = q_select&,
+    .add_ref = r_select&,
+    .release = x_select&,
+    .select = select_select&,
+    .add = select_select&,
+    .remove = select_remove&,
+    .selected = select_selected&,
+    .container = select_container&,
 };
 
 query := proc(p: *mut Provider, iid: *Guid, out: *mut usize) -> u32 {

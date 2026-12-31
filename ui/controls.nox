@@ -333,11 +333,26 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
             if jump_to(this, id, items, current*)? => j: { current* = j }
         } else {
             if m.cursor >= n { m.cursor = n - 1 }
-            if input.key(.down) and m.cursor + 1 < n { m.cursor += 1; moved = true }
-            if input.key(.up) and m.cursor > 0 { m.cursor -= 1; moved = true }
-            if input.key(.home) { m.cursor = 0; moved = true }
-            if input.key(.end) { m.cursor = n - 1; moved = true }
-            if jump_to(this, id, items, m.cursor)? => j: { m.cursor = j; moved = true }
+            if input.key(.down) and m.cursor + 1 < n {
+                m.cursor += 1;
+                moved = true;
+            }
+            if input.key(.up) and m.cursor > 0 {
+                m.cursor -= 1;
+                moved = true;
+            }
+            if input.key(.home) {
+                m.cursor = 0;
+                moved = true;
+            }
+            if input.key(.end) {
+                m.cursor = n - 1;
+                moved = true;
+            }
+            if jump_to(this, id, items, m.cursor)? => j: {
+                m.cursor = j;
+                moved = true;
+            }
             if input.key(.enter) or input*.pad_a {
                 current* = m.cursor;
                 this.close_popups(depth);
@@ -648,7 +663,8 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     this.set_text(i, s, l + sl, .regular, th.text, false);
     if this*.describing {
         this.describe(i, .{
-            .role = .spin_button, .name = name,
+            .role = .spin_button,
+            .name = name,
             .number = .{ .value = value*, .min = n.lo, .max = n.hi, .step = n.step },
             .actions = .{ .set_value = true, .increment = true, .decrement = true },
         });

@@ -36,7 +36,6 @@ NO_NODE := access.NO_NODE;
 Obj := objc.Obj;
 Sel := objc.Sel;
 Point := objc.Point;
-Size := objc.Size;
 Rect := objc.Rect;
 send := objc.send;
 string := objc.string;
@@ -970,8 +969,7 @@ Adapter.tell_changes := proc(this: *mut Self) {
         if o == null { continue }                   // (no client has it: nothing to tell)
         was := b.node(old? orelse 0);
         if !same(t.name(i), b.name(old? orelse 0)) { post(o, "AXTitleChanged"&) }
-        value := n*.toggle != was*.toggle or n*.has_value != was*.has_value or
-            (n*.has_value and !same(t.bytes(n*.value), b.bytes(was*.value)));
+        value := n*.toggle != was*.toggle or n*.has_value != was*.has_value or (n*.has_value and !same(t.bytes(n*.value), b.bytes(was*.value)));
         if n*.number? => v: {
             if was*.number? => w: { value = value or v.value != w.value }
         }

@@ -5,7 +5,7 @@
 // at scale 1 and 2, and again after its picture changed. Writes the GPU's
 // pictures as PNG files.
 //
-//     nox run tests/render_gpu_test.nox WGPU_FLAGS [-- out-directory]   (default /tmp)
+//     nox run tests/render_gpu_test.nox [-- out-directory]   (default: the system's for temporary files)
 //
 // In a browser (WebGPU), with gpu's runner, without the TrueType fonts
 // and the files:
@@ -13,8 +13,9 @@
 //     nox build --target wasm32-freestanding -O fast tests/render_gpu_test.nox -o T.wasm --js T.js
 //     node tests/page/render_gpu.mjs NOX.JS T.wasm
 //
-// WGPU_FLAGS: wgpu-native's, as in gpu's README. Without a GPU, Mesa's
-// lavapipe (VK_ICD_FILENAMES=.../lvp_icd.json) runs it on the processor.
+// Without a graphics card, Mesa's lavapipe
+// (VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json) runs it on the
+// processor.
 std := import("std.nox");
 using std.prelude;
 builtin := import("builtin");
@@ -24,7 +25,7 @@ gpu := import("gpu");
 demo := import("../examples/demo.nox");
 drawing := import("../examples/drawing_demo.nox");
 image := import("media/image.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 web := builtin.target.arch == .wasm32;     // in a page: no files
 W: u32 = 900;
@@ -111,7 +112,10 @@ shown := proc(a: Allocator, s: std.Stream, g: *mut Gpu) -> Result(Error, usize) 
     defer u mut&.drop();
     id := u mut&.add_blank_image(20, 10);
     texture := g*.device.texture(.{ .label = "game view"&, .size = .{ .width = 4, .height = 4 }, .format = .rgba8unorm, .usage = .{ .texture_binding = true, .copy_dst = true } });
-    defer { texture.destroy(); texture.drop() }
+    defer {
+        texture.destroy();
+        texture.drop();
+    }
     texels: [64]u8 = undefined;
     color: [4]u8 = [0, 128, 255, 255];
     for b: in texels mut&[..], i: usize in 0.. { b* = color[i % 4] }
@@ -210,6 +214,7 @@ run := proc() -> Result(Error, usize) {
     s := std.Stream.blocking();
     dir: *[]u8 = "/tmp"&;
     if !web {
+        dir = std.fs.temp_dir();
         args := std.process.args();
         if args.len > 1 { dir = args[1]* }
     }

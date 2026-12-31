@@ -291,5 +291,9 @@ DrawList := struct {
     images: *[]Image = mem_empty_images(),      // the pictures, image `i` at `i - 1`
 };
 
-mem_empty_points := proc() -> *[][2]f32 { return std.mem.empty([2]f32); };
-mem_empty_images := proc() -> *[]Image { return std.mem.empty(Image); };
+mem_empty_points := proc() -> *[][2]f32 {
+    return std.mem.empty([2]f32);
+};
+mem_empty_images := proc() -> *[]Image {
+    return std.mem.empty(Image);
+};

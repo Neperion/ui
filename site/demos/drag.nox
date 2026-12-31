@@ -10,7 +10,10 @@ static order: [4]usize = [0, 1, 2, 3];
 describe := proc(u: *mut ui.Ui) {
     for name: in order&, slot: usize in 0.. {
         i := u.open(u.id_of(NAMES[name*]), .{
-            .width = .grow, .padding = ui.Insets.xy(14.0, 8.0), .fill = u*.theme.selection, .radius = u*.theme.radius,
+            .width = .grow,
+            .padding = ui.Insets.xy(14.0, 8.0),
+            .fill = u*.theme.selection,
+            .radius = u*.theme.radius,
         });
         u.label(f"{NAMES[name*]*}");
         u.close();

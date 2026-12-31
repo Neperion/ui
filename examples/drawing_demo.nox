@@ -14,8 +14,24 @@ export {
 }
 
 ICONS: [18]ui.Icon = [
-    .check, .close, .plus, .minus, .chevron_right, .chevron_left, .chevron_down, .chevron_up, .search,
-    .menu, .folder, .file, .info, .warning, .trash, .edit, .play, .pause,
+    .check,
+    .close,
+    .plus,
+    .minus,
+    .chevron_right,
+    .chevron_left,
+    .chevron_down,
+    .chevron_up,
+    .search,
+    .menu,
+    .folder,
+    .file,
+    .info,
+    .warning,
+    .trash,
+    .edit,
+    .play,
+    .pause,
 ];
 PICTURE_W: u32 = 120;
 PICTURE_H: u32 = 80;

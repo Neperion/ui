@@ -127,13 +127,19 @@ Dock.add := proc(this: *mut Self, title: *str, closable: bool = true) -> u32 {
     return id;
 };
 
+// Whether the pane has a close button.
+can_close := proc(this: *Dock, pane: u32) -> bool {
+    return usize.from(pane) < this*.panes.elems.len and this*.panes.elems[usize.from(pane)]*.closable;
+};
+
 // The pane's title.
 Dock.title := proc(this: *Self, pane: u32) -> *str {
+    if usize.from(pane) >= this*.panes.elems.len { return ""& }      // (a dock made anew in the middle of a frame)
     return this*.panes.elems[usize.from(pane)]*.title.text;
 };
 
 // Moves `pane` against `other`: into its tabs, or splitting its group, the
-// new part taking `share` of it.
+// new part taking `share` of it. A closed one is shown there.
 Dock.place := proc(this: *mut Self, pane: u32, other: u32, side: Side, share: f32 = 0.5) {
     if pane == other { return }
     this.take(pane);
@@ -194,9 +200,10 @@ Dock.floating := proc(this: *Self, pane: u32) -> bool {
     return false;
 };
 
-// Floats the pane at `rect`.
+// Floats the pane at `rect`. A closed one is shown there.
 Dock.float := proc(this: *mut Self, pane: u32, rect: Rect) {
     this.take(pane);
+    this*.panes.elems[usize.from(pane)]*.shown = true;
     oom(this*.floats mut&.append(this*.a, .{ .pane = pane, .rect = rect }));
     this*.changed = true;
 };
@@ -278,6 +285,7 @@ take_from := proc(this: *mut Dock, pane: u32) -> [2]u32 {
 // Internal.
 Dock.put := proc(this: *mut Self, pane: u32, node: u32, side: Side, slot: u32, share: f32) {
     this*.changed = true;
+    this*.panes.elems[usize.from(pane)]*.shown = true;
     nd := this*.nodes.elems[usize.from(node)]*;
     if side == .tabs or nd.count == 0 {
         if nd.count >= MAX_DOCK_TABS {
@@ -326,7 +334,7 @@ Dock.put_somewhere_else := proc(this: *mut Self, pane: u32) {
 apply := proc(this: *mut Dock) {
     c := this*.change;
     this*.change = .{ };
-    if c.pane == NONE { return }
+    if usize.from(c.pane) >= this*.panes.elems.len { return }
     if c.close {
         this.close(c.pane);
         return;
@@ -337,7 +345,7 @@ apply := proc(this: *mut Dock) {
         return;
     }
     node := c.node;
-    if node == NONE or !this*.nodes.elems[usize.from(node)]*.used { return }
+    if still(this, node) == null { return }
     slot := c.slot;
     // within its own group
     if this.group_of(c.pane)? => from: {
@@ -443,8 +451,10 @@ Dock.read := proc(this: *mut Self, text: *[]u8) -> bool {
         } else if what.eq("float"&) and nw == 6 {
             p := num(words[1]);
             r := Rect{
-                .x = f32.parse(words[2]).ok orelse 40.0, .y = f32.parse(words[3]).ok orelse 40.0,
-                .w = f32.parse(words[4]).ok orelse 320.0, .h = f32.parse(words[5]).ok orelse 240.0,
+                .x = length(words[2], -MOST, 40.0),
+                .y = length(words[3], -MOST, 40.0),
+                .w = length(words[4], 0.0, 320.0),
+                .h = length(words[5], 0.0, 240.0),
             };
             if p < npanes { oom(floats mut&.append(this*.a, .{ .pane = p, .rect = r })) }
         } else {
@@ -452,17 +462,7 @@ Dock.read := proc(this: *mut Self, text: *[]u8) -> bool {
             break;
         }
     }
-    // the tree must hang together: every split's children are its, the root has none above it
-    n := u32.truncate(nodes.elems.len);
-    if good and (root >= n or !nodes.elems[usize.from(root)]*.used or nodes.elems[usize.from(root)]*.parent != NONE) { good = false }
-    if good {
-        for d: in nodes.elems, i: in 0.. {
-            if !d*.used or !d*.split { continue }
-            for c: in [d*.first, d*.second] {
-                if c >= n or !nodes.elems[usize.from(c)]*.used or nodes.elems[usize.from(c)]*.parent != u32.truncate(i) { good = false }
-            }
-        }
-    }
+    if good { good = hangs_together(nodes.elems, root) }
     if !good {
         nodes mut&.drop(this*.a);
         floats mut&.drop(this*.a);
@@ -477,7 +477,15 @@ Dock.read := proc(this: *mut Self, text: *[]u8) -> bool {
     // each pane once: later places of it, and closed ones, go; the rest are put somewhere
     seen: List(bool) = .{ };
     for _ in 0..npanes { oom(seen mut&.append(this*.a, false)) }
-    for f: in this*.floats.elems { seen.elems[usize.from(f*.pane)]* = true }
+    afloat: usize = 0;
+    for f: in this*.floats.elems {
+        p := usize.from(f*.pane);
+        if seen.elems[p]* or !shown.elems[p]* { continue }
+        seen.elems[p]* = true;
+        this*.floats.elems[afloat]* = f*;
+        afloat += 1;
+    }
+    this*.floats mut&.truncate(afloat);
     for d: in this*.nodes.elems {
         if !d*.used or d*.split { continue }
         kept: u32 = 0;
@@ -514,6 +522,45 @@ Dock.read := proc(this: *mut Self, text: *[]u8) -> bool {
     return true;
 };
 
+// Whether `nodes` are one tree: the root has none above it, every split's
+// two children are its own, and no node is left over.
+hangs_together := proc(nodes: *[]DockNode, root: u32) -> bool {
+    n := nodes.len;
+    if usize.from(root) >= n or !nodes[usize.from(root)]*.used or nodes[usize.from(root)]*.parent != NONE { return false }
+    used: usize = 0;
+    below: usize = 1;                   // the root, and the children of splits
+    for d: in nodes, i: in 0.. {
+        if !d*.used { continue }
+        used += 1;
+        if !d*.split { continue }
+        if d*.first == d*.second { return false }
+        for c: in [d*.first, d*.second] {
+            if usize.from(c) >= n or !nodes[usize.from(c)]*.used or nodes[usize.from(c)]*.parent != u32.truncate(i) { return false }
+            below += 1;
+        }
+    }
+    // as many as that, and none twice (each has one parent): all hang from
+    // the root, but for splits that go round, which it isn't above
+    if used != below { return false }
+    for d: in nodes {
+        if !d*.used { continue }
+        at := d;
+        with steps: usize = 0 while at*.parent != NONE {
+            steps += 1;
+            if steps > used { return false }
+            at = nodes[usize.from(at*.parent)];
+        }
+    }
+    return true;
+};
+
+// A length in a layout's text, `usual` when it is none a window can have.
+length := proc(w: *[]u8, least: f32, usual: f32) -> f32 {
+    x := f32.parse(w).ok orelse return usual;
+    return x if x >= least and x <= MOST else usual;
+};
+MOST: f32 = 1.0e6;
+
 num := proc(w: *[]u8) -> u32 {
     return u32.parse(w, 10).ok orelse NONE;
 };
@@ -531,10 +578,18 @@ Ui.dock := proc(this: *mut Self, name: *str, dock: *mut Dock, b: Box, pane: proc
     bb.direction = .column;
     outer := this.open(id, bb);
     this.describe(outer, .{ .role = .group, .name = name });
-    if dock*.root != NONE { dock_node(this, id, dock, dock*.root, pane) }
+    // the layout as it is now is what this frame shows: a button in a pane
+    // may close one, read another layout or make the dock anew
+    nodes: List(DockNode) = .{ };
+    floats: List(DockFloat) = .{ };
+    defer nodes mut&.drop(this*.a);
+    defer floats mut&.drop(this*.a);
+    oom(nodes mut&.extend(this*.a, dock*.nodes.elems));
+    oom(floats mut&.extend(this*.a, dock*.floats.elems));
+    if dock*.root != NONE { dock_node(this, id, dock, nodes.elems, dock*.root, pane) }
     this.close();
     // the floating panes, over the rest
-    for k: in 0..dock*.floats.elems.len { dock_float(this, id, dock, k, pane) }
+    for f: in floats.elems { dock_float(this, id, dock, f*, pane) }
     // a tab let go where nothing takes it: it floats there
     if this*.dropped and this*.drag.kind == drag_kind() and this*.drag_over == 0 and (this*.drag.value >> 32) == (id & 0xffff_ffff) {
         p := u32.truncate(this*.drag.value & 0xffff_ffff);
@@ -551,8 +606,16 @@ drag_kind := proc() -> u64 {
     return core.hash_bytes(0x6b696e64, DOCK_KIND);
 };
 
-dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, pane: proc(u32)) {
-    nd := dock*.nodes.elems[usize.from(n)]*;
+// The group `n` that this frame shows, if the dock still has it.
+still := proc(this: *mut Dock, n: u32) -> ?*mut DockNode {
+    if usize.from(n) >= this*.nodes.elems.len { return null }
+    nd := this*.nodes.elems[usize.from(n)];
+    return nd if nd*.used and !nd*.split else null;
+};
+
+// (`nodes`: the layout this frame shows)
+dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, nodes: *[]DockNode, n: u32, pane: proc(u32)) {
+    nd := nodes[usize.from(n)]*;
     t := this*.theme;
     if nd.split {
         sid := core.hash_u64(id, 0x73706c697400 + u64.from(n));
@@ -571,7 +634,7 @@ dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, pane: proc(u3
             if share < least { share = least }
             if share > 1.0 - least { share = 1.0 - least }
             if share != nd.size {
-                dock*.nodes.elems[usize.from(n)]*.size = share;
+                if usize.from(n) < dock*.nodes.elems.len { dock*.nodes.elems[usize.from(n)]*.size = share }
                 nd.size = share;
                 dock*.changed = true;
                 this*.changed = true;
@@ -592,7 +655,7 @@ dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, pane: proc(u3
             second.height = .grow;
         }
         _ = this.open(core.hash_u64(sid, 1), first);
-        dock_node(this, id, dock, nd.first, pane);
+        dock_node(this, id, dock, nodes, nd.first, pane);
         this.close();
         bar := this.leaf(bar_id, .{
             .width = .{ .fixed = DOCK_BAR } if across else .grow,
@@ -608,7 +671,7 @@ dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, pane: proc(u3
             this.deco(.{ .element = bar, .fy = 0.5, .fw = 1.0, .py = -0.5, .ph = 1.0, .fill = line });
         }
         _ = this.open(core.hash_u64(sid, 2), second);
-        dock_node(this, id, dock, nd.second, pane);
+        dock_node(this, id, dock, nodes, nd.second, pane);
         this.close();
         this.close();
         return;
@@ -622,7 +685,7 @@ dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, pane: proc(u3
     this.deco(.{ .element = bar, .fy = 1.0, .fw = 1.0, .py = -1.0, .ph = 1.0, .fill = t.border });
     for j: in 0..nd.count {
         p := nd.tabs[j];
-        dock_tab(this, id, dock, n, j, p);
+        dock_tab(this, id, dock, nd, n, j, p);
     }
     // the room after the tabs takes them too (at the end)
     rest := this.leaf(core.hash_u64(gid, 0x72657374), .{ .width = .grow, .height = .{ .fixed = this.row_height() } });
@@ -676,8 +739,7 @@ dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, pane: proc(u3
                     }
                     .tabs do { }
                 }
-                this.deco(.{ .element = body, .fx = fx, .fy = fy, .fw = fw, .fh = fh, .px = 3.0, .py = 3.0, .pw = -6.0, .ph = -6.0,
-                    .fill = t.selection.fade(0.35), .radius = t.radius, .border = 2.0, .border_color = t.accent, .over = true });
+                this.deco(.{ .element = body, .fx = fx, .fy = fy, .fw = fw, .fh = fh, .px = 3.0, .py = 3.0, .pw = -6.0, .ph = -6.0, .fill = t.selection.fade(0.35), .radius = t.radius, .border = 2.0, .border_color = t.accent, .over = true });
                 if d.dropped { dock*.change = .{ .pane = pane_id, .node = n, .side = side, .slot = nd.count } }
             } else if d.dropped {
                 // between the places: it floats (a floating pane stays where it was moved)
@@ -721,17 +783,16 @@ side_at := proc(at: [2]f32, size: [2]f32) -> ?Side {
 };
 
 // Tab `j` of group `n`: pane `p`.
-dock_tab := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, j: u32, p: u32) {
+dock_tab := proc(this: *mut Ui, id: u64, dock: *mut Dock, nd: DockNode, n: u32, j: u32, p: u32) {
     t := this*.theme;
     ts := t.tabs;
-    nd := dock*.nodes.elems[usize.from(n)]*;
     tid := core.hash_u64(id, 0x74616200 + u64.from(p));
     ti := this.open(tid, .{ .padding = ts.padding, .direction = .row, .gap = 6.0, .align_y = .center });
     pr := this.press(ti);
     (hover:, _) = this.lit(tid, pr.hover, false);
     on := nd.current == j;
     if (pr.hover and this*.input.pressed[0] or this.asked_for(tid, .click)) and !on {
-        dock*.nodes.elems[usize.from(n)]*.current = j;
+        if still(dock, n)? => g: and j < g*.count { g*.current = j }
         this*.changed = true;
     }
     title := dock.title(p);
@@ -751,7 +812,7 @@ dock_tab := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, j: u32, p: u32
     picked := ts.picked? orelse t.text;
     dim := ts.text? orelse t.text_dim;
     this.label_styled(f"{title*}", .bold if on else .regular, picked if on else dim.mix(picked, hover));
-    if dock*.panes.elems[usize.from(p)]*.closable {
+    if can_close(dock, p) {
         cid := core.hash_u64(tid, 0x78);
         ci := this.leaf(cid, .{ .width = .{ .fixed = 16.0 }, .height = .{ .fixed = 16.0 }, .radius = 3.0 });
         cp := this.press(ci);
@@ -763,10 +824,17 @@ dock_tab := proc(this: *mut Ui, id: u64, dock: *mut Dock, n: u32, j: u32, p: u32
     this.close();
 };
 
-// Floating pane `k`.
-dock_float := proc(this: *mut Ui, id: u64, dock: *mut Dock, k: usize, pane: proc(u32)) {
+// Where the dock has pane `p` floating, if it still does.
+move_float := proc(this: *mut Dock, p: u32, rect: Rect) {
+    for f: in this*.floats.elems {
+        if f*.pane == p { f*.rect = rect }
+    }
+};
+
+// Floating pane `shown`.
+dock_float := proc(this: *mut Ui, id: u64, dock: *mut Dock, shown: DockFloat, pane: proc(u32)) {
     t := this*.theme;
-    f := dock*.floats.elems[k]*;
+    f := shown;
     p := f.pane;
     fid := core.hash_u64(id, 0x666c6f617400 + u64.from(p));
     value := ((id & 0xffff_ffff) << 32) | u64.from(p);
@@ -776,7 +844,6 @@ dock_float := proc(this: *mut Ui, id: u64, dock: *mut Dock, k: usize, pane: proc
     if moving {
         f.rect.x = this*.input.mouse[0] - this*.drag.grab[0] - 1.0;
         f.rect.y = this*.input.mouse[1] - this*.drag.grab[1] - 1.0;
-        dock*.floats.elems[k]*.rect = f.rect;
         dock*.changed = true;
     }
     w := this*.size[0];
@@ -786,7 +853,7 @@ dock_float := proc(this: *mut Ui, id: u64, dock: *mut Dock, k: usize, pane: proc
     if f.rect.y > h - f.rect.h { f.rect.y = h - f.rect.h }
     if f.rect.x < 0.0 { f.rect.x = 0.0 }
     if f.rect.y < 0.0 { f.rect.y = 0.0 }
-    dock*.floats.elems[k]*.rect = f.rect;
+    move_float(dock, p, f.rect);
     fi := this.open(fid, .{
         .float = .{ .window = true, .x = f.rect.x, .y = f.rect.y, .through = moving },
         .width = .{ .fixed = f.rect.w },
@@ -807,7 +874,7 @@ dock_float := proc(this: *mut Ui, id: u64, dock: *mut Dock, k: usize, pane: proc
     _ = this.drag_source(bar, DOCK_KIND, value, f"");
     this.label_styled(f"{title*}", .bold, t.text);
     this.spacer();
-    if dock*.panes.elems[usize.from(p)]*.closable {
+    if can_close(dock, p) {
         ci := this.leaf(core.hash_u64(fid, 0x78), .{ .width = .{ .fixed = 16.0 }, .height = .{ .fixed = 16.0 }, .radius = 3.0 });
         cp := this.press(ci);
         this.describe(ci, .{ .role = .button, .name = "Close"&, .actions = .{ .click = true } });
@@ -832,8 +899,9 @@ dock_float := proc(this: *mut Ui, id: u64, dock: *mut Dock, k: usize, pane: proc
     if gp.held {
         nw := this*.input.mouse[0] - f.rect.x + 4.0;
         nh := this*.input.mouse[1] - f.rect.y + 4.0;
-        dock*.floats.elems[k]*.rect.w = nw if nw > 140.0 else 140.0;
-        dock*.floats.elems[k]*.rect.h = nh if nh > 90.0 else 90.0;
+        f.rect.w = nw if nw > 140.0 else 140.0;
+        f.rect.h = nh if nh > 90.0 else 90.0;
+        move_float(dock, p, f.rect);
         dock*.changed = true;
         this*.changed = true;
     }

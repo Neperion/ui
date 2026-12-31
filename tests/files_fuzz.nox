@@ -1,0 +1,138 @@
+// Theme files, files of words and dock layouts of any bytes: an error or
+// something that shows, never a panic, and what was read is written and
+// read back the same.
+//
+//     nox test -O safe tests/files_fuzz.nox              the texts below
+//     nox test -O safe tests/files_fuzz.nox --fuzz=1m    looks for more
+//
+// A text that fails is kept in tests/testdata/fuzz/, and run from then on.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+media := import("media");
+testing := std.testing;
+
+THEMES := [
+    "// mine\nbase = light                // the rest\naccent = #c2410c\nradius = 10\nbutton.fill = #fffbf580\nfields.padding = 8 4\ntabs.line = none\nshadow.blur = 24\n"&[..],
+    "base = dark\nrow_height = 1e9\nradius = -3\nfields.padding = 1 2 3 4\n"&[..],
+    "radius = nan\ngap = inf\n"&[..],
+    "a = b = c\n//\n=\n"&[..],
+];
+
+theme := proc(bytes: *[]u8) -> Result(Error) {
+    a := testing.allocator;
+    read := ui.Theme.read(bytes).ok orelse return .ok;
+    written: String = .{ };
+    defer written mut&.drop(a);
+    try read&.write(a, written mut&);
+    again := ui.Theme.read(written.text.bytes_unchecked());
+    twice: String = .{ };
+    defer twice mut&.drop(a);
+    if again.ok => t: {
+        try t&.write(a, twice mut&);
+    }
+    try testing.expect_equal_strings(written.text, twice.text);
+    // and it draws
+    u := ui.Ui.new(a, read);
+    defer u mut&.drop();
+    none: [0]media.Event = [];
+    u mut&.begin([200, 120], none&[..]);
+    on := true;
+    name: String = .{ };
+    defer name mut&.drop(a);
+    u mut&.column(.{ }, proc() {
+        u mut&.heading("Title");
+        _ = u mut&.button("Save");
+        _ = u mut&.checkbox("On", on mut&);
+        _ = u mut&.text_field("name"&, name mut&);
+    });
+    list := u mut&.end();
+    pixels: [200 * 120]u32 = [0].repeat(200 * 120);
+    ui.render(list, u.fonts mut&, pixels mut&[..], 200, 120);
+    return .ok;
+};
+
+test_theme := proc() -> Result(Error) {
+    return testing.fuzz(theme, .{ .name = "theme"&, .seeds = THEMES&, .max_len = 512 });
+};
+
+WORDS := [
+    "// French\ncut = Couper\ncopy = Copier\nyes = Oui\n"&[..],
+    "cut =\nundo = \xff\n"&[..],
+];
+
+words := proc(bytes: *[]u8) -> Result(Error) {
+    a := testing.allocator;
+    read := ui.Words.read(bytes).ok orelse return .ok;
+    written: String = .{ };
+    defer written mut&.drop(a);
+    try read&.write(a, written mut&);
+    try testing.expect(ui.Words.read(written.text.bytes_unchecked()) == .ok);
+    return .ok;
+};
+
+test_words := proc() -> Result(Error) {
+    return testing.fuzz(words, .{ .name = "words"&, .seeds = WORDS&, .max_len = 256 });
+};
+
+LAYOUTS := [
+    "dock 1 0\npane 0 1\npane 1 1\npane 2 0\npane 3 1\ntabs 0 4294967295 1 0.3 1 2\ntabs 1 0 0 0 3\ntabs 2 0 1 1\n"&[..],     // groups above which there is no split
+    "dock 1 0\ntabs 0 4294967295 0 0 1 2\nfloat 3 40 50 320 240\nfloat 3 1 2 3 4\n"&[..],
+    "dock 1 0\npane 3 0\ntabs 0 4294967295 0 0 1 2\nfloat 3 40 50 320 240\n"&[..],
+    "dock 1 0\ntabs 0 4294967295 0 0 1 2\nfloat 3 nan inf 1e39 -5\n"&[..],
+    "dock 1 0\npane 0 1\npane 1 1\npane 2 0\npane 3 1\nsplit 0 4294967295 1 0.3 1 2\ntabs 1 0 0 0 3\ntabs 2 0 1 1\n"&[..],
+    "dock 1 0\ntabs 0 4294967295 0 0 1 2\nfloat 3 40 50 320 240\n"&[..],
+    "dock 1 1\nsplit 1 4294967295 0 0.7 0 3\nsplit 0 1 1 0.5 2 4\ntabs 3 1 0 0\ntabs 2 0 0 1\ntabs 4 0 0 2 3\n"&[..],
+];
+
+dock := proc(bytes: *[]u8) -> Result(Error) {
+    a := testing.allocator;
+    d := ui.Dock.new(a);
+    defer d mut&.drop();
+    for title: in ["Files"&, "Page"&, "Notes"&, "Log"&] {
+        _ = d mut&.add(title);
+    }
+    d mut&.place(1, 0, .right, 0.7);
+    before := d&.write(a);
+    defer a.free(before);
+    read := d mut&.read(bytes);
+    if !read {
+        after := d&.write(a);
+        defer a.free(after);
+        try testing.expect_equal_strings(before, after);
+        return .ok;
+    }
+    // every pane shown is somewhere, once
+    for i: u32 in 0..4 {
+        try testing.expect_equal(d&.shown(i), d&.group_of(i) != null or d&.floating(i));
+        try testing.expect(!(d&.group_of(i) != null and d&.floating(i)));
+    }
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    none: [0]media.Event = [];
+    for _ in 0..2 {
+        u mut&.begin([400, 300], none&[..]);
+        u mut&.dock("panes"&, d mut&, .{ .width = .grow, .height = .grow }, proc(pane: u32) {
+            u mut&.label(f"pane {pane}");
+        });
+        _ = u mut&.end();
+    }
+    // panes come and go
+    for i: u32 in 0..4 {
+        d mut&.close(i);
+        d mut&.show(3 - i);
+    }
+    d mut&.place(0, 3, .left);
+    d mut&.float(2, .{ .x = 1.0, .y = 2.0, .w = 100.0, .h = 80.0 });
+    once := d&.write(a);
+    defer a.free(once);
+    try testing.expect(d mut&.read(once.bytes_unchecked()));
+    twice := d&.write(a);
+    defer a.free(twice);
+    try testing.expect_equal_strings(once, twice);
+    return .ok;
+};
+
+test_dock := proc() -> Result(Error) {
+    return testing.fuzz(dock, .{ .name = "dock"&, .seeds = LAYOUTS&, .max_len = 512 });
+};

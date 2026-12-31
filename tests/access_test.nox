@@ -9,7 +9,7 @@
 std := import("std.nox");
 using std.prelude;
 ui := import("../ui.nox");
-media := import("media/platform/types.nox");
+media := import("media");
 
 W := 800;
 H := 640;
@@ -381,7 +381,6 @@ main := proc() -> i32 {
     r*.u.follow_look = false;
     r.frame(events&[..]);
     r.check(r*.u.fonts.regular.line_height == lh, "not when the program doesn't follow the system"&);
-
 
     if r*.failed > 0 {
         println(f"{r*.failed} failed");

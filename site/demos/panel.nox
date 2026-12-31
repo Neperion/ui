@@ -11,7 +11,7 @@ stage := import("stage.nox");
 
 static look: looks.Look = .{ };
 static version: u32 = 0;
-static file: String = .{ .text = ""mut& };
+static file: String = .{ .text = "" mut& };
 static turn: usize = 0;
 
 extern panel_set := proc(paint: u32, corners: f32, spacing: f32, bold: bool) {
@@ -43,7 +43,9 @@ swatch := proc(u: *mut ui.Ui, i: usize) {
 
 describe := proc(u: *mut ui.Ui) {
     before := look;
-    u.row(.{ .gap = 4.0 }, proc() { for i: usize in 0..paints.PAINTS.len { swatch(u, i) } });
+    u.row(.{ .gap = 4.0 }, proc() {
+        for i: usize in 0..paints.PAINTS.len { swatch(u, i) }
+    });
     u.label("Corners");
     _ = u.slider("Corners"&, look.corners mut&, 0.0, 16.0);
     u.label("Spacing");
