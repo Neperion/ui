@@ -22,6 +22,9 @@ which may break code. What does is marked **breaking** here.
   between two frames are two clicks.
 - **Widgets with the same name each get their own id** (breaking for a
   widget of your own that relied on two calls giving the same one).
+- **Pictures at their own size are copied**, not sampled: on the processor a
+  picture of 1700 by 1350 pixels took 100 ms to draw and takes 5. An opaque box
+  is filled a row at a time: a window of 2560 by 1440 took 4 to 6 ms and takes 0.7.
 - **Texts are measured once**, not each frame: a hundred wrapped paragraphs
   took 112 ms a frame to lay out and take 0.01.
 - Lines end where Unicode allows it (UAX #14): after a hyphen, between
