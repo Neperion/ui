@@ -89,6 +89,14 @@ fill_rect := proc(t: Target, clip: Area, rc: RectCmd) {
     bw := rc.border if rc.border_color.a > 0 and blur == 0.0 else 0.0;
     width := usize.from(t.width);
     if r <= 0.0 and bw <= 0.0 and blur == 0.0 and rc.gradient == null {
+        if rc.fill.a == 255 {
+            // (one row, and copies of it)
+            n := usize.from(area.x1 - area.x0);
+            first := t.pixels[usize.from(area.y0) * width + usize.from(area.x0)..][..n];
+            std.mem.set(first, u32.from(rc.fill.r) << 16 | u32.from(rc.fill.g) << 8 | u32.from(rc.fill.b));
+            for y: in area.y0 + 1..area.y1 { std.mem.copy(t.pixels[usize.from(y) * width + usize.from(area.x0)..][..n], first) }
+            return;
+        }
         for y: in area.y0..area.y1 {
             row := usize.from(y) * width;
             for x: in area.x0..area.x1 { blend(t.pixels[row + usize.from(x)], rc.fill, 1.0) }
