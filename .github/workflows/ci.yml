@@ -91,7 +91,11 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then fuzz=--fuzz=20s; fi
           run nox test -O safe tests/markdown_fuzz.nox $fuzz
           run nox test -O safe tests/files_fuzz.nox $fuzz
-          if [ "$RUNNER_OS" = Linux ]; then run xvfb-run -a nox run tests/readme.nox; else run nox run tests/readme.nox; fi
+          # (a pretend screen; without -noreset it starts again when its last window closes, and drops the
+          # program that opens the next one at that moment)
+          screen() { if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-noreset -screen 0 1280x1024x24" "$@"; else "$@"; fi; }
+          run screen nox test tests/run_test.nox
+          run screen nox run tests/readme.nox
           if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
 
   # The GPU, screen readers, pages, and builds for the other systems

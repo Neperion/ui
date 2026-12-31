@@ -459,6 +459,8 @@ Ui := struct {
     text_input: ?media.TextInput = null, // where text is typed, in device pixels (after `end`); null: no text widget has the keyboard
     clipboard: ?Clipboard = null,       // null: copies stay inside the Ui
     host: ?Host = null,                 // null: the program reads `cursor` and `text_input` itself
+    window: ?*mut media_lib.Window = null, // the window it is in (`Ui.use_window`): its title, the full screen, its size...
+    closing: bool = false,              // `ui.run`: the window closes after this frame (true when the person asks for it; a program sets it to keep it open or to end)
     access_on: bool = false,            // build the tree each frame even with no reader (tests)
     access_tree: access.Tree = .{ },    // the last frame's (when built)
     popup_windows: bool = false,        // menus, lists and tooltips get windows of their own (`PopupWindows` opens them)
@@ -1863,6 +1865,14 @@ end_popups := proc(this: *mut Ui) {
 // false, a program that only redraws on input can wait for the next event.
 Ui.busy := proc(this: *Self) -> bool {
     return this*.changed or this*.active != 0 or this*.queue.elems.len > 0 or this*.requests.elems.len > 0 or this*.wake_at > 0.0 and this*.clock*() >= this*.wake_at;
+};
+
+// How long, in seconds, until the Ui wants a frame by itself (a tooltip is
+// due, `Ui.wake`), when nothing else happens before: null when it waits for
+// events only.
+Ui.due := proc(this: *Self) -> ?f64 {
+    if this*.wake_at <= 0.0 { return null }
+    return std.math.max(this*.wake_at - this*.clock*(), 0.0);
 };
 
 // Follows the system's accessibility settings in `look` (`.appearance`

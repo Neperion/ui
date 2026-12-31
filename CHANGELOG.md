@@ -6,6 +6,13 @@ which may break code. What does is marked **breaking** here.
 
 ## Unreleased
 
+- **`ui.run` is a window and its loop in one call**: a program with a button
+  takes 14 lines instead of 40, needs only ui in its `build.nox`, sleeps
+  while nothing happens, and works in a page too. `u.window` is the window,
+  `u.closing` says that the person closes it and lets the program refuse,
+  `u.due()` how long until the Ui wants a frame.
+- [Everyday tasks](docs/everyday.md): seven programs to copy, from a form to
+  a table of a hundred thousand rows, built and run by the tests.
 - **Events keep their order**, however many come in a frame: two clicks
   between two frames are two clicks.
 - **Widgets with the same name each get their own id** (breaking for a

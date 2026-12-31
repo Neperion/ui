@@ -67,61 +67,43 @@ need `libwayland-dev libxcb1-dev libasound2-dev`. In your program's folder:
 
 ```sh
 nox fetch --save ui https://github.com/Neperion/ui/archive/COMMIT.tar.gz
-nox fetch --save media https://github.com/Neperion/media/archive/d20fb1e09fe21961054145a6bb988cf0351c47c3.tar.gz
 ```
 
 COMMIT is the newest one of [ui's page](https://github.com/Neperion/ui/commits/main).
-[media](https://github.com/Neperion/media) opens the window; this is the
-commit that ui uses itself, so that both talk about the same window. This
-downloads them and writes them into the program's `build.nox`. Then, in
+This downloads it, with [media](https://github.com/Neperion/media) that
+opens its windows, and writes it into the program's `build.nox`. Then, in
 `counter.nox`:
 
 ```nox
 std := import("std.nox");
 using std.prelude;
-media := import("media");
 ui := import("ui");
 
-main := proc() -> Result(media.MediaError) {
-    a := std.heap.allocator;
-    win := try media.Window.open(.{ .title = "Counter"&, .size = [320, 160], .scaled = true });
-    defer win mut&.close();
-    u := ui.Ui.new(a, ui.Theme.light());
-    defer u mut&.drop();
-    u mut&.use_window(win mut&);                    // the clipboard, the pointer's shape
-    pixels: List(u32) = .{ };
-    defer pixels mut&.drop(a);
-    count := 0;                                     // the program's own data
-    events: [64]media.Event = undefined;
+// The program's own data
+Counter := struct { clicks: i32 = 0 };
 
-    while true {
-        // sleep until something happens, unless something still moves
-        got := win mut&.poll(events mut&[..]) if u&.busy() else win mut&.wait(events mut&[..]);
-        for e: in got {
-            if e* == .quit { return .ok }
-        }
+// What the window shows, from that data: called for each frame
+Counter.show := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.panel(.{ .width = .grow, .height = .grow, .align_x = .center, .align_y = .center }, proc() {
+        u.label(f"Clicked {this*.clicks} times");
+        if u.button_primary("Click me") { this*.clicks += 1 }
+    });
+};
 
-        // what the window shows, from the program's data
-        size := win&.size();
-        u.scale = win&.scale();
-        u mut&.begin(size, got);
-        u mut&.panel(.{ .width = .grow, .height = .grow, .align_x = .center, .align_y = .center }, proc() {
-            u mut&.label(f"Clicked {count} times");
-            if u mut&.button_primary("Click me") { count += 1 }
-        });
-        list := u mut&.end();
-
-        // draw it
-        if pixels mut&.resize(a, usize.from(size[0]) * usize.from(size[1])) == .err { std.panic("out of memory") }
-        ui.render(list, u.fonts mut&, pixels.elems, size[0], size[1]);
-        win mut&.present(pixels.elems, size[0], size[1]);
-    }
+main := proc() -> Result(ui.MediaError) {
+    static counter: Counter = .{ };
+    return ui.run(.{ .title = "Counter"&, .size = [320, 160] }, counter mut&, Counter.show);
 };
 ```
 
-`nox run counter.nox` opens a window with a button that counts its clicks.
-The [tutorials](https://neperion.github.io/ui/tutorials/) go on from here,
-and `examples/` has a program for each part of ui: `nox run
+`nox run counter.nox` opens a window with a button that counts its clicks,
+light or dark as the desktop is. The same program runs in a page.
+
+[Everyday tasks](https://github.com/Neperion/ui/blob/main/docs/everyday.md) has a whole program for each thing
+programs with a user interface do: a form, a long table to search and sort,
+a menu with files to open and save, work that takes long. The
+[tutorials](https://neperion.github.io/ui/tutorials/) go step by step, and
+`examples/` has a program for each part of ui: `nox run
 examples/gallery.nox`, in a clone of this repository, shows every widget
 with the call that makes it.
 
@@ -136,6 +118,89 @@ A program that draws on the GPU names [gpu](https://github.com/Neperion/gpu)
 in its `build.nox` too, at the commit in ui's `build.nox`. To work on ui
 beside a program, point the program's entry at a folder:
 `.ui = .{ .path = "../ui" }`.
+
+### A window
+
+`ui.run(options, state, show)` opens a window and calls `show(state, u)` for
+each frame until it is closed. It draws when something happened, sixty times
+a second at most while something moves, and sleeps otherwise.
+
+- `RunOptions`: `title`, `size`, `min_size`, `resizable`, `theme` (null: light
+  or dark as the desktop, and with it when it changes), `fonts`,
+  `popup_windows` (menus that reach outside the window), `app_id`,
+  `allocator`.
+- `u.window` is the window: `u*.window?.set_title("notes.txt"&)`, the full
+  screen, its icon, and `wake()`, which a thread calls when it has something
+  new to show.
+- `u.closing` is true in the frame where the person closes the window. Set it
+  to false to keep it open (to ask about work that isn't saved), or to true
+  to end the program.
+- `u.wake(u*.now + 1.0)` asks for a frame in a second even if nothing happens.
+- In a page `run` returns at once, so `state` is a `static`, and `run` is the
+  last thing `main` does.
+
+### A loop of your own
+
+A game draws all the time, and its user interface goes over its picture. It
+has its own loop, and needs `media` in its `build.nox` too, at the commit
+that ui uses itself, so that both talk about the same window:
+
+```sh
+nox fetch --save media https://github.com/Neperion/media/archive/d20fb1e09fe21961054145a6bb988cf0351c47c3.tar.gz
+```
+
+```nox
+std := import("std.nox");
+using std.prelude;
+media := import("media");
+ui := import("ui");
+
+main := proc() -> Result(media.MediaError) {
+    a := std.heap.allocator;
+    win := try media.Window.open(.{ .title = "Game"&, .size = [480, 270], .scaled = true });
+    defer win mut&.close();
+    u := ui.Ui.new(a, ui.Theme.dark());
+    defer u mut&.drop();
+    u.theme.background = ui.CLEAR;                  // the game shows through
+    u mut&.use_window(win mut&);                    // the clipboard, the pointer's shape
+    pixels: List(u32) = .{ };
+    defer pixels mut&.drop(a);
+    speed: f32 = 0.3;
+    way: f32 = 0.0;
+    events: [64]media.Event = undefined;
+
+    while true {
+        got := win mut&.poll(events mut&[..]);
+        for e: in got {
+            if e* == .quit { return .ok }
+        }
+        size := win&.size();
+        if pixels mut&.resize(a, usize.from(size[0]) * usize.from(size[1])) == .err { return .out_of_memory }
+
+        // the game's picture
+        way += speed * 10.0;
+        for p: in pixels.elems, i: usize in 0.. {
+            p* = 0x2a4d3a if (i % usize.from(size[0]) + usize.from(way)) / 40 % 2 == 0 else 0x31593f;
+        }
+
+        // the user interface over it
+        u.scale = win&.scale();
+        u mut&.begin(size, got);
+        u mut&.panel(.{ .width = .{ .fixed = 200.0 } }, proc() {
+            u mut&.label("Speed");
+            _ = u mut&.slider("speed"&, speed mut&, 0.0, 1.0);
+        });
+        list := u mut&.end();
+        ui.render(list, u.fonts mut&, pixels.elems, size[0], size[1]);
+        win mut&.present(pixels.elems, size[0], size[1]);
+        _ = std.time.sleep(std.Stream.blocking(), 8_000_000);
+    }
+};
+```
+
+A program that draws only when something happened asks `u.busy()` whether
+the Ui wants another frame at once, and `u.due()` how long until it wants
+one (a tooltip); `ui.run` does that.
 
 ### A frame
 
@@ -870,6 +935,7 @@ of memory": the widgets have no way to say so.
 - `ui/controls.nox`: tooltips, dialogs, message boxes, dropdowns, radio buttons, toggles, number fields, progress bars, spinners, links, sections.
 - `ui/drag.nox`: drag and drop, files from other programs, file dialogs, links.
 - `ui/dock.nox`: `Dock` and `Ui.dock`.
+- `ui/run.nox`: `ui.run`: a window and its loop.
 - `ui/windows.nox`: `PopupWindows`: pop-ups in media windows of their own.
 - `ui/inspect.nox`: `Ui.inspector`.
 - `ui/driver.nox`: `Driver`, the test driver.
@@ -894,6 +960,7 @@ of memory": the widgets have no way to say so.
 - `examples/pages.nox`: the nine demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
 - `examples/fonts/`: the bits of Noto fonts the page carries for the demos' Chinese, Japanese, Korean, emoji, Arabic, Hebrew and Devanagari, and the variable Noto Sans the Text tab's sliders move (made by `tools/make_page_fonts.py`; OFL).
 - `site/`: the website (`site/README.md`).
+- `docs/everyday.md`: a whole program for each everyday task.
 - `docs/design.md`: why ui is the way it is: the choices, the mistakes they avoid, and the tests that show it.
 
 ## Tests
@@ -923,7 +990,8 @@ nox run tests/gallery_test.nox    # the widget gallery and the inspector, throug
 nox run tests/draw_test.nox       # pictures, lines, shapes, shadows, gradients, icons, pixel by pixel; the drawing demo as pictures
 nox run tests/render_test.nox     # the demo drawn into ui-builtin.png and ui-truetype.png, in the directory after -- (or the system's for temporary files)
 nox test tests/speed_test.nox     # how long a frame takes (with -O fast and --bench)
-nox run tests/readme.nox          # the program of Getting started, built and run
+nox run tests/readme.nox          # the programs of this page and of docs/everyday.md, built and run
+nox test tests/run_test.nox       # `ui.run`: it sleeps while nothing happens, 60 pictures a second while something moves
 nox run tests/render_gpu_test.nox # the GPU's pictures against the processor's
 ```
 
