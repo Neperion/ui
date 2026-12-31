@@ -5,7 +5,6 @@
 // caret. Methods of Ui, like the ones in widgets.nox.
 std := import("std.nox");
 using std.prelude;
-math := std.math;
 unicode := std.unicode;
 types := import("types.nox");
 core := import("core.nox");
@@ -845,8 +844,8 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     e.width = lm.rect.w - pad.left - pad.right - t.scrollbar - 4.0 if known else this*.size[0];
     if e.width < 1.0 { e.width = 1.0 }
     view_h := lm.rect.h - pad.top - pad.bottom if known else lh * 5.0;
-    page := f32.from(math.floor(f64.from(view_h / lh)));
-    e.page = usize.from(page) - 1 if page > 1.0 else 1;
+    page := types.row_at(view_h, lh, s.len() + 1);      // (no more lines than bytes)
+    e.page = page - 1 if page > 1 else 1;
     if !known { this*.changed = true }      // draw again once the size is known
     e mut&.fit();
     if focused { e mut&.own_history() }
@@ -854,9 +853,8 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     if p.hover and this*.input.pressed[0] or p.held {
         y := this*.input.mouse[1] - lm.rect.y - pad.top + lm.scroll;
         n := e mut&.lines().len;
-        row: usize = 0;
-        if y > 0.0 { row = usize.from(y / lh) }
-        if row >= n { row = n - 1 }
+        row := types.row_at(y, lh, n);
+        if row == n { row = n - 1 }
         x := this*.input.mouse[0] - lm.rect.x - pad.left;
         e mut&.mouse(p.hover and this*.input.pressed[0], p.held, e mut&.at_x(row, x));
     }
@@ -885,9 +883,8 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     // the lines in view, between two spacers as tall as the lines not shown
     li := this.open(lid, .{ .width = .grow, .height = .grow, .scroll = true, .direction = .column, .padding = pad });
     this.element(li)*.interact = .scroll;
-    first := usize.from(lm.scroll / lh);
-    if first > lines.len { first = lines.len }
-    last := usize.from((lm.scroll + view_h) / lh) + 2;
+    first := types.row_at(lm.scroll, lh, lines.len);
+    last := types.row_at(lm.scroll + view_h, lh, lines.len) + 2;
     if last > lines.len { last = lines.len }
     if first > 0 { _ = this.leaf(core.hash_u64(lid, 0x746f70), .{ .width = .grow, .height = .{ .fixed = f32.from(first) * lh } }) }
     (lo:, hi:) = e&.range();

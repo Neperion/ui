@@ -19,6 +19,7 @@
 std := import("std.nox");
 using std.prelude;
 media := import("media");
+types := import("types.nox");
 render_cpu := import("render_cpu.nox");
 clipboard := import("clipboard.nox");
 
@@ -104,14 +105,19 @@ PopupWindows.poll := proc(this: *mut Self, events: *mut []media.Event, count: us
     return events[0..n];
 };
 
+// `length` in whole pixels, no more than any screen has.
+side := proc(length: f32) -> u32 {
+    return u32.from(std.math.clamp(types.snap(std.math.ceil(length)), 0, 8192));
+};
+
 // Opens, moves and closes windows to match the Ui's pop-ups of the frame
 // just ended, and draws each.
 PopupWindows.show := proc(this: *mut Self, u: *mut Ui) {
     for s: in this*.shown.elems { s*.seen = false }
     k := u*.scale;
     for v: in u*.windows.elems, i: usize in 0.. {
-        at := [i32.from(std.math.floor(v*.rect.x * k)), i32.from(std.math.floor(v*.rect.y * k))];
-        size := [u32.from(std.math.ceil(v*.rect.w * k)), u32.from(std.math.ceil(v*.rect.h * k))];
+        at := [types.snap(std.math.floor(v*.rect.x * k)), types.snap(std.math.floor(v*.rect.y * k))];
+        size := [side(v*.rect.w * k), side(v*.rect.h * k)];
         if size[0] == 0 or size[1] == 0 { continue }
         // a window for it, where it is (opened again when it moved or changed size)
         found: ?usize = null;

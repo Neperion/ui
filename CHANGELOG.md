@@ -12,6 +12,11 @@ which may break code. What does is marked **breaking** here.
   widget of your own that relied on two calls giving the same one).
 - A dock layout read from a file that isn't one is refused
   (`Dock.read`): some crashed when they were shown.
+- Any number in a theme file draws something. Rows of height 0, padding
+  of ten billion pixels or `nan` stopped the program, and so did such a
+  size given to a box.
+- Fonts that are damaged or made to harm are refused (from the newer
+  media).
 - A button in a floating pane can make the `Dock` anew.
 - A line of a text area that was selected and then replaced, with the
   mouse button still down, no longer stops the program.
