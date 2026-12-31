@@ -18,6 +18,7 @@ THEMES := [
     "radius = nan\nspacing = inf\n"&[..],
     "row_height = 0\nmarks.size = 1e30\nbutton.padding = 1e10\n"&[..],
     "row_height = -5\nsliders.knob_size = nan\nscrollbar = 1e38\n"&[..],
+    "scrollbar = nan\nfields.padding = nan\n"&[..],
     "a = b = c\n//\n=\n"&[..],
 ];
 

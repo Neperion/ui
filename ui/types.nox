@@ -90,6 +90,11 @@ Rect.contains := proc(self: Self, x: f32, y: f32) -> bool {
     return x >= self.x and y >= self.y and x < self.x + self.w and y < self.y + self.h;
 };
 
+// Whether all of `other` is in it.
+Rect.holds := proc(self: Self, other: Self) -> bool {
+    return other.x >= self.x and other.y >= self.y and other.x + other.w <= self.x + self.w and other.y + other.h <= self.y + self.h;
+};
+
 // The part both cover (empty, `w` or `h` 0, when none).
 Rect.intersect := proc(self: Self, other: Self) -> Self {
     x0 := self.x if self.x > other.x else other.x;
@@ -235,6 +240,7 @@ Box := struct {
     scroll_x: bool = false,         // children scroll sideways (clips too)
     sticky: bool = false,           // in a box that scrolls: stays at its top while its part is in view
     float: ?Float = null,           // out of the flow, above the rest
+    through: bool = false,          // clicks on it, but for the widgets in it, are the program's (`Ui.unhandled`): a health bar over a game
     gradient: ?Gradient = null,     // its fill goes from `fill` to another colour
     shadow: ?Shadow = null,         // a soft shadow under it
 };

@@ -53,6 +53,37 @@ done alone.
   (clicks, drags, typing, Tab, shortcuts, the wheel) twice, all events at
   once and one at a time, and compares what the window shows.
 
+## Each event has one owner
+
+A game, a map or a drawing under the Ui gets the events that aren't the
+Ui's, one by one (`Ui.unhandled`).
+
+- **The mistakes elsewhere**: Dear ImGui answers with two flags a frame,
+  `WantCaptureMouse` and `WantCaptureKeyboard`. A flag can't say that a key
+  pressed in the game has to be let go in the game, so its FAQ tells each
+  program to keep a list of the keys it gave away. Programs that don't have
+  a player who walks on after the chat opened, or whose T, held a little
+  long, is typed into it. egui answers for each event, but takes Tab always;
+  in Unreal's UMG too, Tab moves into the first widget and the player stops.
+  In Godot a control that fills the window swallows the clicks of the game
+  behind it though it shows nothing, until its `mouse_filter` is changed.
+- **Here**: the Ui keeps the list. A key, a button, a finger, a stick goes
+  up where it went down. A box counts when it shows something, so a layout
+  that fills the window takes no clicks from the game. Whether a widget used
+  a key is known when the frame ends, so a program gets the keys no widget
+  had a use for, instead of none while a button has the keyboard.
+- **`overlay` is one switch**: a window full of widgets and a panel over a
+  game want opposite things of Tab, Space, the arrows and a gamepad, and a
+  library can't tell which it is in. Guessing (by whether there is a
+  background) would leave a menu over a game's picture without a gamepad,
+  and nothing would say why.
+- **No waiting**: what is the game's comes in the frame it happened in, all
+  of it. Only what follows a click or a key of the Ui's waits for the next
+  frame, as in "Events keep their order".
+- **Shown by**: `tests/overlay_test.nox`, a case for each of these mistakes;
+  the random sessions of `tests/order_test.nox` compare which events the
+  program got, too.
+
 ## Widgets are known by name
 
 A widget's id, by which its state is kept from one frame to the next, is its

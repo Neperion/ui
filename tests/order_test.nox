@@ -43,7 +43,9 @@ App := struct {
     ok: u32 = 0,
     cancel: u32 = 0,
     entered: u32 = 0,
+    saved: u32 = 0,
     frames: u32 = 0,
+    left: String = .{ },        // the events that weren't the Ui's (`unhandled`)
 };
 
 App.start := proc(this: *mut Self) {
@@ -57,6 +59,7 @@ App.drop := proc(this: *mut Self) {
     this*.name mut&.drop(a);
     this*.place mut&.drop(a);
     this*.note mut&.drop(a);
+    this*.left mut&.drop(a);
     this*.u mut&.drop();
 };
 
@@ -94,7 +97,12 @@ App.frame := proc(this: *mut Self, events: *[]Ev) {
             this*.dialog = false;
         }
     });
+    if u.shortcut("Ctrl+S"&) { this*.saved += 1 }
     _ = u.end();
+    for e: in u.unhandled() {
+        // (moves go by what the window shows, which one at a time is newer)
+        if e* != .motion and this*.left mut&.print(std.heap.allocator, f" {e*}") != .ok { panic("memory") }
+    }
 };
 
 // Frames until the Ui has nothing left to do.
@@ -133,7 +141,7 @@ App.rect_y := proc(this: *Self, shown: *str) -> f32 {
 // What a person would see of it.
 App.write := proc(this: *Self, out: *mut String) -> Result(std.mem.AllocError) {
     a := std.heap.allocator;
-    try out.print(a, f"name '{this*.name.text}' place '{this*.place.text}' note '{this*.note.text}' music {this*.music} sound {this*.sound} volume {this*.volume} count {this*.count} size {this*.size} dialog {this*.dialog} ok {this*.ok} cancel {this*.cancel} entered {this*.entered} focus {this*.u.focus} popups {this*.u.popups.elems.len}");
+    try out.print(a, f"name '{this*.name.text}' place '{this*.place.text}' note '{this*.note.text}' music {this*.music} sound {this*.sound} volume {this*.volume} count {this*.count} size {this*.size} dialog {this*.dialog} ok {this*.ok} cancel {this*.cancel} entered {this*.entered} focus {this*.u.focus} popups {this*.u.popups.elems.len} saved {this*.saved} left{this*.left.text}");
     for end: in ["0-39"&, "1-39"&] {
         r := this*.u&.rect_of_text(end)? orelse ui.Rect{ };
         try out.print(a, f" list {r.y}");
@@ -215,24 +223,26 @@ Person.act := proc(this: *mut Self, app: *App) {
             this.add(key_up(k));
         }
         else {
+            k := media.Key{ .a } if this*.r.below(u32, 2) == 0 else media.Key{ .s };
             this.add(key(.left_ctrl, CTRL));
-            this.add(key(.a, CTRL));
-            this.add(key_up(.a, CTRL));
+            this.add(key(k, CTRL));
+            this.add(key_up(k, CTRL));
             this.add(key_up(.left_ctrl));
         }
     }
 };
 
 // What the window looks like after `events`, one at a time or all at once.
-shown_after := proc(events: *[]Ev, at_once: bool, out: *mut String) {
+shown_after := proc(events: *[]Ev, overlay: bool, at_once: bool, out: *mut String) {
     app := App{ .u = ui.Ui.new(std.heap.allocator, ui.Theme.dark()) };
     defer app mut&.drop();
+    app.u.overlay = overlay;
     app mut&.start();
     if at_once { app mut&.at_once(events) } else { app mut&.one_by_one(events) }
     if app&.write(out) != .ok { panic("memory") }
 };
 
-same := proc(events: *[]Ev, say: bool = false) -> bool {
+same := proc(events: *[]Ev, overlay: bool, say: bool = false) -> bool {
     a := std.heap.allocator;
     want: String = .{ };
     got: String = .{ };
@@ -240,28 +250,30 @@ same := proc(events: *[]Ev, say: bool = false) -> bool {
         want mut&.drop(a);
         got mut&.drop(a);
     }
-    shown_after(events, false, want mut&);
-    shown_after(events, true, got mut&);
+    shown_after(events, overlay, false, want mut&);
+    shown_after(events, overlay, true, got mut&);
     if say { println(f"     one by one: {want.text}\n     at once:    {got.text}") }
     return want.text.eq(got.text);
 };
 
-// `count` things a person does, from `seed`: whether they end the same. If
-// not, prints the fewest of the events that still don't.
-random_same := proc(seed: u64, count: usize) -> bool {
+// `count` things a person does, from `seed`: whether they end the same, the
+// window filled or lying over a game (`overlay`). If not, prints the fewest
+// of the events that still don't.
+random_same := proc(seed: u64, count: usize, overlay: bool) -> bool {
     a := std.heap.allocator;
     x := random.Xoshiro256.new(seed);
     who := Person{ .r = x mut&.random() };
     defer who.events mut&.drop(a);
     app := App{ .u = ui.Ui.new(a, ui.Theme.dark()) };
     defer app mut&.drop();
+    app.u.overlay = overlay;
     app mut&.start();
     for _ in 0..count { who mut&.act(app&) }
-    if same(who.events.elems) { return true }
+    if same(who.events.elems, overlay) { return true }
     with i := who.events.elems.len while i > 0 {
         i -= 1;
         gone := who.events mut&.remove(i);
-        if same(who.events.elems) and who.events mut&.insert(a, i, gone) != .ok { panic("memory") }
+        if same(who.events.elems, overlay) and who.events mut&.insert(a, i, gone) != .ok { panic("memory") }
     }
     println(f"FAIL seed {seed}, {count} things done: these end another way at once");
     for e: in who.events.elems {
@@ -273,7 +285,7 @@ random_same := proc(seed: u64, count: usize) -> bool {
             else { println(f"     {e*}") }
         }
     }
-    _ = same(who.events.elems, true);
+    _ = same(who.events.elems, overlay, true);
     return false;
 };
 
@@ -356,11 +368,11 @@ main := proc() -> i32 {
     // anything: what a person does, together or one at a time, ends the same
     same_all := true;
     for count: usize in [2, 5, 12, 40] {
-        for seed: u64 in 0..40 {
-            if !random_same(seed + 1000 * u64.from(count), count) { same_all = false }
+        for seed: u64 in 0..100 {
+            if !random_same(seed + 1000 * u64.from(count), count, seed % 2 == 1) { same_all = false }
         }
     }
-    check(same_all, "160 random sessions end the same, their events together or one at a time"&);
+    check(same_all, "400 random sessions end the same, their events together or one at a time, and leave the program the same ones"&);
 
     if failed > 0 {
         println(f"{failed} failed");

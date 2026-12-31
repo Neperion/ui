@@ -28,6 +28,9 @@ which may break code. What does is marked **breaking** here.
   took 112 ms a frame to lay out and take 0.01.
 - Lines end where Unicode allows it (UAX #14): after a hyphen, between
   Japanese or Chinese characters, not before a comma.
+- **Over a game or a drawing**, each event has one owner (`Ui.overlay`,
+  `Ui.unhandled`), and a key let go goes where it went down. A widget of
+  your own takes a key with `Ui.take_key`.
 - A dock layout read from a file that isn't one is refused
   (`Dock.read`): some crashed when they were shown.
 - Any number in a theme file draws something. Rows of height 0, padding

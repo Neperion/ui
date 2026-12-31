@@ -250,7 +250,7 @@ dialog_end := proc(this: *mut Ui, d: Dialog, open: *mut bool) -> bool {
         this*.changed = true;
     }
     closed := d.closed;
-    if !this*.escape_used and this*.popups.elems.len == 0 and this*.input&.key(.escape) {
+    if !this*.escape_used and this*.popups.elems.len == 0 and this.take_key(.escape) {
         this*.escape_used = true;
         closed = true;
     }
@@ -321,13 +321,13 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
         if !open {
             // (a gamepad's arrows go on to the next widget: A opens it)
             if !input*.from_pad { this.keep_arrows(false, true) }
-            if input.key(.down) and input*.mods.alt or this.pressed_key(true) {
+            if input*.mods.alt and this.take_key(.down) or this.pressed_key(true) {
                 this.open_popup(depth, id);
                 open = true;
                 m.cursor = current*;
-            } else if input.key(.down) and !input*.from_pad {
+            } else if !input*.from_pad and this.take_key(.down) {
                 if current* + 1 < n { current* += 1 }
-            } else if input.key(.up) and !input*.from_pad {
+            } else if !input*.from_pad and this.take_key(.up) {
                 if current* > 0 { current* -= 1 }
             }
             if jump_to(this, id, items, current*)? => j: { current* = j }
@@ -430,12 +430,16 @@ Ui.dropdown := proc(this: *mut Self, name: *str, items: *[]*str, current: *mut u
 // when it is one letter (or the same again), the next after `from`.
 jump_to := proc(this: *mut Ui, id: u64, items: *[]*str, from: usize) -> ?usize {
     input := this*.input&;
+    for t: in input*.typed.elems {
+        if t*.key => k: and core.types_key(k) { this*.share.used = true }
+    }
     if input.first_char() == null { return null }
     if this*.jump_id != id or this*.now - this*.jump_at > JUMP_SECONDS { this*.jump mut&.clear() }
     for t: in input*.typed.elems {
         c := t*.char orelse continue;
         if c < ' ' or c == ' ' and this*.jump&.len() == 0 { continue }
         oom(this*.jump mut&.append_char(this*.a, c));
+        this*.share.used = true;
     }
     this*.jump_id = id;
     this*.jump_at = this*.now;
@@ -581,6 +585,7 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     // typing a number in it starts the text field
     if this*.number_edit != id and this*.focus == id and starts_number(input.first_char()? orelse ' ') {
         this*.number_edit = id;
+        this*.share.used = true;
         this*.number_text mut&.clear();
         m := this.recall(id);
         m.cursor = 0;
@@ -590,12 +595,12 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
         this.remember(id, m);
     }
     if this*.number_edit == id {
-        if input.key(.escape) {
+        if this*.focus != id {
+            take_number(this, value, n);    // it left
+        } else if this.take_key(.escape) {
             this*.number_edit = 0;          // as it was
             this*.escape_used = true;
             this*.changed = true;
-        } else if this*.focus != id {
-            take_number(this, value, n);    // it left
         } else {
             (entered:, _) = edit.text_field_of(this, id, name, this*.number_text mut&, .{ .max_len = 40 });
             if entered { take_number(this, value, n) }
@@ -646,13 +651,13 @@ Ui.number := proc(this: *mut Self, name: *str, value: *mut f64, n: Number = .{ }
     if focused {
         big := n.step * 10.0;
         // a gamepad changes it with left and right (up and down go on)
-        more := input.key(.right) if input*.from_pad else input.key(.up);
-        less := input.key(.left) if input*.from_pad else input.key(.down);
+        more := this.take_key(.right) if input*.from_pad else this.take_key(.up);
+        less := this.take_key(.left) if input*.from_pad else this.take_key(.down);
         this.keep_arrows(input*.from_pad, !input*.from_pad);
         if more { value* = snap(value* + n.step, n.step) }
         if less { value* = snap(value* - n.step, n.step) }
-        if input.key(.page_up) { value* = snap(value* + big, n.step) }
-        if input.key(.page_down) { value* = snap(value* - big, n.step) }
+        if this.take_key(.page_up) { value* = snap(value* + big, n.step) }
+        if this.take_key(.page_down) { value* = snap(value* - big, n.step) }
     }
     if this.asked_number(id, value*, n.lo, n.hi, n.step)? => v: { value* = snap(v, n.step) }
     if value* < n.lo { value* = n.lo }

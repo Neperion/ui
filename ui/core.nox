@@ -16,6 +16,7 @@ Names := import("names.nox").Names;
 media := import("media");
 texts_mod := import("texts.nox");
 Texts := texts_mod.Texts;
+share_mod := import("share.nox");
 media_lib := import("media");
 
 Color := types.Color;
@@ -58,6 +59,8 @@ export {
     FILES_KIND,
     DRAG_START,
     NO_MODS,
+    is_modifier,
+    types_key,
     break_text,
     hash_bytes,
     hash_u64,
@@ -310,11 +313,15 @@ stands_alone := proc(k: media.KeyEvent, typing: bool) -> bool {
         .kp_enter do { return true }
         else { }
     }
-    // the rest that type: letters, digits, marks, the number pad's (not with
-    // Ctrl or Alt alone: both together are AltGr, which types)
+    return !types_key(k);
+};
+
+// Whether a key types a character: letters, digits, marks, the number pad's
+// (not with Ctrl or Alt alone: both together are AltGr, which types).
+types_key := proc(k: media.KeyEvent) -> bool {
     n := media.Key.tag_of(k.key);
     types_it := n >= 4 and n <= 39 or n >= 44 and n <= 56 or n >= 84 and n <= 103 and n != 101 or n == 0;
-    return !types_it or k.mods.ctrl != k.mods.alt or k.mods.super;
+    return types_it and k.mods.ctrl == k.mods.alt and !k.mods.super;
 };
 
 // Whether a key alone in its frame may have pressed a button or run a
@@ -371,8 +378,11 @@ waits := proc(this: *Ui, e: *media.Event, typing: bool) -> bool {
         .text, .composition do { return clicked or alone }
         .key => k: do {
             if clicked or wheeled { return true }           // (they go with the modifiers down then)
+            if this*.overlay and k.down and !k.repeat and share_mod.came(this, k.key) { return true }
             if last? => l: and k.repeat and k.key == l.key and k.mods == l.mods { return false }
             if alone { return true }
+            // (Space may have opened a dialog, which has the next key)
+            if k.down and is_modifier(k.key) and last? => l: { return runs(l, typing) }
             if !k.down or is_modifier(k.key) { return false }
             return typed and (!typing or stands_alone(k, typing));
         }
@@ -424,9 +434,11 @@ Ui.pad_key := proc(this: *mut Self, k: media.Key) {
 
 // Whether the widget with the focus is pressed by a key this frame: Space,
 // Enter too when `enter`, or a gamepad's A.
-Ui.pressed_key := proc(this: *Self, enter: bool) -> bool {
+Ui.pressed_key := proc(this: *mut Self, enter: bool) -> bool {
     input := this*.input&;
-    return input.key(.space) or enter and (input.key(.enter) or input.key(.kp_enter)) or input*.pad_a;
+    if !(input.key(.space) or enter and (input.key(.enter) or input.key(.kp_enter)) or input*.pad_a) { return false }
+    this*.share.used = true;
+    return true;
 };
 
 // Said by the widget with the focus when it uses the arrows itself (a text
@@ -473,6 +485,11 @@ Ui := struct {
     closing: bool = false,              // `ui.run`: the window closes after this frame (true when the person asks for it; a program sets it to keep it open or to end)
     access_on: bool = false,            // build the tree each frame even with no reader (tests)
     access_tree: access.Tree = .{ },    // the last frame's (when built)
+    // the Ui lies over a picture of the program's own (a game, a map): no
+    // background is drawn, and Tab, Space, the arrows and a gamepad are the
+    // program's while no text widget, pop-up or dialog has them (`Ui.unhandled`)
+    overlay: bool = false,
+    cursor_outside: media.Cursor = .arrow,  // the pointer's shape where the Ui shows nothing
     popup_windows: bool = false,        // menus, lists and tooltips get windows of their own (`PopupWindows` opens them)
     windows: List(Viewport) = .{ },     // this frame's: their draw lists' commands are after the window's
     chosen: ?bool = null,               // this frame, a file dialog closed: with files (true) or none
@@ -597,6 +614,7 @@ Ui := struct {
     drag_over: u64 = 0,                 // the drop target under the pointer that takes it (last frame's boxes)
     dropped: bool = false,              // it was let go this frame, over `drag_over` (when not 0)
     last_widget: u32 = NONE,            // the element of the widget described last (`Ui.widget`)
+    share: share_mod.Share = .{ },      // which events are the program's (ui/share.nox)
     inspect: Inspect = .{ },            // the inspector's (ui/inspect.nox)
     // pop-ups in windows of their own (`popup_windows`)
     window_elems: List(u32) = .{ },
@@ -717,6 +735,11 @@ Host := struct {
     read_file: *proc(ctx: usize, i: usize, a: Allocator) -> ?*mut []u8 = no_read&,
     choose_file: *proc(ctx: usize, dialog: media.FileDialog) -> bool = no_choose&,
     open_link: *proc(ctx: usize, url: *str) -> bool = no_link&,
+    captured: *proc(ctx: usize) -> bool = not_captured&,    // the pointer is hidden and held (`Window.capture`)
+};
+
+not_captured := proc(ctx: usize) -> bool {
+    return false;
 };
 
 no_files := proc(ctx: usize) -> media.Files {
@@ -816,6 +839,7 @@ Ui.drop := proc(this: *mut Self) {
     this*.input.typed mut&.drop(a);
     this*.names mut&.drop(a);
     this*.texts mut&.drop(a);
+    this*.share mut&.drop(a);
     this*.measured mut&.drop(a);
     this*.looks mut&.drop(a);
     this*.opened mut&.drop(a);
@@ -1011,6 +1035,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     this*.last_mouse = this*.input.mouse;
     this*.wake_at = 0.0;
     this*.disabled = 0;
+    this*.share.modal = this*.modal != null;
     this*.modal = null;
     this*.escape_used = false;
     this*.menus.used = false;
@@ -1022,6 +1047,12 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     // the last frame's boxes become what clicks are tested against
     (this*.hits, this*.last_hits) = (this*.last_hits, this*.hits);
     this*.hits mut&.clear();
+    (this*.share.shown, this*.share.last_shown) = (this*.share.last_shown, this*.share.shown);
+    this*.share.shown mut&.clear();
+    this*.share.kept mut&.clear();
+    this*.share.used = false;
+    this*.share.captured = false;
+    if this*.host? => h: { this*.share.captured = h.captured*(h.ctx) }
 
     input := this*.input mut&;
     input*.pressed = [false, false, false];
@@ -1039,12 +1070,33 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     // frame with those before it stays for the next (`waits`)
     oom(this*.queue mut&.extend(this*.a, events));
     took: usize = 0;
+    ours: usize = 0;            // of them, the ones that mean something here
     stop := false;
-    typing := this*.typing_in != 0 and this*.typing_in == this*.focus;
+    typing := share_mod.has(this*.share.texts&, this*.focus) and !this*.menus.open;
     this*.typed_in = this*.typing_in;
+    this*.share.typing = typing;
+    this*.share.texts mut&.clear();
     for e: in this*.queue.elems {
-        if stop or waits(this, e, typing) { break }
+        who := share_mod.whose(this, e, typing);
+        if stop or !share_mod.decided(this, who, e) and waits(this, e, typing) { break }
         took += 1;
+        share_mod.keep(this, e, who);
+        if who == .program or who == .shortcut {
+            // (the pointer is there, and the keys it is moved with are down)
+            switch e* {
+                .motion => m: do {
+                    if !this*.share.captured { input*.mouse = [m.x / k, m.y / k] }
+                }
+                .button => b: do {
+                    if !this*.share.captured { input*.mouse = [b.x / k, b.y / k] }
+                }
+                .key => t: do { input*.mods = t.mods }
+                else { }
+            }
+            this*.alt_alone = false;
+            continue;
+        }
+        ours += 1;
         switch e* {
             .motion => m: do {
                 input*.mouse = [m.x / k, m.y / k];
@@ -1093,6 +1145,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
                 if k.down and k.key == .f10 and !k.mods.shift { input*.menu_key = true }
                 if k.down and k.mods.ctrl and (k.key == .page_up or k.key == .page_down) {
                     input*.tab_step += -1 if k.key == .page_up else 1;
+                    stop = true;            // (another tab, another widget with the keyboard)
                 } else if k.down and !is_modifier(k.key) {
                     oom(input*.typed mut&.append(this*.a, .{ .key = k }));
                     this*.last_key = k;
@@ -1184,10 +1237,14 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
         if t*.key => e: and runs(e, typing) { this*.settling = true }
     }
     this*.typing_in = 0;
-    this*.changed = took > 0;
+    this*.changed = ours > 0;
     this*.queue mut&.remove_range(0, took);
     // the stick points an arrow past half way (and lets go under a third);
     // a held arrow repeats
+    if this*.overlay and !share_mod.takes_all(this) {
+        this*.stick = [0.0, 0.0];       // (the program's again)
+        this*.pad_held = .unknown;
+    }
     sk := stick_arrow(this*.stick, this*.stick_key);
     if sk != this*.stick_key {
         if sk != .unknown {
@@ -1233,7 +1290,9 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
     mx := input*.mouse[0];
     my := input*.mouse[1];
     first := true;
-    blocked := false;
+    // (nothing lights up while the pointer is the program's)
+    this*.share.away = this*.share.captured or share_mod.holds_button(this*.share.theirs&);
+    blocked := this*.share.away;
     with i := this*.last_hits.elems.len while i > 0 and !blocked {
         i -= 1;
         h := this*.last_hits.elems[i];
@@ -1266,7 +1325,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
             }
         }
     }
-    if this*.hovered == 0 { this*.cursor = .arrow }
+    if this*.hovered == 0 { this*.cursor = .arrow if this.wants_pointer() else this*.cursor_outside }
     // while something is dragged, the pointer keeps its shape
     if this*.active != 0 {
         for h: in this*.last_hits.elems {
@@ -1306,7 +1365,7 @@ Ui.begin := proc(this: *mut Self, size: [2]u32, events: *[]media.Event) {
         .id = 0x6e6f782d7569,
         .scope = 0x6e6f782d7569,
         .parent = NONE,
-        .box = .{ .width = .{ .fixed = this*.size[0] }, .height = .{ .fixed = this*.size[1] }, .fill = this*.theme.background, .clip = true },
+        .box = .{ .width = .{ .fixed = this*.size[0] }, .height = .{ .fixed = this*.size[1] }, .fill = types.CLEAR if this*.overlay else this*.theme.background, .clip = true },
     };
     oom(this*.elements mut&.append(this*.a, root));
     oom(this*.stack mut&.append(this*.a, 0));
@@ -1358,9 +1417,12 @@ Ui.end := proc(this: *mut Self) -> DrawList {
     // a click that no focusable widget took takes the focus away; Tab moves it
     if this*.input.pressed[0] and !this*.focus_claimed and !this*.over_float { this*.focus = 0 }
     if !this*.focus_seen { this*.focus = 0 }
+    if this*.overlay and this*.popups.elems.len == 0 and this*.modal == null and this*.typing_in != this*.focus and this*.number_edit != this*.focus {
+        this*.focus = 0;            // (it would have no keys)
+    }
     order := this*.focusables.elems;
     if this*.modal? => r: { order = order[r[0]..r[1]] }     // a dialog keeps the keyboard
-    if this*.input&.key(.tab) and order.len > 0 {
+    if order.len > 0 and this.take_key(.tab) {
         n := order.len;
         at: usize = n;
         for f: in order, i: in 0.. {
@@ -1392,8 +1454,13 @@ Ui.end := proc(this: *mut Self) -> DrawList {
             if k.key == .up { dir = [0.0, -1.0] }
             if k.key == .down { dir = [0.0, 1.0] }
             if dir[0] == 0.0 and dir[1] == 0.0 { continue }
-            if this*.arrows_kept[0 if dir[0] != 0.0 else 1] { continue }
+            if this*.arrows_kept[0 if dir[0] != 0.0 else 1] {
+                this*.share.used = true;
+                continue;
+            }
+            was := this*.focus;
             move_focus(this, order, elems, dir, this*.input.from_pad);
+            if this*.focus != was { this*.share.used = true }
         }
     }
     if this*.input.released[0] { this*.active = 0 }
@@ -1418,6 +1485,7 @@ Ui.end := proc(this: *mut Self) -> DrawList {
         if e.value*.seen + 1 < this*.frame and !e.value*.keep { oom(this*.gone mut&.append(this*.a, e.key*)) }
     }
     for id: in this*.gone.elems { _ = this*.memory mut&.remove(id*) }
+    share_mod.settle_share(this);
     return .{ .cmds = this*.cmds.elems[0..this*.main_cmds], .text = this*.text.elems, .points = this*.points.elems, .images = this*.images.elems };
 };
 
@@ -1873,7 +1941,7 @@ end_popups := proc(this: *mut Ui) {
     // a press outside them closes them all; Escape the last one
     pressed := this*.input.pressed[0] or this*.input.pressed[1] or this*.input.pressed[2];
     if pressed and !this*.over_popup and !this*.popup_claimed { this.close_popups(0) }
-    if this*.input&.key(.escape) and this*.popups.elems.len > 0 {
+    if this*.popups.elems.len > 0 and this.take_key(.escape) {
         this.close_popups(this*.popups.elems.len - 1);
     }
 };
@@ -2784,11 +2852,11 @@ Ui.scroll_input := proc(this: *mut Self, id: u64, m: *mut Memory, line: f32) {
         }
     }
     // keys, over it, when no text widget has the keyboard
-    if over and this*.text_input == null {
-        if input.key(.page_down) { m*.scroll += view.h * 0.9 }
-        if input.key(.page_up) { m*.scroll -= view.h * 0.9 }
-        if input.key(.home) and this*.focus == 0 { m*.scroll = 0.0 }
-        if input.key(.end) and this*.focus == 0 { m*.scroll = most_y }
+    if over and this*.text_input == null and most_y > 0.0 {
+        if this.take_key(.page_down) { m*.scroll += view.h * 0.9 }
+        if this.take_key(.page_up) { m*.scroll -= view.h * 0.9 }
+        if this*.focus == 0 and this.take_key(.home) { m*.scroll = 0.0 }
+        if this*.focus == 0 and this.take_key(.end) { m*.scroll = most_y }
     }
     // a drag on its empty room, and a fling when let go
     drag := hash_u64(id, SCROLL_DRAG);
@@ -3443,6 +3511,15 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
         }
     }
     if visible.w <= 0.0 or visible.h <= 0.0 { return }
+    s := this*.share mut&;
+    was_inside := s*.inside;
+    through := b.through;
+    if b.float? => f: and f.through { through = true }
+    if through { s*.through += 1 }
+    if s*.through == 0 and !s*.inside.holds(visible) and (b.fill.a > 0 or b.gradient != null or b.border > 0.0 and b.border_color.a > 0 or e*.painted) {
+        oom(s*.shown mut&.append(this*.a, visible));
+        s*.inside = visible;
+    }
     was_fading := this*.fading;
     if e*.dim { this*.fading = true }
     was_opacity := this*.opacity;
@@ -3497,6 +3574,8 @@ draw_element := proc(this: *mut Ui, index: u32, clip: Rect) {
     if clips { this.cmd(.{ .clip = clip }) }
     this*.fading = was_fading;
     this*.opacity = was_opacity;
+    this*.share.inside = was_inside;
+    if through { this*.share.through -= 1 }
 };
 
 // The element's paints (`Ui.paint`), placed against its box.

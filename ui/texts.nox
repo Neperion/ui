@@ -357,8 +357,9 @@ Texts.lines_of := proc(this: *Self, p: *Paragraph) -> *mut []Line {
     return this*.lines.elems[usize.from(p*.lines)..usize.from(p*.lines + p*.nlines)];
 };
 
-// Paragraph `i`'s lines, no wider than `width` (good until the next call).
-Texts.wrapped := proc(this: *mut Self, a: Allocator, fonts: *Fonts, i: usize, font: Font, width: f32) -> *[]Line {
+// Paragraph `i`'s lines, no wider than `room` (good until the next call).
+Texts.wrapped := proc(this: *mut Self, a: Allocator, fonts: *Fonts, i: usize, font: Font, room: f32) -> *[]Line {
+    width := room if room > 0.0 else 0.0;       // (nor when it isn't a number)
     p := this*.paragraphs.elems[i];
     if p*.nlines > 0 and (p*.wrapped == width or !p*.wrap) { return this.lines_of(p) }
     this*.used -= size_of(p);

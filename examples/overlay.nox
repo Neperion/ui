@@ -1,0 +1,188 @@
+// A small game under a Ui (`Ui.overlay`): the game draws the window and
+// takes the events the Ui has no use for (`Ui.unhandled`).
+//
+//     nox run examples/overlay.nox          (close the window to quit)
+//     nox run examples/overlay.nox -- 100   (stops after 100 frames)
+//
+// W, A, S, D or a gamepad's stick move the square, a click sends it
+// somewhere, T writes a line, Escape or a gamepad's Start pauses.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+media := import("media");
+ui := import("../ui.nox");
+
+MAX_W := 2560;
+MAX_H := 1440;
+TILE := 40;
+
+Game := struct {
+    at: [2]f32 = [360.0, 220.0],
+    keys: [4]bool = [false, false, false, false],   // W, A, S, D
+    stick: [2]f32 = [0.0, 0.0],
+    goal: ?[2]f32 = null,
+    speed: f32 = 0.5,
+    grid: bool = true,
+    said: String = .{ },
+    line: String = .{ },
+    writing: bool = false,
+    paused: bool = false,
+    quit: bool = false,
+};
+
+App := struct {
+    win: media.Window,
+    u: ui.Ui,
+    g: Game = .{ },
+    frame: usize = 0,
+    stop_after: usize = 0,
+};
+
+// An event the Ui had no use for.
+Game.handle := proc(this: *mut Self, e: *media.Event, u: *mut ui.Ui) {
+    switch e* {
+        .quit do { this*.quit = true }
+        .key => k: do {
+            switch k.key {
+                .w do { this*.keys[0] = k.down }
+                .a do { this*.keys[1] = k.down }
+                .s do { this*.keys[2] = k.down }
+                .d do { this*.keys[3] = k.down }
+                .escape do {
+                    if k.down { this*.paused = true }
+                }
+                .t do {
+                    if k.down and !this*.writing {
+                        this*.writing = true;
+                        u*.focus = u.peek_id("say"&);       // the field opens with the keyboard
+                    }
+                }
+                else { }
+            }
+            if k.down { this*.goal = null }
+        }
+        .button => b: do {
+            if b.down and b.button == .left { this*.goal = [b.x, b.y] }
+        }
+        .pad_axis => x: do {
+            if x.axis == .left_x { this*.stick[0] = x.value }
+            if x.axis == .left_y { this*.stick[1] = x.value }
+        }
+        .pad_button => b: do {
+            if b.down and b.button == .start { this*.paused = true }
+        }
+        else { }
+    }
+};
+
+Game.move := proc(this: *mut Self, size: [2]u32) {
+    if this*.paused { return }
+    way := this*.stick;
+    if way[0] * way[0] + way[1] * way[1] < 0.04 { way = [0.0, 0.0] }
+    if this*.keys[0] { way[1] -= 1.0 }
+    if this*.keys[1] { way[0] -= 1.0 }
+    if this*.keys[2] { way[1] += 1.0 }
+    if this*.keys[3] { way[0] += 1.0 }
+    step := 2.0 + this*.speed * 8.0;
+    if this*.goal? => to: {
+        way = [to[0] - this*.at[0], to[1] - this*.at[1]];
+        far := f32.from(std.math.sqrt(f64.from(way[0] * way[0] + way[1] * way[1])));
+        if far <= step { this*.goal = null }
+        if far > 0.0 { way = [way[0] / far, way[1] / far] }
+    }
+    for i: in 0..2 {
+        this*.at[i] = std.math.clamp(this*.at[i] + way[i] * step, 0.0, f32.from(size[i]));
+    }
+};
+
+Game.draw := proc(this: *Self, view: *mut []u32, w: u32, h: u32) {
+    for y: in 0..h {
+        row := view[usize.from(y) * usize.from(w)..][0..usize.from(w)];
+        near_y := std.math.abs(f32.from(y) - this*.at[1]) < 14.0;
+        for p: in row, x: u32 in 0.. {
+            dark := this*.grid and (x / TILE + y / TILE) % 2 == 0;
+            p* = 0xff24402c if dark else 0xff2a4a33;
+            if near_y and std.math.abs(f32.from(x) - this*.at[0]) < 14.0 { p* = 0xffe8b04a }
+        }
+    }
+};
+
+App.describe := proc(this: *mut Self) {
+    u := this*.u mut&;
+    g := this*.g mut&;
+    u.row(.{ .width = .grow, .height = .grow, .padding = ui.Insets.all(12.0) }, proc() {
+        u.panel(.{ .width = .{ .fixed = 200.0 }, .gap = 8.0 }, proc() {
+            u.heading("The game");
+            _ = u.checkbox("Tiles", g*.grid mut&);
+            u.caption("Speed");
+            _ = u.slider("speed"&, g*.speed mut&, 0.0, 1.0);
+            if u.button("Pause") { g*.paused = true }
+        });
+        u.spacer();
+        // clicks go `through` it to the game
+        u.panel(.{ .padding = ui.Insets.xy(10.0, 4.0), .through = true }, proc() {
+            u.label(f"{g*.at[0]#.0}, {g*.at[1]#.0}");
+        });
+    });
+    if g*.writing or g*.said.text.len > 0 {
+        u.column(.{ .float = .{ .window = true, .fy = 1.0, .ay = 1.0, .x = 12.0, .y = -12.0 }, .width = .{ .fixed = 320.0 }, .gap = 4.0 }, proc() {
+            if g*.said.text.len > 0 { u.label(f"{g*.said.text}") }
+            if g*.writing and u.text_field_with("say"&, g*.line mut&, .{ .hint = "Say something, then Enter"& }) {
+                std.mem.swap(g*.said mut&, g*.line mut&);
+                g*.line mut&.clear();
+                g*.writing = false;
+            }
+        });
+    }
+    u.dialog("pause"&, g*.paused mut&, "Paused", proc() {
+        if u.button_primary("Go on") { g*.paused = false }
+        if u.button("Quit") { g*.quit = true }
+    });
+};
+
+App.step := proc(this: *mut Self) -> bool {
+    events: [64]media.Event = undefined;
+    got := this*.win mut&.poll(events mut&[..]);
+    size := this*.win&.size();
+    w := std.math.min(size[0], MAX_W);
+    h := std.math.min(size[1], MAX_H);
+    u := this*.u mut&;
+    u.begin([w, h], got);
+    this.describe();
+    list := u.end();
+    for e: in u.unhandled() { this*.g mut&.handle(e, u) }
+    this*.g mut&.move([w, h]);
+
+    view := pixels mut&[0..usize.from(w) * usize.from(h)];
+    this*.g&.draw(view, w, h);
+    ui.render(list, u*.fonts mut&, view, w, h);         // over the game's picture
+    this*.win mut&.present(view, w, h);
+    this*.frame += 1;
+    if this*.g.quit or this*.stop_after > 0 and this*.frame >= this*.stop_after {
+        this*.win mut&.close();
+        return false;
+    }
+    if builtin.target.arch != .wasm32 { _ = std.time.sleep(std.Stream.blocking(), 12_000_000) }
+    return true;
+};
+
+static app: App = undefined;
+static pixels: [MAX_W * MAX_H]u32 = undefined;
+
+main := proc() -> i32 {
+    args := std.process.args();
+    stop_after: usize = 0;
+    if args.len >= 2 { stop_after = usize.parse(args[1]*, 10).ok orelse 0 }
+    switch media.Window.open(.{ .title = "A game under a Ui"&, .size = [720, 440], .scaled = true }) {
+        .ok => w: do { app = .{ .win = w, .u = ui.Ui.new(std.heap.allocator, ui.Theme.dark()), .stop_after = stop_after } }
+        .err => why: do {
+            println(f"no window: {why.describe()}");
+            return 1;
+        }
+    }
+    app.u.overlay = true;
+    app.u mut&.use_window(app.win mut&);
+    app.u.scale = app.win&.scale();
+    media.run(app mut&, App.step);
+    return 0;
+};

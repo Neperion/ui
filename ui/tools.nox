@@ -191,10 +191,14 @@ rows_begin := proc(this: *mut Ui, id: u64, b: Box, count: usize, selected: *mut 
                 .enter, .kp_enter do {
                     if has { pick.activated = true }
                 }
-                else { }
+                else { continue }
             }
+            this*.share.used = true;
         }
-        if this*.input.pad_a and at != null { pick.activated = true }
+        if this*.input.pad_a and at != null {
+            pick.activated = true;
+            this*.share.used = true;
+        }
         if at != selected* {
             selected* = at;
             pick.changed = true;
@@ -413,8 +417,8 @@ Ui.tree := proc(this: *mut Self, f: Format, body: proc(), key: *str = ""&) -> bo
     flipped := p.clicked or focused and this.pressed_key(true);
     if focused {
         this.keep_arrows(true, false);
-        if this*.input&.key(.right) and !m.open { flipped = true }
-        if this*.input&.key(.left) and m.open { flipped = true }
+        if !m.open and this.take_key(.right) { flipped = true }
+        if m.open and this.take_key(.left) { flipped = true }
     }
     if flipped {
         m.open = !m.open;
@@ -492,6 +496,7 @@ Ui.menu_bar := proc(this: *mut Self, body: proc()) {
             this.close_popups(0);
         } else if mn*.bar_count > 0 {
             mn*.bar_go = 0;
+            this*.share.used = true;
             this*.changed = true;
         }
     }
@@ -533,7 +538,7 @@ Ui.menu := proc(this: *mut Self, f: Format, body: proc(), key: *str = ""&) {
             open = true;
         }
         if open { this*.menus.bar_open_now = index }
-        if !open and this*.popups.elems.len == 0 and this*.input.typed.elems.len > 0 {
+        if !open and this*.popups.elems.len == 0 and (this*.input.typed.elems.len > 0 or this*.share.kept.elems.len > 0) {
             scan_shortcuts(this, id, body);
         }
         i := this.open(id, .{ .padding = Insets.xy(10.0, 4.0), .radius = 4.0, .align_y = .center });
@@ -773,10 +778,20 @@ Ui.shortcut := proc(this: *mut Self, text: *str) -> bool {
         m := k.mods;
         if k.key == key and m.ctrl == mods.ctrl and m.shift == mods.shift and m.alt == mods.alt and m.super == mods.super {
             this*.changed = true;
+            this*.share.used = true;
             return true;
         }
     }
-    return false;
+    // (over a game: the ones no text widget has)
+    found := false;
+    for e: in this*.share.kept.elems {
+        k := e*.event.key orelse continue;
+        if e*.whose != .shortcut or k.key != key or k.mods.ctrl != mods.ctrl or k.mods.shift != mods.shift or k.mods.alt != mods.alt or k.mods.super != mods.super { continue }
+        e*.used = true;
+        found = true;
+    }
+    if found { this*.changed = true }
+    return found;
 };
 
 // The key and modifiers of a shortcut's text, and whether the key is F1 to
@@ -917,6 +932,7 @@ Ui.tabs := proc(this: *mut Self, name: *str, names: *[]*str, current: *mut usize
     step := this*.input.tab_step;
     if step != 0 and !this*.tabs_claimed and names.len > 0 {
         this*.tabs_claimed = true;
+        this*.share.used = true;
         n := i64.from(names.len);
         to := (i64.from(current*) + i64.from(step)) % n;
         if to < 0 { to += n }
