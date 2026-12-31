@@ -13,6 +13,11 @@ which may break code. What does is marked **breaking** here.
   `u.due()` how long until the Ui wants a frame.
 - [Everyday tasks](docs/everyday.md): seven programs to copy, from a form to
   a table of a hundred thousand rows, built and run by the tests.
+- A character is a `char`, Nox's new type for one, where it was a `u32`
+  (**breaking**): what was typed (`Typed.char`, `Input.first_char`) and
+  what `Fonts.glyph` and `BitmapFont.glyph` take. The character before,
+  for kerning, is `null` at the start of a line, not 0. ui needs a Nox
+  that has `char`, and media's version with it.
 - **Events keep their order**, however many come in a frame: two clicks
   between two frames are two clicks.
 - **Widgets with the same name each get their own id** (breaking for a

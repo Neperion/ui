@@ -623,7 +623,7 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
         return;
     }
     pen := tc.x;
-    prev: u32 = 0;
+    prev: ?char = null;
     i: usize = 0;
     while i < bytes.len {
         (code:, n:) = fonts_mod.decode_utf8(bytes, i);
@@ -634,7 +634,7 @@ Renderer.text := proc(this: *mut Self, fonts: *mut Fonts, text: *[]u8, tc: TextC
         gx := snap(pen) + g.left;
         gy := base + g.top;
         pen += g.advance;
-        this.put(face, code, g, gx, gy, color);
+        this.put(face, u32.from(code), g, gx, gy, color);
     }
 };
 

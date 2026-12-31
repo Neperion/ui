@@ -148,7 +148,7 @@ has its own loop, and needs `media` in its `build.nox` too, at the commit
 that ui uses itself, so that both talk about the same window:
 
 ```sh
-nox fetch --save media https://github.com/Neperion/media/archive/8ad38a7c3fe2da092546efdb6598154465f4fa99.tar.gz
+nox fetch --save media https://github.com/Neperion/media/archive/525842538eb2749d208d341b3ffd9d6d0ee94da5.tar.gz
 ```
 
 ```nox

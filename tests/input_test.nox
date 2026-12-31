@@ -88,8 +88,8 @@ Run.keys_with := proc(this: *mut Self, mods: media.Mods, keys: *[]media.Key) {
 };
 
 Run.type_text := proc(this: *mut Self, text: *str) {
-    for c: in text {
-        events := [media.Event{ .text = u32.from(c*) }];
+    with it := text.chars() while it mut&.next()? => c: {
+        events := [media.Event{ .text = c }];
         this.frame(events&[..]);
     }
     this.idle();
