@@ -33,6 +33,13 @@ jobs:
           repository: Neperion/media
           path: media
           ref: ${{ steps.pins.outputs.media }}
+      - id: codec
+        run: echo "ref=$(sed -n 's|.*Neperion/codec/archive/\([0-9a-f]*\)\.tar\.gz.*|\1|p' media/build.nox)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: Neperion/codec
+          path: codec
+          ref: ${{ steps.codec.outputs.ref }}
       - uses: actions/checkout@v4
         with:
           repository: Neperion/noxlang

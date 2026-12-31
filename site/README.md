@@ -9,11 +9,11 @@ python3 -m http.server -d _site        # then open http://localhost:8000
 node tests/page/site.mjs _site         # tries every page in a browser (Playwright)
 ```
 
-The build needs three repositories beside this one: `media` at the commit
-`build.nox` names, `nox` with its compiler built, and
-[noxlang](https://github.com/Neperion/noxlang), the Nox website, with a link
-to `nox` in its folder `core`. The variables `MEDIA` and `NOX` give other
-places for the first two.
+The build needs four repositories beside this one: `media` at the commit
+`build.nox` names, `codec` at the one media's names, `nox` with its compiler
+built, and [noxlang](https://github.com/Neperion/noxlang), the Nox website,
+with a link to `nox` in its folder `core`. The variables `MEDIA`, `CODEC`
+and `NOX` give other places for the first three.
 
 - `content/`: the pages. The first line is the title. `<div data-demo="lamp">`
   puts `demos/lamp.nox` there, running beside its code. With `data-touch`, a

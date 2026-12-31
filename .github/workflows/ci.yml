@@ -87,11 +87,16 @@ jobs:
           done
           run nox test -O safe tests/sessions_test.nox
           run nox test -O safe tests/speed_test.nox
+          if [ "$RUNNER_OS" = macOS ]; then run nox test tests/access_mac_test.nox; fi
           fuzz=
           if [ "$RUNNER_OS" = Linux ]; then fuzz=--fuzz=20s; fi
           run nox test -O safe tests/markdown_fuzz.nox $fuzz
           run nox test -O safe tests/files_fuzz.nox $fuzz
-          if [ "$RUNNER_OS" = Linux ]; then run xvfb-run -a nox run tests/readme.nox; else run nox run tests/readme.nox; fi
+          # (a pretend screen; without -noreset it starts again when its last window closes, and drops the
+          # program that opens the next one at that moment)
+          screen() { if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-noreset -screen 0 1280x1024x24" "$@"; else "$@"; fi; }
+          run screen nox test tests/run_test.nox
+          run screen nox run tests/readme.nox
           if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
 
   # The GPU, screen readers, pages, and builds for the other systems
@@ -141,8 +146,7 @@ jobs:
           # compiler-rt for wasm32 of the clang that `clang` runs (the runner's may be newer than Ubuntu's)
           v=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -1)
           sudo apt-get install -y libclang-rt-$v-dev-wasm32
-      # (imports: ui/access_atspi.nox and ui/access_mac.nox still use media's own D-Bus and Objective-C
-      # code. The first becomes a library, the second std.objc)
+      # (imports: ui/access_atspi.nox still uses media's own D-Bus code, which becomes a library)
       - name: Quality bar (docs/reference/libraries.md in Nox)
         working-directory: ui
         run: nox run ../nox/tools/library.nox -- --skip imports --target x86_64-windows --target aarch64-macos --target wasm32-freestanding

@@ -4,16 +4,18 @@
 #   sh site/build.sh [OUT]
 #
 # from the repository's root, with these beside it (or where the variables
-# say): the media library at the commit build.nox names (MEDIA), the Nox
-# compiler's repository, built (NOX), and the Nox website's (`noxlang`),
-# which finds the compiler's sources in its folder `core`.
+# say): the media library at the commit build.nox names (MEDIA), the codec
+# library at the one media's build.nox names (CODEC), the Nox compiler's
+# repository, built (NOX), and the Nox website's (`noxlang`), which finds
+# the compiler's sources in its folder `core`.
 set -eu
 out=${1:-_site}
 media=${MEDIA:-../media}
+codec=${CODEC:-../codec}
 nox=${NOX:-../nox}
 bin=$nox/bin/nox
 rm -rf "$out"
-"$bin" run site/gen/site.nox -O safe -- --media "$media" --nox "$nox" --www ../noxlang --out "$out" \
+"$bin" run site/gen/site.nox -O safe -- --media "$media" --codec "$codec" --nox "$nox" --www ../noxlang --out "$out" \
     --commit "$(git rev-parse HEAD)"
 # the files of the tutorials that run outside a page
 tutorial=site/tutorials/code

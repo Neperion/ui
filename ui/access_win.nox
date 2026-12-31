@@ -277,7 +277,10 @@ drop := proc(ctx: usize) {
     uia := ad*.uia;
     _ = call_disconnect_all(uia);
     ad*.root*.refs -= 1;
-    if ad*.root*.refs == 0 { ad*.a.destroy(ad*.root) }
+    if ad*.root*.refs == 0 {
+        ad*.a.destroy(ad*.root);
+        ad*.live -= 1;
+    }
     ad*.tree mut&.drop(ad*.a);
     ad*.before mut&.drop(ad*.a);
     ad*.queue mut&.drop(ad*.a);

@@ -8,7 +8,8 @@ types := import("types.nox");
 fonts_mod := import("font.nox");
 
 Color := types.Color;
-Rect := types.Rect;
+Area := types.Area;
+snap := types.snap;
 RectCmd := types.RectCmd;
 TextCmd := types.TextCmd;
 ImageCmd := types.ImageCmd;
@@ -20,26 +21,6 @@ Fonts := fonts_mod.Fonts;
 export {
     render,
 }
-
-// A rectangle of whole pixels: x0, y0 in it, x1, y1 just past it.
-Area := struct { x0: i32, y0: i32, x1: i32, y1: i32 };
-
-snap := proc(v: f32) -> i32 {
-    return i32.from(math.floor(v + 0.5));
-};
-
-Area.of := proc(r: Rect) -> Self {
-    return .{ .x0 = snap(r.x), .y0 = snap(r.y), .x1 = snap(r.x + r.w), .y1 = snap(r.y + r.h) };
-};
-
-Area.cut := proc(self: Self, other: Self) -> Self {
-    return .{
-        .x0 = self.x0 if self.x0 > other.x0 else other.x0,
-        .y0 = self.y0 if self.y0 > other.y0 else other.y0,
-        .x1 = self.x1 if self.x1 < other.x1 else other.x1,
-        .y1 = self.y1 if self.y1 < other.y1 else other.y1,
-    };
-};
 
 Target := struct {
     pixels: *mut []u32,
@@ -92,10 +73,10 @@ clamp01 := proc(v: f32) -> f32 {
 
 fill_rect := proc(t: Target, clip: Area, rc: RectCmd) {
     blur := rc.blur if rc.blur > 1.0 else 0.0;
-    grow := i32.from(math.ceil(blur / 2.0));
+    grow := snap(math.ceil(blur / 2.0));
     box := Area.of(rc.rect);
     area := Area{ .x0 = box.x0 - grow, .y0 = box.y0 - grow, .x1 = box.x1 + grow, .y1 = box.y1 + grow }.cut(clip);
-    if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
+    if area.empty() { return }
     x0 := f32.from(box.x0);
     y0 := f32.from(box.y0);
     hx := f32.from(box.x1 - box.x0) / 2.0;
@@ -193,8 +174,8 @@ texel := proc(im: *Image, x: i32, y: i32) -> [4]f32 {
 sample := proc(im: *Image, u: f32, v: f32) -> [4]f32 {
     fx := u - 0.5;
     fy := v - 0.5;
-    x0 := i32.from(math.floor(f64.from(fx)));
-    y0 := i32.from(math.floor(f64.from(fy)));
+    x0 := snap(math.floor(fx));
+    y0 := snap(math.floor(fy));
     ax := fx - f32.from(x0);
     ay := fy - f32.from(y0);
     a := texel(im, x0, y0);
@@ -216,7 +197,7 @@ draw_image := proc(t: Target, clip: Area, images: *[]Image, ic: ImageCmd) {
     if im*.width == 0 or im*.height == 0 or ic.rect.w <= 0.0 or ic.rect.h <= 0.0 { return }
     box := Area.of(ic.rect);
     area := box.cut(clip);
-    if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
+    if area.empty() { return }
     // the tint, premultiplied, as factors
     ta := f32.from(ic.tint.a) / 255.0;
     tint: [4]f32 = [f32.from(ic.tint.r) / 255.0 * ta, f32.from(ic.tint.g) / 255.0 * ta, f32.from(ic.tint.b) / 255.0 * ta, ta];
@@ -331,12 +312,12 @@ path_piece := proc(t: Target, clip: Area, pts: *[][2]f32, first: usize, n: usize
     }
     m := half + 1.0;
     area := Area{
-        .x0 = i32.from(math.floor(f64.from(lo[0] - m))),
-        .y0 = i32.from(math.floor(f64.from(lo[1] - m))),
-        .x1 = i32.from(math.ceil(f64.from(hi[0] + m))),
-        .y1 = i32.from(math.ceil(f64.from(hi[1] + m))),
+        .x0 = snap(math.floor(lo[0] - m)),
+        .y0 = snap(math.floor(lo[1] - m)),
+        .x1 = snap(math.ceil(hi[0] + m)),
+        .y1 = snap(math.ceil(hi[1] + m)),
     }.cut(clip);
-    if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
+    if area.empty() { return }
     width := usize.from(t.width);
     for y: in area.y0..area.y1 {
         row := usize.from(y) * width;
@@ -416,7 +397,7 @@ blit := proc(t: Target, clip: Area, g: fonts_mod.GlyphImage, gx: i32, gy: i32, c
     gw := i32.from(g.w);
     gh := i32.from(g.h);
     area := Area{ .x0 = gx, .y0 = gy, .x1 = gx + gw, .y1 = gy + gh }.cut(clip);
-    if area.x0 >= area.x1 or area.y0 >= area.y1 { return }
+    if area.empty() { return }
     if g.color {
         // its own colours, as opaque as the text
         k := f32.from(color.a) / 255.0;

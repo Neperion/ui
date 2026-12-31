@@ -2,6 +2,7 @@
 // options of a box, and the draw list a renderer consumes.
 std := import("std.nox");
 using std.prelude;
+math := std.math;
 
 export {
     Color,
@@ -9,6 +10,9 @@ export {
     rgba,
     CLEAR,
     Rect,
+    Area,
+    snap,
+    row_at,
     Insets,
     Size,
     Direction,
@@ -93,6 +97,48 @@ Rect.intersect := proc(self: Self, other: Self) -> Self {
     x1 := self.x + self.w if self.x + self.w < other.x + other.w else other.x + other.w;
     y1 := self.y + self.h if self.y + self.h < other.y + other.h else other.y + other.h;
     return .{ .x = x0, .y = y0, .w = x1 - x0 if x1 > x0 else 0.0, .h = y1 - y0 if y1 > y0 else 0.0 };
+};
+
+// A rectangle of whole pixels, as the renderers fill them: x0, y0 in it,
+// x1, y1 just past it.
+Area := struct { x0: i32, y0: i32, x1: i32, y1: i32 };
+
+// The pixel edge nearest to `v`. A box can be of any size (a list a
+// billion pixels high, a number of a theme file), a picture can't: what is
+// further than FAR from the corner is FAR away, so that such numbers can
+// still be added up. What isn't a number is 0.
+snap := proc(v: f32) -> i32 {
+    if v >= FAR { return i32.from(FAR) }
+    if v > -FAR { return i32.from(math.floor(v + 0.5)) }
+    return i32.from(-FAR) if v <= -FAR else 0;
+};
+
+FAR: f32 = 16777216.0;      // the whole numbers a `f32` holds exactly end here
+
+// The row at `y`, of `count` rows `row_h` high: the first above them all,
+// `count` below them all, however far that is.
+row_at := proc(y: f32, row_h: f32, count: usize) -> usize {
+    row := y / row_h;
+    if row >= f32.from(count) { return count }
+    return usize.from(row) if row > 0.0 else 0;
+};
+
+Area.of := proc(r: Rect) -> Self {
+    return .{ .x0 = snap(r.x), .y0 = snap(r.y), .x1 = snap(r.x + r.w), .y1 = snap(r.y + r.h) };
+};
+
+// The part both cover.
+Area.cut := proc(self: Self, other: Self) -> Self {
+    return .{
+        .x0 = self.x0 if self.x0 > other.x0 else other.x0,
+        .y0 = self.y0 if self.y0 > other.y0 else other.y0,
+        .x1 = self.x1 if self.x1 < other.x1 else other.x1,
+        .y1 = self.y1 if self.y1 < other.y1 else other.y1,
+    };
+};
+
+Area.empty := proc(self: Self) -> bool {
+    return self.x0 >= self.x1 or self.y0 >= self.y1;
 };
 
 // Space inside a box's border, around its children.

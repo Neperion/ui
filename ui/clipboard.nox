@@ -29,6 +29,7 @@ export {
 // is off while none has it). Screen readers see the Ui through it too
 // (ui/access.nox), where ui has an adapter for the system.
 Ui.use_window := proc(this: *mut Self, win: *mut media.Window) {
+    this*.window = win;
     this*.clipboard = Clipboard.window(win);
     this*.host = Host.window(win);
     if this*.reader == null { this*.reader = readers.attach(this*.a, win) }

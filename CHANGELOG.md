@@ -6,6 +6,13 @@ which may break code. What does is marked **breaking** here.
 
 ## Unreleased
 
+- **`ui.run` is a window and its loop in one call**: a program with a button
+  takes 14 lines instead of 40, needs only ui in its `build.nox`, sleeps
+  while nothing happens, and works in a page too. `u.window` is the window,
+  `u.closing` says that the person closes it and lets the program refuse,
+  `u.due()` how long until the Ui wants a frame.
+- [Everyday tasks](docs/everyday.md): seven programs to copy, from a form to
+  a table of a hundred thousand rows, built and run by the tests.
 - A character is a `char`, Nox's new type for one, where it was a `u32`
   (**breaking**): what was typed (`Typed.char`, `Input.first_char`) and
   what `Fonts.glyph` and `BitmapFont.glyph` take. The character before,
@@ -17,12 +24,19 @@ which may break code. What does is marked **breaking** here.
   widget of your own that relied on two calls giving the same one).
 - A dock layout read from a file that isn't one is refused
   (`Dock.read`): some crashed when they were shown.
+- Any number in a theme file draws something. Rows of height 0, padding
+  of ten billion pixels or `nan` stopped the program, and so did such a
+  size given to a box.
+- Fonts that are damaged or made to harm are refused (from the newer
+  media).
 - A button in a floating pane can make the `Dock` anew.
 - A line of a text area that was selected and then replaced, with the
   mouse button still down, no longer stops the program.
 - Undo in a text field's menu undoes that field, and what the menu itself
   changed. It gave back the last text typed in another field.
 - `Ui.table` takes any number of columns (it stopped at 32).
+- On Windows a Ui that is dropped gives back all its memory: what screen
+  readers read stayed, a few hundred bytes for each window.
 - `ThemeError` has `describe` and `line`.
 - The README starts with a whole program, which the tests build and run,
   and says how long frames take and what ui's limits are.

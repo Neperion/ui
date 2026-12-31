@@ -1,0 +1,195 @@
+// A whole program around a Ui: `ui.run` opens a window and shows what a
+// procedure describes in it, until it is closed.
+//
+//     Counter := struct { clicks: i32 = 0 };
+//     Counter.show := proc(this: *mut Self, u: *mut ui.Ui) {
+//         u.label(f"Clicked {this*.clicks} times");
+//         if u.button("Click me") { this*.clicks += 1 }
+//     };
+//     static counter: Counter = .{ };
+//     main := proc() -> Result(ui.MediaError) {
+//         return ui.run(.{ .title = "Counter"& }, counter mut&, Counter.show);
+//     };
+//
+// A program that needs its own loop (a game with a Ui over it) has all of
+// this as calls: `Ui.begin`, `Ui.end`, `Ui.busy`, `ui.render`.
+std := import("std.nox");
+using std.prelude;
+builtin := import("builtin");
+media := import("media");
+clipboard := import("clipboard.nox");
+theme := import("theme.nox");
+font := import("font.nox");
+render_cpu := import("render_cpu.nox");
+windows := import("windows.nox");
+
+Ui := clipboard.Ui;
+Theme := theme.Theme;
+Fonts := font.Fonts;
+Window := media.Window;
+MediaError := media.MediaError;
+
+export {
+    run,
+    RunOptions,
+    Window,
+    MediaError,
+    Runner,             // (for the tests)
+}
+
+web := builtin.target.arch == .wasm32;
+
+// How `ui.run` opens its window. Sizes are in layout pixels.
+RunOptions := struct {
+    title: *str = "Nox"&,
+    size: [2]u32 = [800, 600],
+    min_size: [2]u32 = [0, 0],          // the smallest the person can make it (0: no limit)
+    resizable: bool = true,
+    theme: ?Theme = null,               // null: light or dark as the desktop is, and with it when it changes
+    fonts: ?Fonts = null,               // null: the built-in ones; `run` frees them
+    popup_windows: bool = false,        // menus and tooltips may reach outside the window
+    app_id: ?*str = null,               // `media.WindowOptions.app_id`
+    allocator: Allocator = std.heap.allocator,
+};
+
+with T: type {
+    // Opens a window and shows what `show(state, u)` describes, drawn on the
+    // processor, until it is closed. It draws when something happened and
+    // sleeps otherwise. In `show`, `u.window` is the window, and `u.closing`
+    // is true when the person closes it: a program with work to save sets it
+    // back to false and asks; one with a Quit button sets it to true.
+    //
+    // In a page `run` returns at once, and `show` is called from then on:
+    // the state must outlive `main` (a `static`), and `run` is the last
+    // thing `main` does.
+    run := proc(options: RunOptions, state: *mut T, show: proc(*mut T, *mut Ui)) -> Result(MediaError) {
+        call := proc(at: usize, u: *mut Ui) { show((*mut T).from(at), u) };
+        a := options.allocator;
+        r := a.create(Runner).ok orelse return .out_of_memory;
+        win := media.Window.open(.{
+            .title = options.title,
+            .size = options.size,
+            .min_size = options.min_size,
+            .resizable = options.resizable,
+            .scaled = true,
+            .app_id = options.app_id,
+        });
+        if win.err => why: {
+            a.destroy(r);
+            return why;
+        }
+        r* = .{ .a = a, .win = win.ok, .state = usize.from(state), .show = call& };
+        r.start(options);
+        media.run(r, Runner.frame);
+        if !web {
+            r.stop();
+            a.destroy(r);
+        }
+        return .ok;
+    };
+}
+
+// What a running Ui is made of. It stays where it is: the Ui, its window
+// and the pop-ups point to each other.
+Runner := struct {
+    a: Allocator,
+    win: media.Window,
+    u: Ui = undefined,                  // (`start` makes these two)
+    pops: windows.PopupWindows = undefined,
+    state: usize,
+    show: *proc(usize, *mut Ui),
+    follow: bool = false,               // the theme is the desktop's
+    pixels: List(u32) = .{ },
+    drawn: bool = false,
+    next: f64 = 0.0,                    // when the next picture is due while something moves
+};
+
+Runner.start := proc(this: *mut Self, options: RunOptions) {
+    u := this*.u mut&;
+    this*.follow = options.theme == null;
+    look := this*.win mut&.appearance() if this*.follow else .{ };
+    u* = Ui.new(this*.a, options.theme? orelse desktop(look));
+    if options.fonts? => fonts: { u.set_fonts(fonts) }
+    u.use_window(this*.win mut&);
+    u.use_page_reader(this*.win mut&);
+    u*.scale = this*.win&.scale();
+    u*.popup_windows = options.popup_windows;
+    this*.pops = windows.PopupWindows.new(this*.a, this*.win mut&);
+};
+
+Runner.stop := proc(this: *mut Self) {
+    this*.pops mut&.drop();
+    this*.u mut&.drop();
+    this*.pixels mut&.drop(this*.a);
+    this*.win mut&.close();
+};
+
+desktop := proc(look: media.Appearance) -> Theme {
+    return Theme.dark() if look.dark else Theme.light();
+};
+
+// Waits until there is something to show, and shows it. False: closed.
+Runner.frame := proc(this: *mut Self) -> bool {
+    u := this*.u mut&;
+    events: [64]media.Event = undefined;
+    moving := !this*.drawn or u.busy();
+    due := u.due();
+    got := this*.win mut&.wait(events mut&[..]) if !moving and due == null and !u*.popup_windows else this*.win mut&.poll(events mut&[..]);
+    if u*.popup_windows { got = this*.pops mut&.poll(events mut&[..], got.len) }
+    if got.len == 0 and !moving {
+        // (a tooltip is due, or a pop-up's window may hear something first)
+        rest(std.math.min(due? orelse PAUSE, PAUSE));
+        return true;
+    }
+    this.hear(got);
+    size := this*.win&.size();
+    if size[0] == 0 or size[1] == 0 { // minimized
+        rest(PAUSE);
+        return !u*.closing;
+    }
+    if this*.pixels mut&.resize(this*.a, usize.from(size[0]) * usize.from(size[1])) == .err { std.panic("ui: out of memory") }
+
+    u.begin(size, got);
+    this*.show*(this*.state, u);
+    list := u.end();
+    if u*.closing { return false }
+    render_cpu.render(list, u*.fonts mut&, this*.pixels.elems, size[0], size[1]);
+    this.pace();
+    this*.win mut&.present(this*.pixels.elems, size[0], size[1]);
+    if u*.popup_windows { this*.pops mut&.show(u) }
+    this*.drawn = true;
+    return true;
+};
+
+// What `run` itself makes of the events: the window closing, the desktop
+// turning dark.
+Runner.hear := proc(this: *mut Self, events: *[]media.Event) {
+    u := this*.u mut&;
+    u*.closing = false;
+    for e: in events {
+        switch e* {
+            .quit do { u*.closing = true }
+            .appearance => look: do {
+                if !this*.follow { continue }
+                // (high contrast stands in for the theme: change the one behind it)
+                if u*.own_theme != null { u*.own_theme = desktop(look) } else { u*.theme = desktop(look) }
+            }
+            else { }
+        }
+    }
+};
+
+PAUSE := 0.008;             // seconds between two looks at what may have happened
+
+// While something moves, sixty pictures a second and not as many as the
+// processor can draw.
+Runner.pace := proc(this: *mut Self) {
+    now := media.seconds();
+    if this*.next > now { rest(this*.next - now) }
+    this*.next = std.math.max(this*.next, now) + 1.0 / 60.0;
+};
+
+rest := proc(seconds: f64) {
+    if web or seconds <= 0.0 { return }         // (a page calls at its own pace)
+    _ = std.time.sleep(std.Stream.blocking(), u64.from(seconds * 1.0e9));
+};
