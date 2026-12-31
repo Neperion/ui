@@ -8,6 +8,7 @@ using std.prelude;
 unicode := std.unicode;
 types := import("types.nox");
 core := import("core.nox");
+share := import("share.nox");
 access := import("access.nox");
 widgets := import("widgets.nox");
 tools := import("tools.nox");
@@ -489,6 +490,7 @@ Edit.keys := proc(this: *mut Self) -> bool {
     u*.typing_in = u*.focus;
     for typed: in input*.typed.elems {
         if typed*.char => c: {
+            u*.share.used = true;
             if c >= ' ' and c != '\u{7f}' {
                 buffer: [4]u8;
                 n := unicode.utf8_encode(c, buffer mut&);
@@ -497,6 +499,7 @@ Edit.keys := proc(this: *mut Self) -> bool {
             }
         }
         k := typed*.key orelse continue;
+        if share.typing_key(k) { u*.share.used = true }
         text := this.text();
         shift := k.mods.shift;
         ctrl := k.mods.ctrl;           // Cmd on macOS, once media has it
@@ -773,6 +776,7 @@ text_field_of := proc(this: *mut Ui, id: u64, name: *str, s: *mut String, field:
     this.element(i)*.cursor = .text;
     p := this.press(i);
     focused := this.focusable(i, p);
+    this.types_here(id);
     e := Edit{ .u = this, .id = id, .s = s, .m = m mut&, .font = font, .field = field, .multi = false };
     defer e mut&.drop();
     e mut&.fit();
@@ -891,6 +895,7 @@ Ui.text_area := proc(this: *mut Self, name: *str, s: *mut String, b: Box = .{ },
     this.element(i)*.cursor = .text;
     p := this.press(i);
     focused := this.focusable(i, p);
+    this.types_here(id);
     fd := field;
     fd.password = false;
     e := Edit{ .u = this, .id = id, .s = s, .m = m mut&, .font = font, .field = fd, .multi = true };

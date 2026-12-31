@@ -82,7 +82,7 @@ jobs:
           run() { echo "== $*"; "$@" || failed="$failed
           $*"; }
           # (none of these opens a window)
-          for t in layout input order ids wrap tools edit controls look reach fonts rich access desk driver batch gallery draw render; do
+          for t in layout input order overlay ids wrap tools edit controls look reach fonts rich access desk driver batch gallery draw render; do
             run nox run tests/${t}_test.nox
           done
           run nox test -O safe tests/sessions_test.nox
@@ -173,6 +173,7 @@ jobs:
           nox build examples/controls.nox --target x86_64-windows -o /tmp/controls.exe
           nox build examples/drawing.nox --target x86_64-windows -o /tmp/drawing.exe
           nox build examples/look.nox --target x86_64-windows -o /tmp/look.exe
+          nox build examples/overlay.nox --target x86_64-windows -o /tmp/overlay.exe
           nox build examples/access.nox --target x86_64-windows -o /tmp/access.exe
           nox build examples/desk.nox --target x86_64-windows -o /tmp/desk.exe
           nox build examples/gallery.nox --target x86_64-windows -o /tmp/gallery.exe

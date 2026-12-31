@@ -61,6 +61,7 @@ Host.window := proc(win: *mut media.Window) -> Host {
         .read_file = window_read_file&,
         .choose_file = window_choose_file&,
         .open_link = window_open_link&,
+        .captured = window_captured&,
     };
 };
 
@@ -100,6 +101,10 @@ window_read_file := proc(ctx: usize, i: usize, a: Allocator) -> ?*mut []u8 {
 
 window_choose_file := proc(ctx: usize, dialog: media.FileDialog) -> bool {
     return (*mut media.Window).from(ctx).choose_file(dialog) == .ok;
+};
+
+window_captured := proc(ctx: usize) -> bool {
+    return (*mut media.Window).from(ctx)*.captured;
 };
 
 window_open_link := proc(ctx: usize, url: *str) -> bool {
