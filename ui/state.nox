@@ -1,0 +1,113 @@
+// What widgets keep from one frame to the next (`Ui.state`): each asks for
+// a type of its own, by its id, and gets the same value every frame. What
+// no frame asks for any more is dropped.
+std := import("std.nox");
+using std.prelude;
+
+export {
+    States,
+    StateOptions,
+}
+
+// How a state is kept.
+StateOptions := proc(T: type) -> type {
+    return struct {
+        keep: bool = false,                             // also while nothing asks for it (what is in a section that is closed)
+        drop: ?*proc(*mut T, Allocator) = null,         // frees what it owns, when it goes
+    };
+};
+
+// The states of every widget, found by id and type. Each has memory of its
+// own, so a pointer to one stays good while others come and go.
+States := struct {
+    places: HashMap(u64, Place) = .{ },
+    asked: usize = 0,               // how many this frame asked for
+    gone: List(u64) = .{ },         // (room for `forget`)
+};
+
+Place := struct {
+    at: usize,                      // its Held(T)
+    kind: *Kind,
+    seen: u64,                      // the last frame that asked for it
+    keep: bool,
+};
+
+// A type that is kept: the address of its Kind tells it from the others.
+Kind := struct {
+    free: *proc(at: usize, a: Allocator),
+};
+
+Held := proc(T: type) -> type {
+    return struct {
+        value: T,
+        drop: ?*proc(*mut T, Allocator),
+    };
+};
+
+// The Kind of `T`.
+kind_of := proc(T: type) -> *Kind {
+    static kind: Kind = .{
+        .free = proc(at: usize, a: Allocator) {
+            h := (*mut Held(T)).from(at);
+            if h*.drop? => drop: { drop*(h*.value mut&, a) }
+            a.destroy(h);
+        }&,
+    };
+    return kind&;
+};
+
+// Where the state of `id` with this kind is found.
+key_of := proc(id: u64, kind: *Kind) -> u64 {
+    return id ^ u64.wrapping.mul(u64.from(usize.from(kind)), 0x9e3779b97f4a7c15);
+};
+
+with T: type {
+    // The `T` of `id`: the one it had, or a new one that is `start`.
+    States.get := proc(this: *mut Self, a: Allocator, id: u64, frame: u64, start: T, how: StateOptions(T)) -> Result(std.mem.AllocError, *mut T) {
+        kind := kind_of(T);
+        key := key_of(id, kind);
+        if this*.places&.get_ptr(key)? => p: {
+            assert(p*.kind == kind);
+            if p*.seen != frame { this*.asked += 1 }
+            p*.seen = frame;
+            p*.keep = how.keep;
+            return (*mut Held(T)).from(p*.at)*.value mut&;
+        }
+        h := try a.create(Held(T));
+        h* = .{ .value = start, .drop = how.drop };
+        if this*.places mut&.put(a, key, .{ .at = usize.from(h), .kind = kind, .seen = frame, .keep = how.keep }) == .err {
+            a.destroy(h);
+            return .out_of_memory;
+        }
+        this*.asked += 1;
+        return h*.value mut&;
+    };
+}
+
+// The `T` of `id`, if it was asked for (null: it keeps none).
+States.find := proc(this: *Self, id: u64, T: type) -> ?*mut T {
+    p := this*.places&.get_ptr(key_of(id, kind_of(T)))? orelse return null;
+    return (*mut Held(T)).from(p*.at)*.value mut&;
+};
+
+// Ends `frame`: drops what neither it nor the frame before asked for.
+States.forget := proc(this: *mut Self, a: Allocator, frame: u64) -> Result(std.mem.AllocError) {
+    all := this*.asked == this*.places.count;
+    this*.asked = 0;
+    if all { return .ok }
+    this*.gone mut&.clear();
+    with it := this*.places&.iterator() while it mut&.next()? => e: {
+        if e.value*.seen + 1 < frame and !e.value*.keep { try this*.gone mut&.append(a, e.key*) }
+    }
+    for key: in this*.gone.elems {
+        if this*.places mut&.remove(key*)? => p: { p.kind*.free*(p.at, a) }
+    }
+    return .ok;
+};
+
+States.drop := proc(this: *mut Self, a: Allocator) {
+    with it := this*.places&.iterator() while it mut&.next()? => e: { e.value*.kind*.free*(e.value*.at, a) }
+    this*.places mut&.drop(a);
+    this*.gone mut&.drop(a);
+    this* = undefined;
+};

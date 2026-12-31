@@ -1,0 +1,130 @@
+// Two widgets of a program's own, each keeping what it needs from one
+// frame to the next with `Ui.state`: a knob to turn, and a line that adds
+// tags to a list and holds the one being typed.
+std := import("std.nox");
+using std.prelude;
+ui := import("../ui.nox");
+math := std.math;
+
+export {
+    Knobs,
+    knob,
+    tag_line,
+}
+
+// ---------------------------------------------------------------- a knob
+
+KNOB: f32 = 48.0;                   // how wide it is
+KNOB_FROM: f32 = 2.356;             // its turn, from the lower left
+KNOB_TURN: f32 = 4.712;             //   to the lower right (radians)
+KNOB_WAY: f32 = 150.0;              // dragged this far, it goes from 0 to 1
+
+// Where a knob was taken: what it was then, and the pointer's height.
+Grip := struct { value: f32 = 0.0, y: f32 = 0.0 };
+
+// A knob from 0 to 1: dragged up and down (Shift: finer), or Up and Down
+// with the keyboard. True when it changed.
+knob := proc(u: *mut ui.Ui, name: *str, value: *mut f32) -> bool {
+    c := u.canvas(name, .{ .width = .{ .fixed = KNOB }, .height = .{ .fixed = KNOB } });
+    id := u.element(c.element)*.id;
+    grip := u.state(id, Grip{ });
+    old := value*;
+    mouse := u*.input.mouse;
+    if c.press.hover and u*.input.pressed[0] { grip* = .{ .value = old, .y = mouse[1] } }
+    if c.press.held {
+        way := KNOB_WAY * 5.0 if u*.input.mods.shift else KNOB_WAY;
+        value* = grip*.value + (grip*.y - mouse[1]) / way;
+    }
+    focused := u.focusable(c.element, c.press);
+    if focused {
+        u.keep_arrows(false, true);
+        if u.take_key(.up) { value* += 0.05 }
+        if u.take_key(.down) { value* -= 0.05 }
+    }
+    if u.asked_number(id, f64.from(value*), 0.0, 1.0, 0.05)? => v: { value* = f32.from(v) }
+    value* = math.clamp(value*, 0.0, 1.0);
+    u.describe(c.element, .{
+        .role = .slider,
+        .name = name,
+        .number = .{ .value = f64.from(value*), .min = 0.0, .max = 1.0, .step = 0.05 },
+        .actions = .{ .set_value = true, .increment = true, .decrement = true },
+    });
+    // the ring, the part of it that is on, the hand
+    t := u*.theme;
+    (lit:, _) = u.lit(id, c.press.hover, c.press.held);
+    middle := [KNOB / 2.0, KNOB / 2.0];
+    at := KNOB_FROM + KNOB_TURN * value*;
+    c.arc(middle, KNOB / 2.0 - 3.0, KNOB_FROM, KNOB_FROM + KNOB_TURN, 4.0, t.border);
+    c.arc(middle, KNOB / 2.0 - 3.0, KNOB_FROM, at, 4.0, t.accent);
+    c.circle(middle, KNOB / 2.0 - 9.0, t.field.mix(t.hover, lit), t.accent if focused else t.border);
+    way := [f32.from(math.cos(f64.from(at))), f32.from(math.sin(f64.from(at)))];
+    c.line([middle[0] + way[0] * 5.0, middle[1] + way[1] * 5.0], [middle[0] + way[0] * 13.0, middle[1] + way[1] * 13.0], 2.0, t.text);
+    return value* != old;
+};
+
+// ---------------------------------------------------------------- a line that adds tags
+
+// A field and a button that add what was typed to `tags` (Enter does too).
+// What is being typed is the widget's own, also while a closed section
+// hides it: the program sees whole tags.
+// True when it added one.
+tag_line := proc(u: *mut ui.Ui, name: *str, tags: *mut List(String), a: Allocator) -> bool {
+    id := u.id_of(name);
+    draft := u.state(id, String{ }, .{ .keep = true, .drop = String.drop& });
+    _ = u.open(id, .{ .width = .grow, .direction = .row, .gap = 6.0, .align_y = .center });
+    entered := u.text_field_with(name, draft, .{ .hint = "A tag"& });
+    u.enabled(draft.len() > 0, proc() {
+        if u.icon_button("Add the tag"&, .plus) { entered = true }
+    });
+    u.close();
+    if !entered or draft.len() == 0 { return false }
+    // the list takes the text over, and the draft starts anew
+    if tags.append(a, draft*) == .err { panic("out of memory") }
+    draft* = .{ };
+    return true;
+};
+
+// ---------------------------------------------------------------- the demo
+
+NAMES := ["Volume"&, "Bass"&, "Treble"&, "Echo"&];
+
+Knobs := struct {
+    values: [4]f32 = [0.7, 0.5, 0.4, 0.1],
+    tags: List(String) = .{ },
+    turned: u32 = 0,
+};
+
+Knobs.drop := proc(this: *mut Self, a: Allocator) {
+    for t: in this*.tags.elems { t* mut&.drop(a) }
+    this*.tags mut&.drop(a);
+};
+
+Knobs.describe := proc(this: *mut Self, u: *mut ui.Ui) {
+    u.column(.{ .width = .grow, .padding = ui.Insets.all(16.0), .gap = 12.0 }, proc() {
+        u.heading("A song");
+        _ = u.collapsing("Sound", proc() {
+            u.row(.{ .gap = 20.0 }, proc() {
+                for name: in NAMES&, i: usize in 0.. {
+                    u.column(.{ .gap = 4.0, .align_x = .center }, proc() {
+                        if knob(u, name*, this*.values mut&[i]) { this*.turned += 1 }
+                        u.caption(f"{name**} {this*.values[i] * 100.0#.0}");
+                    });
+                }
+            });
+        }, true);
+        _ = u.collapsing("Tags", proc() {
+            _ = tag_line(u, "tag"&, this*.tags mut&, u*.a);
+            u.box(.{ .width = .grow, .direction = .row, .wrap = true, .gap = 6.0 }, proc() {
+                gone: ?usize = null;
+                for t: in this*.tags.elems, i: usize in 0.. {
+                    if u.button(f"{t*.text}") { gone = i }
+                }
+                if gone? => i: {
+                    t := this*.tags mut&.remove(i);
+                    t mut&.drop(u*.a);
+                }
+            });
+            u.caption("Click a tag to take it away.");
+        }, true);
+    });
+};

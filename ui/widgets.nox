@@ -295,14 +295,14 @@ Ui.checkbox := proc(this: *mut Self, f: Format, value: *mut bool, key: *str = ""
 Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32) -> bool {
     t := this*.theme;
     id := this.id_of(name);
-    m := this.recall(id);
+    box := this.last_rect(id);
     kn := t.sliders.knob_size;
     i := this.leaf(id, .{ .width = .grow, .min_width = 80.0, .height = .{ .fixed = kn + 4.0 } });
     p := this.press(i);
     focused := this.focusable(i, p);
     old := value*;
-    if p.held and m.rect.w > kn {
-        k := (this*.input.mouse[0] - m.rect.x - kn / 2.0) / (m.rect.w - kn);
+    if p.held and box.w > kn {
+        k := (this*.input.mouse[0] - box.x - kn / 2.0) / (box.w - kn);
         value* = lo + (hi - lo) * clamp01(k);
     }
     if focused {
@@ -314,7 +314,6 @@ Ui.slider := proc(this: *mut Self, name: *str, value: *mut f32, lo: f32, hi: f32
     if this.asked_number(id, f64.from(value*), f64.from(lo), f64.from(hi), f64.from((hi - lo) / 20.0))? => v: { value* = f32.from(v) }
     if value* < lo { value* = lo }
     if value* > hi { value* = hi }
-    this.remember(id, m);
     if this*.describing {
         said := access.said_number(f64.from(value*));
         this.describe(i, .{
@@ -361,9 +360,7 @@ clamp01 := proc(k: f32) -> f32 {
 // A box whose children scroll up and down with the wheel.
 Ui.scroll := proc(this: *mut Self, name: *str, b: Box, body: proc()) {
     id := this.id_of(name);
-    m := this.recall(id);
-    this.scroll_input(id, m mut&, 48.0);
-    this.remember(id, m);
+    _ = this.scroll_input(id, 48.0);
     bb := b;
     bb.scroll = true;
     i := this.open(id, bb);

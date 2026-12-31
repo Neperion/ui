@@ -619,16 +619,15 @@ dock_node := proc(this: *mut Ui, id: u64, dock: *mut Dock, nodes: *[]DockNode, n
     t := this*.theme;
     if nd.split {
         sid := core.hash_u64(id, 0x73706c697400 + u64.from(n));
-        m := this.recall(sid);
-        this.remember(sid, m);
+        box := this.last_rect(sid);
         across := nd.across;
-        whole := (m.rect.w if across else m.rect.h) - DOCK_BAR;
+        whole := (box.w if across else box.h) - DOCK_BAR;
         _ = this.open(sid, .{ .width = .grow, .height = .grow, .direction = .row if across else .column });
         // the bar first: dragging it changes this frame's sizes
         bar_id := core.hash_u64(sid, 0x626172);
         p := this.press_id(bar_id);
         if p.held and whole > 0.0 {
-            at := this*.input.mouse[0] - m.rect.x if across else this*.input.mouse[1] - m.rect.y;
+            at := this*.input.mouse[0] - box.x if across else this*.input.mouse[1] - box.y;
             share := (at - DOCK_BAR / 2.0) / whole;
             least := 60.0 / whole;
             if share < least { share = least }

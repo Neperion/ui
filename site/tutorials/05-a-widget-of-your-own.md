@@ -319,3 +319,6 @@ To try:
 
 - A click on the first star, when it is the only one, takes it back to none.
 - Half stars. `c.pointer` knows which half of a star it is over.
+- Escape gives back the stars there were before the keyboard came. The widget
+  has to remember them: `u.state(id, Before{ })` keeps a type of your own from
+  one frame to the next.

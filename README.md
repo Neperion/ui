@@ -825,10 +825,49 @@ goes there (0.5, 0.5: its middle). Nothing under a floating box gets the
 pointer, unless it lets it `through` (a tooltip). A left click outside the open menus closes them and does nothing
 else; Escape closes the last one.
 
-New widgets are written the same way, with `open`, `leaf`, `close`,
-`press` (what the pointer did to an element), `focusable`, `recall` and
-`remember` (what to keep between frames), and `deco` (a rectangle placed
-against an element's final box: a knob, a cursor).
+### Widgets of your own
+
+A widget is a procedure that takes the Ui, as ui's own are. What it has to
+know in the next frame (where a drag began, a text half typed) it keeps with
+`u.state`, in a type of its own: the first time it is what you pass, and from
+then on it is what the widget left in it.
+
+```nox
+// Where a knob was taken: what it was then, and the pointer's height.
+Grip := struct { value: f32 = 0.0, y: f32 = 0.0 };
+
+// A knob from 0 to 1, dragged up and down; true when it changed.
+knob := proc(u: *mut ui.Ui, name: *str, value: *mut f32) -> bool {
+    c := u.canvas(name, .{ .width = .{ .fixed = 48.0 }, .height = .{ .fixed = 48.0 } });
+    grip := u.state(u.element(c.element)*.id, Grip{ });
+    old := value*;
+    mouse := u*.input.mouse;
+    if c.press.hover and u*.input.pressed[0] { grip* = .{ .value = old, .y = mouse[1] } }
+    if c.press.held { value* = std.math.clamp(grip*.value + (grip*.y - mouse[1]) / 150.0, 0.0, 1.0) }
+    c.arc([24.0, 24.0], 20.0, 2.4, 2.4 + 4.7 * value*, 4.0, u*.theme.accent);
+    return value* != old;
+};
+```
+
+It is forgotten once no frame asks for it. `.keep = true` keeps it also while
+a closed section hides the widget, and `.drop` frees what it owns when it
+goes: `u.state(id, String{ }, .{ .keep = true, .drop = String.drop& })`. The
+whole knob, with the keyboard and a screen reader, is in
+`examples/knob_demo.nox`.
+
+| Call | Does |
+|---|---|
+| `id_of(name)` | the widget's id, called once a frame for each |
+| `open(id, box)` ... `close()`, `leaf(id, box)` | an element, with others in it or without; `element(i)` changes it |
+| `press(i)` | what the pointer did to it: `hover`, `held`, `clicked` |
+| `focusable(i, press)` | makes it take the keyboard; true while it has it |
+| `take_key(key)`, `pressed_key(enter)`, `keep_arrows(across, down)` | the keys, while it has the keyboard |
+| `state(id, start, options)` | what it keeps from frame to frame |
+| `last_rect(id)` | its box in the frame before: this frame's isn't known yet |
+| `scrolled(id)`, `scroll_input(id, line)` | how far a box that scrolls is scrolled; moves it by the wheel, its bars and the keys |
+| `lit(id, hover, held)`, `ease(id, target, seconds)`, `wake(at)` | colours that change over a moment, any value that does, a frame asked for later |
+| `deco(...)`, `paint(i, ...)`, `canvas(name, box)` | a rectangle placed against its final box (a cursor), shapes and pictures, a box to draw in |
+| `describe(i, about)`, `asked_for(id, action)`, `asked_number(...)` | what a screen reader is told, and what it asks |
 
 ### Drag and drop, files, dialogs
 
@@ -998,7 +1037,8 @@ of memory": the widgets have no way to say so.
 - `ui/types.nox`: `Color`, `Rect`, `Insets`, `Size`, `Box`, the draw list.
 - `ui/clipboard.nox`: `Ui.use_window`, `Clipboard.window`, `Host.window`: the clipboard, pointer and input methods of a `media.Window`.
 - `ui/names.nox`: how many widgets of a frame have each name.
-- `ui/core.nox`: `Ui`: a frame's elements, input, ids, widget memory, the layout, the draw list.
+- `ui/state.nox`: what widgets keep from one frame to the next, each a type of its own.
+- `ui/core.nox`: `Ui`: a frame's elements, input, ids, the layout, the draw list.
 - `ui/widgets.nox`: the widgets (methods of `Ui`).
 - `ui/edit.nox`: text fields and text areas, and the editing they share (keys, clicks, undo, input methods).
 - `ui/tools.nox`: split panes, lists, tables, trees, menus, tabs.
@@ -1033,6 +1073,7 @@ of memory": the widgets have no way to say so.
 - `examples/access_demo.nox`, `examples/access.nox`: a widget of each kind, and a line that says what was done to them, for trying a screen reader (in a window or a page).
 - `examples/desk_demo.nox`, `examples/desk.nox`: docking panes, a playlist to reorder, files to drag onto folders, a box for files from other programs, the file dialogs, the layout saved, in a window.
 - `examples/gallery_demo.nox`, `examples/gallery.nox`: every widget with the call that makes it, and the inspector, in a window (its pop-ups in windows of their own).
+- `examples/knob_demo.nox`, `examples/knob.nox`: two widgets of a program's own, a knob and a line that adds tags, in a window.
 - `examples/overlay.nox`: a small game under a panel, a line to write in and a pause menu, in a window.
 - `examples/batch.nox`, with `examples/batch_work.nox`, `examples/batch_pictures.nox` and `examples/batch_demo.nox`: many pictures made smaller by threads, within a memory budget, while the window answers.
 - `examples/pages.nox`: the nine demos under tabs; `examples/page.nox` draws them on the processor (in a page or a window), `examples/page_gpu.nox` with the GPU; `examples/web/` is the page, which takes the GPU when the browser has WebGPU (`?cpu`: the processor).
@@ -1052,6 +1093,7 @@ nox run tests/input_test.nox      # clicks, typing, a drag, the wheel, Tab, repl
 nox run tests/order_test.nox      # events that come together do what they do one at a time: named cases and random sessions
 nox run tests/overlay_test.nox    # a game under the Ui gets what is meant for it: drags, keys held, a chat, a gamepad, a dialog
 nox run tests/ids_test.nox        # names that are there twice, labels that change, items that come and go, the mistakes ui tells of
+nox test -O safe tests/state_test.nox       # what widgets keep: the same one each frame, dropped once, kept while hidden; a knob and a line of tags
 nox test -O safe tests/sessions_test.nox    # every example used at random, thousands of frames: no panic, no memory left behind
 nox run tests/wrap_test.nox       # where lines end: words, hyphens, Japanese, words cut, random texts against measuring each piece
 nox run tests/tools_test.nox      # menus, the table, the tree, the bars, the log, replayed as events (and pictures)

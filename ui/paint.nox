@@ -72,19 +72,18 @@ Canvas := struct {
 // It takes clicks (`c.press`, `c.pointer`).
 Ui.canvas := proc(this: *mut Self, name: *str, b: Box) -> Canvas {
     id := this.id_of(name);
-    m := this.recall(id);
-    this.remember(id, m);
+    box := this.last_rect(id);
     i := this.leaf(id, b);
     this.describe(i, .{ .role = .canvas, .name = name });
-    size: [2]f32 = [m.rect.w, m.rect.h];
-    if m.seen == 0 {
+    size: [2]f32 = [box.w, box.h];
+    if box.w == 0.0 and box.h == 0.0 {
         if b.width.fixed => w: { size[0] = w }
         if b.height.fixed => h: { size[1] = h }
     }
     p := this.press(i);
     pointer: ?[2]f32 = null;
     mouse := this*.input.mouse;
-    if p.hover or p.held { pointer = [mouse[0] - m.rect.x, mouse[1] - m.rect.y] }
+    if p.hover or p.held { pointer = [mouse[0] - box.x, mouse[1] - box.y] }
     return .{ .u = this, .element = i, .size = size, .pointer = pointer, .press = p };
 };
 

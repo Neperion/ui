@@ -106,6 +106,33 @@ label or name, and its place among those with the same one.
 - **What it costs**: about 50 ns a widget.
 - **Shown by**: `tests/ids_test.nox`.
 
+## A widget keeps a type of its own
+
+What a widget has to know in the next frame (where a drag began, where the
+caret is) the Ui keeps for it: `u.state(id, Grip{ })` is its `Grip`, the same
+one every frame, found by its id and its type.
+
+- **The mistakes elsewhere**: Dear ImGui's storage holds numbers and untyped
+  pointers ("Types are NOT stored, so it is up to you to make sure your Key
+  don't collide"), a pointer into it is good until the next value is added,
+  and nothing goes before `Clear`. egui finds a value by id and type, but
+  hands out a copy, to put back after each change, and what a program put
+  there stays until the program ends or removes it. This library had one struct of
+  120 bytes for everything any of its widgets kept, copied out and back, and
+  a widget of a program's own had to make do with its fields.
+- **Here**: each state has memory of its own, so its pointer is good until
+  the frame ends whatever else is described, and the widget writes to it
+  directly. It goes when a frame has passed without the widget, with `.drop`
+  when it owns something. ui's own widgets use the same call: a caret, a
+  split's bar, a tree's node are each a small type beside the widget.
+- **What a widget keeps isn't what the program knows**: a value, a choice, a
+  text are passed by pointer, so the program can save and set them.
+- **What it costs**: a lookup, under 10 ns. A frame of 2,000 buttons,
+  described and laid out: 0.60 ms with the one struct, 0.45 ms now.
+- **Shown by**: `tests/state_test.nox`: random widgets of three types that
+  come and go for 3,000 frames, against a list of what should be there; and
+  `tests/sessions_test.nox`, where every example gives all its memory back.
+
 ## Texts are measured once
 
 A paragraph is measured the first frame it is there and broken into lines
