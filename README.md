@@ -135,7 +135,8 @@ a second at most while something moves, and sleeps otherwise.
 - `u.closing` is true in the frame where the person closes the window. Set it
   to false to keep it open (to ask about work that isn't saved), or to true
   to end the program.
-- `u.wake(u*.now + 1.0)` asks for a frame in a second even if nothing happens.
+- `u.wake(u*.now + 1.0)`, in every frame, asks for one at least each second
+  even if nothing happens (a clock).
 - In a page `run` returns at once, so `state` is a `static`, and `run` is the
   last thing `main` does.
 

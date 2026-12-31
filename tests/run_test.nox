@@ -35,9 +35,10 @@ Seen.show := proc(this: *mut Self, u: *mut ui.Ui) {
     if this*.first == 0.0 {
         this*.first = this*.last;
         this*.window = u*.window != null;
-        if this*.mode == .timer { u.wake(u*.now + SECONDS) }
         if this*.mode == .still { this*.waker = std.thread.Thread.spawn(testing.allocator, wake_later, (u*.window?,)).ok }
     }
+    // (asked for in every frame: one may come sooner, which forgets it)
+    if this*.mode == .timer { u.wake(u*.now + SECONDS - (this*.last - this*.first)) }
     u.label("Hello");
     if this*.mode == .moving { u*.changed = true }
     if this*.last - this*.first >= SECONDS { u*.closing = true }

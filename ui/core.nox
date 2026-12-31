@@ -1895,7 +1895,8 @@ Ui.use_look := proc(this: *mut Self, look: media.Appearance) {
 };
 
 // Asks for a frame at time `at` (Ui.now's clock), when nothing else happens
-// by then: a tooltip's delay, a toast fading.
+// by then: a tooltip's delay, a toast fading. Ask in every frame until it is
+// time: one that comes sooner forgets it, as it does all that is described.
 Ui.wake := proc(this: *mut Self, at: f64) {
     if this*.wake_at == 0.0 or at < this*.wake_at { this*.wake_at = at }
 };
